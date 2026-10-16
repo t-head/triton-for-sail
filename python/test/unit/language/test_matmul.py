@@ -171,6 +171,8 @@ def test_simple_matmul(dtype_src_str, dtype_dst_str, BLOCK_M, BLOCK_N, BLOCK_K, 
         count = ttgir.count("ttng.tc_gen5_mma")
         assert count == 2, "The TTGIR does not match the expected pattern."
         ptx = k.asm["ptx"]
+        if is_ppu():
+            return
         if LAYOUT_16x256:
             assert "16x256b" in ptx, "PTX does not contain 16x256b"
         else:
@@ -354,8 +356,10 @@ def test_mxfp(BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, nonKDim, NUM_WARPS, device)
     K = 2048
     if K % BLOCK_K != 0:
         pytest.skip("Kernel requires shapes aligned by K dimension")
-    if (is_cuda() or is_ppu()) and torch.cuda.get_device_capability()[0] < 10:
+    if is_cuda() and torch.cuda.get_device_capability()[0] < 10:
         pytest.skip("Requires compute capability >= 10")
+    elif is_ppu() and torch.cuda.get_device_capability()[0] < 9:
+        pytest.skip("Requires compute capability >= 9")
     elif is_hip():
         if not is_hip_cdna4():
             pytest.skip("Scaled mxfp8 matmul is only natively supported on CDNA4")
@@ -743,7 +747,7 @@ def test_preshuffle_scale_mxfp_cdna4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, DTYPE_A
                                                        (128, 128, 256), (128, 256, 256)])
 @pytest.mark.parametrize("NUM_STAGES", [1, 2, 4])
 @pytest.mark.parametrize("USE_2D_SCALE_LOAD", [False, True])
-@pytest.mark.skipif(is_hip() or torch.cuda.get_device_capability()[0] != 10, reason="Requires compute capability == 10")
+@pytest.mark.skipif(is_hip() or (is_ppu() and torch.cuda.get_device_capability()[0] < 9) or (not is_ppu() and torch.cuda.get_device_capability()[0] != 10), reason="Requires compute capability == 10 or PPU1.7")
 def test_blocked_scale_mxfp(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE_2D_SCALE_LOAD, device):
     if BLOCK_N == 256 and BLOCK_K == 256:
         NUM_STAGES = min(NUM_STAGES, 2)
@@ -770,7 +774,6 @@ def test_blocked_scale_mxfp(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE_
                                         b.stride(1), output.stride(0), output.stride(1), BLOCK_M, BLOCK_N, BLOCK_K,
                                         NUM_STAGES=NUM_STAGES, USE_2D_SCALE_LOAD=USE_2D_SCALE_LOAD, num_warps=num_warps)
     ttgir = out.asm["ttgir"]
-    ptx = out.asm["ptx"]
 
     def flatten_scale(scale):
         num_chunk_m, num_chunk_k, _, _, _ = scale.shape
@@ -792,7 +795,8 @@ def test_blocked_scale_mxfp(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE_
     rtol = 0.0001
     torch.testing.assert_close(ref_out, output, atol=atol, rtol=rtol)
 
-    if USE_2D_SCALE_LOAD:
+    if USE_2D_SCALE_LOAD and not is_ppu():
+        ptx = out.asm["ptx"]
         # Due to an issue in the coalescing pass, tmem_copy can not be generated for the 5D load.
         # The issue is fixed using the patch from https://github.com/triton-lang/triton/pull/4914
         assert "tcgen05.cp" in ptx
@@ -994,7 +998,7 @@ def uint8_padding(scale_uint8: torch.Tensor) -> torch.Tensor:
 
 @pytest.mark.parametrize("M, N, K", [(2048, 2048, 512), (1024, 512, 256), (512, 512, 512),
                                      (128, 128, 256), (128, 128, 128), (16, 16, 64), (64, 64, 64)])
-@pytest.mark.parametrize("BLOCK_M, BLOCK_N, BLOCK_K", [(128, 128, 128), (256, 128, 128), (128, 256, 128),
+@pytest.mark.parametrize("BLOCK_M, BLOCK_N, BLOCK_K", [(128, 128, 128), (64, 64, 512), (256, 128, 128), (128, 256, 128),
                                                        (128, 256, 256), (128, 128, 64), (128, 64, 128),
                                                        (16, 16, 64), (64, 64, 64)])
 @pytest.mark.parametrize("with_a_scale", [True, False])
@@ -1013,7 +1017,7 @@ def test_block_scale_fp4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, VEC_SIZE, with_a_sc
     assert N % BLOCK_N == 0
     assert K % BLOCK_K == 0
     if is_ppu():
-        if scale_type == "float8_e4m3fn":
+        if scale_type == "float8_e4m3fn" and torch.cuda.get_device_capability() == (8, 9):
             pytest.skip("nvfp4 is not supported for ppu0015")
         if not pack_along_k:
             pytest.skip("Packing along M/N not implemented yet on ppu0015.")
@@ -1224,7 +1228,18 @@ def mxfp8_mxfp4_matmul(  #
 @pytest.mark.parametrize("nonKDim", ([0, 16, 32] if is_hip_cdna() else [0]))
 def test_mxfp8_mxfp4_matmul(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, B_TRANS, PACK_B_ALONG_K, CONST_SCALE,
                             A_DATA_TYPE, B_DATA_TYPE, WITH_A_SCALE, WITH_B_SCALE, nonKDim, device):
-    if is_cuda() or is_ppu():
+    if is_ppu():
+        if torch.cuda.get_device_capability()[0] < 9:
+            pytest.skip("Requires compute capability >= 9")
+        if not PACK_B_ALONG_K:
+            pytest.skip("Pack along M/N is not supported on PPU")
+        if not (WITH_A_SCALE and WITH_B_SCALE):
+            pytest.skip("None scale has not been tested on PPU backend")
+        if not (A_DATA_TYPE == "float8e5" and B_DATA_TYPE == "float4"):
+            pytest.skip(f"(A: {A_DATA_TYPE}, B: {B_DATA_TYPE}) has not been tested on PPU backend")
+        if (BLOCK_M == 256 or BLOCK_N == 256) and BLOCK_K == 256:
+            pytest.skip("Config requires too much shared memory")
+    if is_cuda():
         if torch.cuda.get_device_capability()[0] != 10:
             pytest.skip("Requires compute capability == 10")
         if not (WITH_A_SCALE and WITH_B_SCALE):
@@ -1311,7 +1326,7 @@ def test_mxfp8_mxfp4_matmul(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, B_TR
                                    b.stride(0), b.stride(1), output.stride(0), output.stride(1), not CONST_SCALE,
                                    dtype_converter[A_DATA_TYPE], dtype_converter[B_DATA_TYPE], BLOCK_M, BLOCK_N,
                                    BLOCK_K, PACK_B_ALONG_K=PACK_B_ALONG_K, NUM_STAGES=NUM_STAGES, **kernel_kwargs)
-    if is_cuda() or is_ppu():
+    if is_cuda() and not is_ppu():
         ttgir = out.asm["ttgir"]
         assert "fp4Padded = true" in ttgir
 

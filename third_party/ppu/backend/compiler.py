@@ -121,6 +121,7 @@ def file_hash(path):
 PPU_ARCH_FROM_CAPABILITY = {
     80: "ppu001",
     89: "ppu0015",
+    90: "ppu0017",
 }
 
 
@@ -142,7 +143,7 @@ def llir_get_kernel_name(llir: str) -> str:
         line = line.strip()
         if line.startswith('define void @'):
             return line.split('(')[0][13:]
-        elif re.match(r'define \w+_kernel void @', line):    
+        elif re.match(r'define \w+_kernel void @', line):
             return line.split('(')[0][24:]
 
 
@@ -183,6 +184,10 @@ class HGGCOptions:
         object.__setattr__(self, 'extern_libs', tuple(extern_libs.items()))
         assert self.num_warps > 0 and (self.num_warps & (self.num_warps - 1)) == 0, \
                "num_warps must be a power of 2"
+
+    @property
+    def enable_iisan(self):
+        return "iisan" in self.instrumentation_mode
 
     def hash(self):
         hash_dict = dict(self.__dict__)
@@ -300,11 +305,14 @@ class PPUBackend(BaseBackend):
         # optimize TTGIR
         passes.ttgpuir.add_coalesce(pm)
         passes.ttgpuir.add_f32_dot_tc(pm, emuTF32)
+        # TODO(Qingyi): Move PlanCTAPass to the front of CoalescePass
+        ppu.passes.ttppugpuir.add_plan_cta(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
         passes.ttgpuir.add_optimize_thread_locality(pm)
         ppu.passes.ttgpuir.add_accelerate_matmul(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
         passes.ttgpuir.add_optimize_dot_operands(pm, capability >= 80)
+        ppu.passes.ttppugpuir.add_optimize_descriptor_encoding(pm)
         passes.ttir.add_loop_aware_cse(pm)
         if capability // 10 in [8, 9]:
             passes.ttgpuir.add_fuse_nested_loops(pm)
@@ -312,9 +320,26 @@ class PPUBackend(BaseBackend):
             passes.ttir.add_triton_licm(pm)
             passes.common.add_canonicalizer(pm)
             passes.ttgpuir.add_combine_tensor_select_and_if(pm)
+            ppu.passes.hopper.add_hopper_warpspec(pm, opt.num_stages, dump_enabled)
             passes.ttgpuir.add_assign_latencies(pm, opt.num_stages)
             passes.ttgpuir.add_schedule_loops(pm)
             passes.ttgpuir.add_pipeline(pm, opt.num_stages, dump_enabled)
+        elif capability // 10 >= 10:
+            passes.ttgpuir.add_fuse_nested_loops(pm)
+            passes.common.add_canonicalizer(pm)
+            passes.ttir.add_triton_licm(pm)
+            passes.ttgpuir.add_optimize_accumulator_init(pm)
+            passes.ttgpuir.add_hoist_tmem_alloc(pm, False)
+            ppu.passes.ttppugpuir.add_promote_lhs_to_tmem(pm)
+            passes.ttgpuir.add_assign_latencies(pm, opt.num_stages)
+            passes.ttgpuir.add_schedule_loops(pm)
+            passes.ttgpuir.add_warp_specialize(pm, opt.num_stages)
+            passes.ttgpuir.add_pipeline(pm, opt.num_stages, dump_enabled)
+            passes.ttgpuir.add_optimize_partition_warps(pm)
+            passes.ttgpuir.add_combine_tensor_select_and_if(pm)
+            # hoist again and allow hoisting out of if statements
+            passes.ttgpuir.add_hoist_tmem_alloc(pm, True)
+            ppu.passes.ttppugpuir.add_remove_tmem_tokens(pm)
         else:
             passes.ttir.add_triton_licm(pm)
         passes.common.add_canonicalizer(pm)
@@ -322,12 +347,18 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_prefetch(pm)
         passes.ttgpuir.add_optimize_dot_operands(pm, capability >= 80)
         passes.ttgpuir.add_coalesce_async_copy(pm)
+        ppu.passes.ttppugpuir.add_optimize_tmem_layouts(pm)
+        if capability // 10 >= 9:
+            ppu.passes.ttppugpuir.add_tma_lowering(pm)
         ppu.passes.ttppugpuir.add_aiu_lowering(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
+        ppu.passes.ttppugpuir.add_interleave_tmem(pm)
         passes.ttgpuir.add_reduce_data_duplication(pm)
         passes.ttgpuir.add_reorder_instructions(pm)
         passes.ttir.add_loop_aware_cse(pm)
         passes.common.add_symbol_dce(pm)
+        ppu.passes.ttppugpuir.add_fence_insertion(pm, capability)
+        ppu.passes.ttppugpuir.add_lower_mma(pm)
         passes.common.add_sccp(pm)
         passes.common.add_cse(pm)
         passes.common.add_canonicalizer(pm)
@@ -344,6 +375,7 @@ class PPUBackend(BaseBackend):
         passes.gluon.add_inliner(pm)
         passes.gluon.add_infer_coalesced_encodings(pm)
         passes.gluon.add_resolve_auto_encodings(pm)
+        ppu.passes.ttppugpuir.add_tma_lowering(pm)
         ppu.passes.ttppugpuir.add_aiu_lowering(pm)
         passes.gluon.add_canonicalizer(pm)
         passes.common.add_sccp(pm)
@@ -366,10 +398,13 @@ class PPUBackend(BaseBackend):
         passes.convert.add_scf_to_cf(pm)
         passes.gluon.add_inliner(pm)
         ppu.passes.ttgpuir.add_allocate_shared_memory_ppu(pm, capability)
+        ppu.passes.ttppugpuir.add_allocate_tensor_memory(pm)
+        ppu.passes.ttppugpuir.add_check_matmul_two_cta(pm)
         if knobs.compilation.instrumentation_mode == "consan":
             # Call ConcurrencySanitizerPass here, before allocating global scratch memory but after allocating tensor and shared
             passes.ttgpuir.add_concurrency_sanitizer(pm)
         passes.ttgpuir.add_allocate_global_scratch_memory(pm)
+        ppu.passes.ttppugpuir.add_proxy_fence_insertion(pm, capability)
         # instrumentation point here so we can override IRs above (e.g., ttir and ttgir)
         if PPUBackend.instrumentation:
             PPUBackend.instrumentation.patch("ttgpuir_to_llvmir", pm, mod.context)
@@ -378,6 +413,7 @@ class PPUBackend(BaseBackend):
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)
         ppu.passes.ttppugpuir.add_ppugpu_to_llvm(pm)
+        ppu.passes.ttppugpuir.add_warp_specialize_to_llvm(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)
         passes.common.add_symbol_dce(pm)
@@ -438,10 +474,12 @@ class PPUBackend(BaseBackend):
         llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3)
 
         # Get some metadata
+        # warp-specialization mutates num_warps
         total_num_warps = src.get_int_attr("ttg.total-num-warps")
         if total_num_warps is not None:
             metadata["num_warps"] = total_num_warps
         metadata["shared"] = src.get_int_attr("ttg.shared")
+        metadata["tmem_size"] = src.get_int_attr("ttg.tensor_memory_size")
         metadata["global_scratch_size"] = src.get_int_attr("ttg.global_scratch_memory_size")
         metadata["global_scratch_align"] = src.get_int_attr("ttg.global_scratch_memory_alignment")
         metadata["profile_scratch_size"] = src.get_int_attr("ttg.profile_scratch_memory_size") or 0
@@ -511,7 +549,7 @@ please share the reproducer above with Triton project.
                 "--ppu-backend-options",
                 "--max-analysis-recursion-depth=7",
                 "--ppu-backend-options",
-                "--enable-threadIdx-x-div32-always-uniform=true",
+                "--enable-threadIdx-x-div32-always-uniform=true"
             ]
 
             if ppu_sdk_version_at_least("2.2.0"):

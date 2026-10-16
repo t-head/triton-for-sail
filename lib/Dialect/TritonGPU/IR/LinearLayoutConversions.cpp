@@ -10,6 +10,7 @@
 #include "triton/Tools/LayoutUtils.h"
 #include "triton/Tools/LinearLayout.h"
 #include "triton/Tools/StrUtil.h"
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -532,7 +533,7 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV1(DotOperandEncodingAttr dot,
   return combineCtaCgaWithShape(layout, getCTALayout(dot), shape);
 }
 
-LinearLayout chooseDotLdMatrixLayoutPPUMmaV2(DotOperandEncodingAttr dot,
+LinearLayout chooseDotLdMatrixLayoutPPUMmaV2V3V4(DotOperandEncodingAttr dot,
                                              ArrayRef<int64_t> shape,
                                              bool needTrans,
                                              int32_t elemBitWidth) {
@@ -745,8 +746,8 @@ LinearLayout choosePPULdMatrixLayout(Attribute enc, ArrayRef<int64_t> shape,
     }
     return chooseDotLdMatrixLayoutPPUMmaV1(dot, shape, needTrans, elemBitWidth,
                                            Opb8bLdmatrix);
-  } else if (mmaEnc.getVersionMajor() == 2) {
-    return chooseDotLdMatrixLayoutPPUMmaV2(dot, shape, needTrans, elemBitWidth);
+  } else if (mmaEnc.getVersionMajor() == 2 || mmaEnc.getVersionMajor() == 3 || mmaEnc.getVersionMajor() == 4) {
+    return chooseDotLdMatrixLayoutPPUMmaV2V3V4(dot, shape, needTrans, elemBitWidth);
   } else {
     assert(false && "Unsupported MMA version for ldmatrix");
   }
@@ -1337,8 +1338,11 @@ PPUMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
   assert(rank == getRank());
 
   SmallVector<unsigned> tileShape;
-  if (getVersionMajor() == 1 || getVersionMajor() == 2) {
+  if (getVersionMajor() == 1 || getVersionMajor() == 2 || getVersionMajor() == 3) {
     tileShape = SmallVector<unsigned>(getInstrShape());
+  } else if (getVersionMajor() == 4) {
+    auto instrShapeMNK = getInstrShape();
+    tileShape = SmallVector<unsigned>({instrShapeMNK[0], instrShapeMNK[1]});
   } else {
     assert(false && "Unsupported PPU version");
   }
@@ -1353,7 +1357,7 @@ PPUMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
     ctaLayout = PPUMmaV2Tile(ctx, tileShape, kWidth, order, getRepOrder());
   }
 
-  auto warpOrder = getMatrixOrder(rank, /*rowMajor*/ true);
+  auto warpOrder = getMatrixOrder(rank, /*rowMajor*/ !isPPU0017Wgmma());
   ctaLayout *= identityStandardND(S("warp"), getWarpsPerCTA(), warpOrder)
                    .transposeOuts(llvm::to_vector(ctaLayout.getOutDimNames()));
 
@@ -1401,7 +1405,7 @@ LinearLayout PPUDotToLinearLayout(ArrayRef<int64_t> shape,
     tileShape[rank - 2] = instrShape[rank - 2];
     tileShape[rank - 1] = kWidth * 8;
   } else {
-    assert(mma.getVersionMajor() == 1 || mma.getVersionMajor() == 2);
+    assert(mma.getVersionMajor() == 1 || mma.getVersionMajor() == 2 || mma.getVersionMajor() == 3);
     tileShape[rank - 2] = kWidth * 8;
     tileShape[rank - 1] = instrShape[rank - 1];
   }
@@ -1415,7 +1419,7 @@ LinearLayout PPUDotToLinearLayout(ArrayRef<int64_t> shape,
   }
 
   auto kDim = isA ? rank - 1 : rank - 2;
-  auto warpOrder = getMatrixOrder(rank, /*rowMajor*/ true);
+  auto warpOrder = getMatrixOrder(rank, /*rowMajor*/ !mma.isPPU0017Wgmma());
   ctaLayout *= broadcastedDotOperandLayout(ctx, mma.getWarpsPerCTA(), warpOrder,
                                            kDim, S("warp"))
                    .transposeOuts(llvm::to_vector(ctaLayout.getOutDimNames()));
@@ -1919,6 +1923,127 @@ LinearLayout getSM120DotScaledScaleLayout(MLIRContext *ctx,
       broadcastedDotOperandLayout(ctx, mmaWarpsPerCTA, order, 1u, kWarp);
   return combineCtaCgaWithShape(LL, ctaLayout, shape);
 }
+
+LinearLayout getPPUv17DotScaledScaleLayout(MLIRContext *ctx,
+                                          ArrayRef<int64_t> shape, int opIdx,
+                                          ArrayRef<unsigned> warpsPerCTA,
+                                          CTAEncodingAttr ctaLayout) {
+  unsigned rank = shape.size();
+  assert(rank >= 2 && "expected at least a 2D scale");
+  assert(warpsPerCTA.size() == rank &&
+         "expected the mma warp tiling to have the same rank as the scale");
+  auto outDims = standardOutDimNames(ctx, rank);
+  StringAttr kRegister = StringAttr::get(ctx, "register");
+  StringAttr kLane = StringAttr::get(ctx, "lane");
+  StringAttr kWarp = StringAttr::get(ctx, "warp");
+  // Any leading dimension is a batch dimension, e.g. for rank 3:
+  // - A: [B, M, K]
+  // - B: [B, K, N]
+  // - aScale: [B, M, K / K_GROUP_SIZE]
+  // - bScale: [B, N, K / K_GROUP_SIZE]
+  const unsigned kIdx = rank - 1;
+  const unsigned mnIdx = rank - 2;
+
+  std::vector<std::vector<int32_t>> laneBase(5, std::vector<int32_t>(rank, 0));
+  laneBase[0][mnIdx] = 8;
+  laneBase[2][mnIdx] = 1;
+  laneBase[3][mnIdx] = 2;
+  laneBase[4][mnIdx] = 4;
+  SmallVector<unsigned> mmaWarpsPerCTA(warpsPerCTA);
+  // B is tiled by the mma as [.., K, N] while its scale is laid out as
+  // [.., N, K], so the two innermost dims of the warp tiling are swapped to
+  // match. `getMatrixOrder(rank, /*rowMajor=*/false)` performs the same swap
+  // on the iteration order.
+  auto order = getMatrixOrder(rank, /*rowMajor=*/opIdx == 0);
+  if (opIdx == 1)
+    std::swap(mmaWarpsPerCTA[mnIdx], mmaWarpsPerCTA[kIdx]);
+  LinearLayout LL =
+      LinearLayout::identity1D(shape[kIdx], kRegister, outDims[kIdx]) *
+      LinearLayout({{kLane, laneBase}}, outDims) *
+      broadcastedDotOperandLayout(ctx, mmaWarpsPerCTA, order, kIdx, kWarp);
+  return combineCtaCgaWithShape(LL, ctaLayout, shape);
+}
+
+LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
+                                          ArrayRef<int64_t> shape, int opIdx,
+                                          ArrayRef<unsigned> warpsPerCTA,
+                                          CTAEncodingAttr ctaLayout,
+                                          PPUMmaEncodingAttr mmaEnc) {
+  ArrayRef<unsigned> mmaShape = mmaEnc.getInstrShape();
+  const unsigned M = mmaShape[0];
+  const unsigned N = mmaShape[1];
+  const unsigned K = mmaShape[2];
+
+  unsigned rank = shape.size();
+  auto outDims = standardOutDimNames(ctx, rank);
+  StringAttr kRegister = StringAttr::get(ctx, "register");
+  StringAttr kLane = StringAttr::get(ctx, "lane");
+  StringAttr kWarp = StringAttr::get(ctx, "warp");
+  // - A: [M, K]
+  // - B: [K, N]
+  // - aScale: [M / 4, K / K_GROUP_SIZE]
+  // - bScale: [N, K / K_GROUP_SIZE]
+  const unsigned kIdx = 1;
+  const unsigned mnIdx = 0;
+
+  std::vector<std::vector<int32_t>> laneBase;
+  SmallVector<unsigned> order;
+  SmallVector<unsigned> mmaWarpsPerCTA;
+  if (opIdx == 0) {
+    laneBase = {{8, 0}, {0, 0}, {1, 0}, {2, 0}, {4, 0}};
+    order = SmallVector<unsigned>{1u, 0u};
+    mmaWarpsPerCTA = SmallVector<unsigned>{warpsPerCTA[0], warpsPerCTA[1]};
+  } else {
+    laneBase = {{8, 0}, {16, 0}, {1, 0}, {2, 0}, {4, 0}};
+    order = SmallVector<unsigned>{0u, 1u};
+    mmaWarpsPerCTA = SmallVector<unsigned>{warpsPerCTA[1], warpsPerCTA[0]};
+  }
+  LinearLayout LL;
+  unsigned warpsPerM = warpsPerCTA[0];
+  unsigned warpsPerN = warpsPerCTA[1];
+  std::vector<std::vector<int32_t>> registerBase;
+  for (int64_t col = 1; col < shape[kIdx]; col *= 2)
+    registerBase.push_back({0, static_cast<int32_t>(col)});
+  int64_t laneRowMask = 0;
+  for (const auto &basis : laneBase)
+    laneRowMask |= basis[mnIdx];
+
+  int64_t laneRows = laneRowMask + 1;
+  if (opIdx == 0) {
+    int64_t rowsCoveredByMWarps = laneRows * warpsPerM;
+    for (int64_t row = rowsCoveredByMWarps; row < shape[mnIdx]; row *= 2)
+      registerBase.push_back({static_cast<int32_t>(row), 0});
+
+    std::vector<std::vector<int32_t>> warpBase;
+    for (unsigned warpM = 1; warpM < warpsPerM; warpM *= 2)
+      warpBase.push_back({static_cast<int32_t>(warpM * laneRows), 0});
+    for (unsigned warpN = 1; warpN < warpsPerN; warpN *= 2)
+      warpBase.push_back({0, 0});
+
+    LL = LinearLayout({{kRegister, registerBase}, {kLane, laneBase},
+                     {kWarp, warpBase}},
+                    {outDims[mnIdx], outDims[kIdx]});
+  } else if (opIdx == 1) {
+    assert(shape[mnIdx] % warpsPerN == 0 &&
+           "scale-B N dimension must be divisible by N warps");
+    int64_t rowsPerNWarp = shape[mnIdx] / warpsPerN;
+    for (int64_t row = laneRows; row < rowsPerNWarp; row *= 2)
+      registerBase.push_back({static_cast<int32_t>(row), 0});
+    std::vector<std::vector<int32_t>> warpBase;
+    for (unsigned warpM = 1; warpM < warpsPerM; warpM *= 2)
+      warpBase.push_back({0, 0});
+    for (unsigned warpN = 1; warpN < warpsPerN; warpN *= 2)
+      warpBase.push_back({static_cast<int32_t>(warpN * rowsPerNWarp), 0});
+  
+    LL = LinearLayout ({{kRegister, registerBase}, {kLane, laneBase},
+                     {kWarp, warpBase}},
+                    {outDims[mnIdx], outDims[kIdx]});
+  }
+  return combineCtaCgaWithShape(LL, ctaLayout, shape);
+}
+
+
+
 
 LinearLayout chooseScaledMfmaScaleLayout(MLIRContext *ctx, int dotOperandIdx,
                                          ArrayRef<int64_t> dotOperandShape,

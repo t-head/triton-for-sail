@@ -3,16 +3,22 @@ add_triton_library(TritonPPUGPUToLLVM
     ConvertLayoutOpToLLVM/SharedToDotOperandPPUAIUV1.cpp
     ConvertLayoutOpToLLVM/SharedToDotOperandPPUAIUV1m8.cpp
     ConvertLayoutOpToLLVM/SharedToDotOperandPPUAIUV2.cpp
+    ConvertWarpSpecializeToLLVM.cpp
     MemoryOpToLLVM.cpp
     DotOpToLLVM/PPUMMAv1.cpp
     DotOpToLLVM/PPUMMAv1m8.cpp
     DotOpToLLVM/PPUMMAv2.cpp
+    DotOpToLLVM/PPUMMAv3.cpp
+    DotOpToLLVM/WGMMA.cpp
     DotOpToLLVM.cpp
     ElementwiseOpToLLVM.cpp
     LoadStoreOpToLLVM.cpp
+    BarrierOpToLLVM.cpp
     TritonGPUToLLVM.cpp
+    TMAToLLVM.cpp
     SPMDOpToLLVM.cpp
     TensorPtrOpsToLLVM.cpp
+    ClusterOpsToLLVM.cpp
     TIXAsmFormat.cpp
     Utility.cpp
     AIUUtility.cpp

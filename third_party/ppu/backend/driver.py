@@ -34,7 +34,9 @@ dirname = os.path.dirname(os.path.realpath(__file__))
 hggc_path = os.getenv("PPU_SDK", default="/usr/local/PPU_SDK")
 include_dirs = [os.path.join(hggc_path, "include")]
 libdevice_dir = os.path.join(hggc_path, "lib")
-libraries = ['libhggc.so']
+_is_fake = os.getenv("HGGC_DRIVER_CANDIDATE") == "FAKE"
+libraries = ['libfake_driver.so' if _is_fake else 'libhggc.so']
+lib_name = libraries[0]
 PyHGtensorMap = None
 
 
@@ -43,19 +45,19 @@ def libhggc_dirs():
     libs = subprocess.check_output(["/sbin/ldconfig", "-p"]).decode(errors="ignore")
     # each line looks like the following:
     # libhggc.so (libc6,x86-64) => /lib/x86_64-linux-gnu/libhggc.so
-    locs = [line.split()[-1] for line in libs.splitlines() if "libhggc.so" in line]
+    locs = [line.split()[-1] for line in libs.splitlines() if lib_name in line]
     dirs = [os.path.dirname(loc) for loc in locs]
     env_ld_library_path = os.getenv("LD_LIBRARY_PATH")
     if env_ld_library_path and not dirs:
-        dirs = [dir for dir in env_ld_library_path.split(":") if os.path.exists(os.path.join(dir, "libhggc.so"))]
-    msg = 'libhggc.so cannot found!\n'
+        dirs = [dir for dir in env_ld_library_path.split(":") if os.path.exists(os.path.join(dir, lib_name))]
+    msg = '%s cannot found!\n' % lib_name
     if locs:
         msg += 'Possible files are located at %s.' % str(locs)
-        msg += 'Please create a symlink of libhggc.so to any of the files.'
+        msg += 'Please create a symlink of %s to any of the files.' % lib_name
     else:
         msg += 'Please make sure GPU is set up and then run "/sbin/ldconfig"'
         msg += ' (requires sudo) to refresh the linker cache.'
-    assert any(os.path.exists(os.path.join(path, 'libhggc.so')) for path in dirs), msg
+    assert any(os.path.exists(os.path.join(path, lib_name)) for path in dirs), msg
     return dirs
 
 
@@ -90,6 +92,7 @@ class HggcUtils(object):
         self.get_device_properties = mod.get_device_properties
         self.hgOccupancyMaxActiveClusters = mod.hgOccupancyMaxActiveClusters
         self.set_printf_fifo_size = mod.set_printf_fifo_size
+        self.fill_tma_descriptor = mod.fill_tma_descriptor
 
 
 # ------------------------
@@ -118,6 +121,7 @@ def ty_to_cpp(ty):
         "fp32": "double",
         "f32": "double",
         "fp64": "double",
+        "nvTmaDesc": "HGtensorMap",
     }[ty]
 
 
@@ -145,6 +149,9 @@ def make_launcher(constants, signature, tensordesc_meta):
     def _expand_signature(signature):
         output = []
         tensordesc_idx = 0
+        # Expand tensor descriptor arguments into either nvTmaDesc, shape and
+        # strides, or base pointer, shape and strides depending on whether the
+        # kernel was lowered to use the nvTmaDesc or not.
         for sig in signature:
             if isinstance(sig, str) and sig.startswith("tensordesc"):
                 meta = tensordesc_meta[tensordesc_idx] if tensordesc_meta else None
@@ -165,6 +172,8 @@ def make_launcher(constants, signature, tensordesc_meta):
                     for _ in range(2 * ndim):
                         output.append("i64")
                     output.append("i1")
+                else:
+                    output.append("nvTmaDesc")
 
                 for _ in range(ndim):
                     output.append("i32")
@@ -190,7 +199,7 @@ def make_launcher(constants, signature, tensordesc_meta):
             return f"[{val}]"
         if ty[0] == '*':
             return "PyObject*"
-        if ty == "constexpr":
+        if ty in ("constexpr", "nvTmaDesc"):
             return "PyObject*"
         return ty_to_cpp(ty)
 
@@ -200,7 +209,7 @@ def make_launcher(constants, signature, tensordesc_meta):
             return f"({val})"
         if ty[0] == '*':
             return "O"
-        if ty == "constexpr":
+        if ty in ("constexpr", "nvTmaDesc"):
             return "O"
         if ty.startswith("tensordesc"):
             return "O"
@@ -245,6 +254,9 @@ def make_launcher(constants, signature, tensordesc_meta):
             internal_args_list.append(f"ptr_info{i}.dev_ptr")
         elif ty in FLOAT_STORAGE_TYPE:
             internal_args_list.append(f"_arg{i}_storage")
+        elif ty == "nvTmaDesc":
+            # Note: we have to dereference the pointer
+            internal_args_list.append(f"*tma_ptr{i}")
         elif ty != "constexpr":
             internal_args_list.append(f"_arg{i}")
     params = range(len(signature))
@@ -256,6 +268,10 @@ def make_launcher(constants, signature, tensordesc_meta):
         for i, ty in signature.items()
         if ty[0] == "*"
     ]
+    tma_decls = [
+        f"HGtensorMap* tma_ptr{i} = getTmaDesc(_arg{i}); if (!tma_ptr{i}) return NULL;" for i, ty in signature.items()
+        if ty == "nvTmaDesc"
+    ]
     float_storage_decls = [
         f"{FLOAT_STORAGE_TYPE[ty]} _arg{i}_storage = {FLOAT_PACK_FUNCTION[ty]}(_arg{i});"
         for i, ty in signature.items()
@@ -265,10 +281,11 @@ def make_launcher(constants, signature, tensordesc_meta):
     params.append("&global_scratch")
     params.append("&profile_scratch")
     src = f"""
-#include \"hggc.h\"
+#include "hggc.h"
 #include <dlfcn.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
@@ -300,9 +317,9 @@ typedef HGresult (*hgLaunchKernelEx_t)(const HGlaunchConfig* config, HGfunction 
 
 static hgLaunchKernelEx_t getLaunchKernelExHandle() {{
   // Open the shared library
-  void* handle = dlopen("libhggc.so", RTLD_LAZY);
+  void* handle = dlopen("{lib_name}", RTLD_LAZY);
   if (!handle) {{
-    PyErr_SetString(PyExc_RuntimeError, "Failed to open libhggc.so");
+    PyErr_SetString(PyExc_RuntimeError, "Failed to open {lib_name}");
     return NULL;
   }}
   // Clear any existing error
@@ -311,7 +328,7 @@ static hgLaunchKernelEx_t getLaunchKernelExHandle() {{
   // Check for errors
   const char *dlsym_error = dlerror();
   if (dlsym_error) {{
-    PyErr_SetString(PyExc_RuntimeError, "Failed to retrieve hgLaunchKernelEx from libhggc.so");
+    PyErr_SetString(PyExc_RuntimeError, "Failed to retrieve hgLaunchKernelEx from {lib_name}");
     return NULL;
   }}
   return hgLaunchKernelExHandle;
@@ -432,6 +449,26 @@ cleanup:
 
 }}
 
+static inline HGtensorMap* getTmaDesc(PyObject *obj) {{
+  if (sizeof(HGtensorMap*) != 8) {{
+    PyErr_SetString(PyExc_SystemError, "getTmaDesc() requires 64-bit compilation");
+    return NULL;
+  }}
+
+if (Py_TYPE(obj) != (PyTypeObject*)py_tensor_map_type) {{
+    PyErr_Format(PyExc_TypeError, "object must be of type PyHGtensorMap, got %s", Py_TYPE(obj)->tp_name);
+    return NULL;
+}}
+
+  HGtensorMap* map = &((PyHGtensorMapObject*)obj)->tensorMap;
+  uintptr_t align_128 = (uintptr_t)map & (128 - 1);
+  if (align_128 != 0) {{
+    PyErr_Format(PyExc_ValueError, "HGtensorMap must be aligned to 128B, but got (&map) mod 128 = %ld", align_128);
+    return NULL;
+  }}
+  return map;
+}}
+
 static void ensureHggcContext() {{
   HGcontext pctx;
   HGGC_CHECK(hgCtxGetCurrent(&pctx));
@@ -527,6 +564,7 @@ static PyObject* launch(PyObject* self, PyObject* args) {{
 
   // raise exception asap
   {newline.join(ptr_decls)}
+  {newline.join(tma_decls)}
   {newline.join(float_storage_decls)}
   Py_BEGIN_ALLOW_THREADS;
   _launch(gridX, gridY, gridZ, num_warps, num_ctas, launch_cooperative_grid, launch_pdl, shared_memory, (HGstream)_stream, (HGfunction)_function, global_scratch, profile_scratch{', ' + ', '.join(internal_args_list) if len(internal_args_list) > 0 else ''});
@@ -583,16 +621,50 @@ PyMODINIT_FUNC PyInit___triton_launcher(void) {{
     return src
 
 
+# The TMA dtype enum values are slightly different on host vs device...
+TMA_DTYPE_DEVICE_TO_HOST = dict((i, i) for i in range(16))
+TMA_DTYPE_DEVICE_TO_HOST[8] = 10
+TMA_DTYPE_DEVICE_TO_HOST[9] = 8
+TMA_DTYPE_DEVICE_TO_HOST[10] = 9
+
 
 def make_tensordesc_arg(arg, metadata):
-    # Currently the host side tensor descriptors get decomposed in
-    # the frontend to tensor desc, shape, and strides. We have no
-    # way to use these shape and strides when processing tensor
-    # descriptors which is why we provide our own decomposition
-    # above. Sadly this means we have to pass the shape and strides
-    # twice.
-    return [arg.base, *arg.shape, *arg.strides, arg.padding == "nan", *arg.shape, *arg.strides]
+    if metadata is None:
+        # Currently the host side tensor descriptors get decomposed in
+        # the frontend to tensor desc, shape, and strides. We have no
+        # way to use these shape and strides when processing tensor
+        # descriptors which is why we provide our own decomposition
+        # above. Sadly this means we have to pass the shape and strides
+        # twice.
+        return [arg.base, *arg.shape, *arg.strides, arg.padding == "nan", *arg.shape, *arg.strides]
 
+    swizzle = metadata["swizzle"]
+    elem_size = metadata["elem_size"]
+    elem_type = metadata["elem_type"]
+    block_size = metadata["block_size"]
+    fp4_padded = metadata["fp4_padded"]
+
+    shape = arg.shape
+    strides = arg.strides
+    assert strides[-1] == 1
+    padding = 1 if arg.padding == "nan" else 0
+
+    if fp4_padded:
+        shape = list(shape)
+        shape[-1] *= 2
+
+    hg_tensor_map = triton.runtime.driver.active.utils.fill_tma_descriptor(
+        arg.base.data_ptr(),
+        swizzle,
+        elem_size,
+        TMA_DTYPE_DEVICE_TO_HOST[elem_type],
+        block_size,
+        shape,
+        strides,
+        padding,
+    )
+
+    return [hg_tensor_map, *shape, *strides]
 
 
 def wrap_handle_tensordesc(launcher, signature, tensordesc_meta):

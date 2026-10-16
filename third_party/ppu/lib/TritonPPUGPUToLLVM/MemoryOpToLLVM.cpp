@@ -134,18 +134,24 @@ LogicalResult lowerPPULdMatrix(
   bool isPPU0010 = false;
   bool isPPU0015 = false;
   bool useM8MMA = false;
+  bool isPPU0017 = false;
+  bool isPPU0017Wgmma = false;
   auto dotEnc = dyn_cast<DotOperandEncodingAttr>(tensorTy.getEncoding());
   if (dotEnc) {
     auto mmaEncoding =
         dyn_cast<triton::gpu::PPUMmaEncodingAttr>(dotEnc.getParent());
-    if (mmaEncoding && (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015())) {
+    if (mmaEncoding &&
+        (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015() ||
+         mmaEncoding.isPPU0017() || mmaEncoding.isPPU0017Wgmma())) {
       isPPU0010 = mmaEncoding.isPPU0010();
       isPPU0015 = mmaEncoding.isPPU0015();
       useM8MMA = mmaEncoding.getInstrShape().size() >= 2 &&
                   mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] == 8;
+      isPPU0017 = mmaEncoding.isPPU0017();
+      isPPU0017Wgmma = mmaEncoding.isPPU0017Wgmma();
     }
   }
-  if (!isPPU0010 && !isPPU0015)
+  if (!isPPU0010 && !isPPU0015 && !isPPU0017)
     return failure();
 
   auto rank = tensorTy.getRank();
@@ -175,6 +181,7 @@ LogicalResult lowerPPULdMatrix(
   assert(llvmOpCount == nullptr && "NYI");
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   auto *ctx = tensorTy.getContext();
+  auto regL = toLinearLayout(tensorTy.getShape(), tensorTy.getEncoding());
   auto memL = toLinearLayout(memDescType.getShape(), memDescType.getEncoding());
   auto cvt = minimalCvtLayout(memDescType, tensorTy);
 
@@ -206,6 +213,10 @@ LogicalResult lowerPPULdMatrix(
     return failure();
 
   auto srcVals = SmallVector<Value>{};
+
+  // Remove broadcasting on the register dimension
+  auto removeBroadcast = actionRemoveBroadcastedRegs(cvt);
+  cvt = removeBroadcast.apply(cvt);
 
   std::optional<ColumnAction> maybePermutation;
   LinearLayout tile;
@@ -326,15 +337,16 @@ LogicalResult lowerPPULdMatrix(
                     .create<triton::ppugpu::PPULoadMatrixOp>(
                         loc, matTy, vecAddr,
                         /*needTrans=*/transpose, Opb8bLdmatrix);
-    if (isPPU0015)
-      ldmatrixOp->setAttr("is_0015", rewriter.getUnitAttr());
+    if (isPPU0015 || isPPU0017 || isPPU0017Wgmma)
+      ldmatrixOp->setAttr("is_gte_0015", rewriter.getUnitAttr());
     Value res = ldmatrixOp.getResult();
 
     // Extract result into srcVals
     bool needExchange = false;
-    if (isPPU0015 && dotEnc && dotEnc.getOpIdx() == 1) {
+    if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc && dotEnc.getOpIdx() == 1) {
       needExchange = true;
     }
+
     if (needExchange) {
       auto resultType = cast<LLVM::LLVMStructType>(res.getType());
       assert(resultType.getBody().size() == 4 && "Unexpected vector size");
@@ -362,6 +374,12 @@ LogicalResult lowerPPULdMatrix(
     }
   }
 
+  // Undo the permutation and the removeBroadcast
+  if (maybePermutation.has_value()) {
+    auto invPerm = maybePermutation.value().inverse();
+    srcVals = invPerm.apply(srcVals);
+  }
+  srcVals = broadcastAs(srcVals, regL);
   auto structTy = LLVM::LLVMStructType::getLiteral(
       ctx, SmallVector<Type>(srcVals.size(), llvmElemTy));
   src = packLLElements(loc, typeConverter, srcVals, rewriter, structTy);

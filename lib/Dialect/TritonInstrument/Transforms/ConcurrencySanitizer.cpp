@@ -7,6 +7,7 @@
 #include "triton/Dialect/TritonInstrument/IR/FunctionBuilder.h"
 #include "triton/Dialect/TritonInstrument/IR/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 
 // clang-format off
 // Concurrency Sanitizer data structures:
@@ -34,6 +35,7 @@ namespace instrument {
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 namespace tti = mlir::triton::instrument;
 
 #define GEN_PASS_DEF_TRITONINSTRUMENTCONCURRENCYSANITIZER
@@ -259,6 +261,14 @@ private:
             auxData.writeVisibility[(int)MemType::SHARED_MEM][op], op);
       }
       if (auto wgmmaWaitOp = dyn_cast<ttng::WarpGroupDotWaitOp>(op)) {
+
+        funcBuilder.createClearOutstandingCommitsTransferReadsCall(
+            b, baseThread, getThreadPeersMask(thread),
+            wgmmaWaitOp.getPendings(), nullptr,
+            auxData.commits[CommitKind::Wgmma][op],
+            auxData.readVisibility[(int)MemType::SHARED_MEM][op], op);
+      }
+      if (auto wgmmaWaitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(op)) {
 
         funcBuilder.createClearOutstandingCommitsTransferReadsCall(
             b, baseThread, getThreadPeersMask(thread),
@@ -574,6 +584,54 @@ private:
               /*.buf =*/wgmmaOp.getB(),
               /*.operandName =*/"B"});
         }
+      }
+    }
+    if (auto wgmmaOp = dyn_cast<ttpg::WarpGroupDotOp>(op)) {
+      if (wgmmaOp.getIsAsync() == true) {
+        info.emplace();
+        info->trackingKind = MemEffectsOpInfo::TrackingKind::CommitCount;
+        info->commitKind = CommitKind::Wgmma;
+        info->implicitCommit = true;
+        info->barriers = {};
+        if (isa<ttg::SharedEncodingTrait>(
+                wgmmaOp.getA().getType().getEncoding())) {
+          info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+              /*.rw =*/MemEffectsOpInfo::Effects::Read,
+              /*.buf =*/wgmmaOp.getA(),
+              /*.operandName =*/"A"});
+        }
+        if (isa<ttg::SharedEncodingTrait>(
+                wgmmaOp.getB().getType().getEncoding())) {
+          info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+              /*.rw =*/MemEffectsOpInfo::Effects::Read,
+              /*.buf =*/wgmmaOp.getB(),
+              /*.operandName =*/"B"});
+        }
+      }
+    }
+    if (auto wgmmaScaledOp = dyn_cast<ttpg::WarpGroupDotScaledOp>(op)) {
+      if (wgmmaScaledOp.getIsAsync() == true) {
+        info.emplace();
+        info->trackingKind = MemEffectsOpInfo::TrackingKind::CommitCount;
+        info->commitKind = CommitKind::Wgmma;
+        info->implicitCommit = true;
+        info->barriers = {};
+        info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+            /*.rw =*/MemEffectsOpInfo::Effects::Read,
+            /*.buf =*/wgmmaScaledOp.getA(),
+            /*.operandName =*/"A"});
+        info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+            /*.rw =*/MemEffectsOpInfo::Effects::Read,
+            /*.buf =*/wgmmaScaledOp.getB(),
+            /*.operandName =*/"B"});
+        info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+            /*.rw =*/MemEffectsOpInfo::Effects::Read,
+            /*.buf =*/wgmmaScaledOp.getAScale(),
+            /*.operandName =*/"AScale"});
+        info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+            /*.rw =*/MemEffectsOpInfo::Effects::Read,
+            /*.buf =*/wgmmaScaledOp.getBScale(),
+            /*.operandName =*/"BScale"});
       }
     }
     return info;
