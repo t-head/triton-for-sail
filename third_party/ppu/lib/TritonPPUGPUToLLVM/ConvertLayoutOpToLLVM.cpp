@@ -32,6 +32,7 @@
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Tools/GenericSwizzling.h"
 #include "triton/Tools/LayoutUtils.h"
 
@@ -67,6 +68,9 @@ struct ConvertLayoutOpSwizzlingConversion
     LinearLayout dstLayout = toLinearLayout(dstTy);
 
     StringAttr kBlock = str_attr("block");
+    StringAttr kWarp = str_attr("warp");
+    StringAttr kLane = str_attr("lane");
+    StringAttr kReg = str_attr("register");
 
     assert(to_vector(conversion.getInDimNames()) ==
            to_vector(conversion.getOutDimNames()));
@@ -74,7 +78,13 @@ struct ConvertLayoutOpSwizzlingConversion
     if (!llvm::is_contained(dims, kBlock) &&
         cvtNeedsSharedMemory(srcTy, dstTy)) {
       auto loc = op.getLoc();
-      // Swizzling helpers require the identity kBlock dimension.
+      // Remove the kBlock dimension from the layout as it's the identity in the
+      // cvt
+      srcLayout = srcLayout.sublayout({kReg, kLane, kWarp},
+                                      to_vector(srcLayout.getOutDimNames()));
+      dstLayout = dstLayout.sublayout({kReg, kLane, kWarp},
+                                      to_vector(dstLayout.getOutDimNames()));
+
       auto llvmElemTy = getTypeConverter()->convertType(srcTy.getElementType());
       auto smemBase = LLVM::getSharedMemoryBase(loc, rewriter, targetInfo,
                                                 op.getOperation());
@@ -177,26 +187,13 @@ struct ConvertLayoutOpSwizzlingConversion
     auto storeCvt = *divideRight(totalStoreCvt, reps);
     auto loadCvt = *divideRight(totalLoadCvt, reps);
     auto kOffset = str_attr("offset");
-    auto kBlock = str_attr("block");
-    auto nBlock = storeCvt.getInDimSize(kBlock);
-    storeCvt = storeCvt.reshapeOuts(
-        {{kOffset, storeCvt.getTotalOutDimSize() / nBlock}, {kBlock, nBlock}});
-    loadCvt = loadCvt.reshapeOuts(
-        {{kOffset, loadCvt.getTotalOutDimSize() / nBlock}, {kBlock, nBlock}});
+    storeCvt = storeCvt.reshapeOuts({{kOffset, storeCvt.getTotalOutDimSize()}});
+    loadCvt = loadCvt.reshapeOuts({{kOffset, loadCvt.getTotalOutDimSize()}});
 
-    assert(storeCvt.isTrivialOver({kBlock}));
-    assert(loadCvt.isTrivialOver({kBlock}) || idxDst == 0);
-    assert(nBlock == 1);
-
-    auto kLane = str_attr("lane");
-    auto kWarp = str_attr("warp");
-    auto dropBlock = [&](const LinearLayout &cvt) {
-      SmallVector<StringAttr> inDims = {kReg, kLane, kWarp};
-      SmallVector<StringAttr> outDims = {kOffset};
-      return cvt.sublayout(inDims, outDims);
-    };
-    auto storeCvtNoBlock = dropBlock(storeCvt);
-    auto loadCvtNoBlock = dropBlock(loadCvt);
+    // The kBlock dimension was already dropped from the src/dst layouts by the
+    // caller, so the store/load conversions are already per-CTA.
+    const auto &storeCvtNoBlock = storeCvt;
+    const auto &loadCvtNoBlock = loadCvt;
     auto tileSize = storeCvtNoBlock.getInDimSize(kReg);
 
     assert(permutedInVals.size() == tileSize * nReps);
@@ -265,6 +262,15 @@ struct ConvertLayoutOpSwizzlingConversion
 
     auto srcLayout = toLinearLayout(srcTy);
     auto dstLayout = toLinearLayout(dstTy);
+    auto kReg = str_attr("register");
+    auto kLane = str_attr("lane");
+    auto kWarp = str_attr("warp");
+    // Remove the kBlock dimension from the layout as it's the identity in the
+    // cvt
+    srcLayout = srcLayout.sublayout({kReg, kLane, kWarp},
+                                    to_vector(srcLayout.getOutDimNames()));
+    dstLayout = dstLayout.sublayout({kReg, kLane, kWarp},
+                                    to_vector(dstLayout.getOutDimNames()));
 
     auto llvmElemTy = getTypeConverter()->convertType(srcTy.getElementType());
     auto smemBase =
@@ -296,6 +302,13 @@ public:
     RankedTensorType dstTy = op.getType();
     Attribute srcLayout = srcTy.getEncoding();
     Attribute dstLayout = dstTy.getEncoding();
+    if (isa<MmaEncodingTrait, BlockedEncodingAttr, SliceEncodingAttr>(
+            srcLayout) &&
+        isa<MmaEncodingTrait, BlockedEncodingAttr, SliceEncodingAttr>(
+            dstLayout)) {
+      if (shouldUseDistSmem(srcLayout, dstLayout))
+        return lowerDistToDistWithDistSmem(op, adaptor, rewriter, targetInfo);
+    }
 
     if (isa<PPUMmaEncodingAttr>(srcLayout) &&
         isa<DotOperandEncodingAttr>(dstLayout)) {
@@ -305,6 +318,95 @@ public:
   }
 
 private:
+  LogicalResult
+  lowerDistToDistWithDistSmem(triton::gpu::ConvertLayoutOp op,
+                              OpAdaptor adaptor,
+                              ConversionPatternRewriter &rewriter,
+                              const ppu::TargetInfo &targetInfo) const {
+    MLIRContext *ctx = rewriter.getContext();
+    auto loc = op.getLoc();
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    auto typeConverter = getTypeConverter();
+    auto srcTy = op.getSrc().getType();
+    auto dstTy = op.getType();
+    auto srcLayout = srcTy.getEncoding();
+    auto dstLayout = dstTy.getEncoding();
+    auto srcShapePerCTA = getShapePerCTA(srcTy);
+    auto srcCTAsPerCGA = triton::gpu::getCTAsPerCGA(srcLayout);
+    auto srcCTAOrder = triton::gpu::getCTAOrder(srcLayout);
+    unsigned rank = srcShapePerCTA.size();
+
+    auto llvmElemTy = typeConverter->convertType(dstTy.getElementType());
+    auto elemPtrTy = ptr_ty(rewriter.getContext(), 3);
+
+    Value smemBase =
+        LLVM::getSharedMemoryBase(loc, rewriter, targetInfo, op.getOperation());
+    smemBase = b.bitcast(smemBase, elemPtrTy);
+    auto smemShape = convertType<unsigned, int64_t>(srcShapePerCTA);
+
+    // Store to local shared memory
+    {
+      auto inVals = unpackLLElements(loc, adaptor.getSrc(), rewriter);
+      auto inIndices = emitIndices(loc, rewriter, targetInfo, srcLayout, srcTy,
+                                   /*withCTAOffset*/ false);
+
+      assert(inIndices.size() == inVals.size() &&
+             "Unexpected number of indices emitted");
+
+      for (unsigned i = 0; i < inIndices.size(); ++i) {
+        Value offset = LLVM::linearize(rewriter, loc, inIndices[i], smemShape);
+        Value ptr = b.gep(elemPtrTy, llvmElemTy, smemBase, offset);
+        b.store(inVals[i], ptr);
+      }
+    }
+
+    // Cluster barrier
+    triton::nvidia_gpu::ClusterArriveOp::create(rewriter, loc, false);
+    triton::nvidia_gpu::ClusterWaitOp::create(rewriter, loc);
+
+    // Load from remote shared memory
+    {
+      SmallVector<Value> srcShapePerCTACache;
+      for (unsigned i = 0; i < rank; ++i)
+        srcShapePerCTACache.push_back(b.i32_val(srcShapePerCTA[i]));
+
+      SmallVector<Value> outVals;
+      auto outIndices = emitIndices(loc, rewriter, targetInfo, dstLayout, dstTy,
+                                    /*withCTAOffset*/ true);
+
+      for (unsigned i = 0; i < outIndices.size(); ++i) {
+        auto coord = outIndices[i];
+        assert(coord.size() == rank && "Unexpected rank of index emitted");
+
+        SmallVector<Value> multiDimCTAId, localCoord;
+        for (unsigned d = 0; d < rank; ++d) {
+          multiDimCTAId.push_back(b.udiv(coord[d], srcShapePerCTACache[d]));
+          localCoord.push_back(b.urem(coord[d], srcShapePerCTACache[d]));
+        }
+
+        Value remoteCTAId = LLVM::linearize(rewriter, loc, multiDimCTAId,
+                                            srcCTAsPerCGA, srcCTAOrder);
+        Value localOffset =
+            LLVM::linearize(rewriter, loc, localCoord, smemShape);
+
+        Value ptr = b.gep(elemPtrTy, llvmElemTy, smemBase, localOffset);
+        outVals.push_back(targetInfo.loadDShared(rewriter, loc, ptr,
+                                                 remoteCTAId, llvmElemTy,
+                                                 /*pred=*/b.true_val()));
+      }
+
+      Value result =
+          packLLElements(loc, typeConverter, outVals, rewriter, dstTy);
+      rewriter.replaceOp(op, result);
+    }
+
+    // Cluster barrier
+    triton::nvidia_gpu::ClusterArriveOp::create(rewriter, loc, false);
+    triton::nvidia_gpu::ClusterWaitOp::create(rewriter, loc);
+
+    return success();
+  }
+
   void convertMmaV1ToDotOperand(triton::gpu::ConvertLayoutOp op,
                                 OpAdaptor adaptor,
                                 ConversionPatternRewriter &rewriter) const {

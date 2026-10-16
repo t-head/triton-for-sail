@@ -62,4 +62,24 @@ def TritonPPUGPUReorderInstructions: Pass<"tritonppugpu-reorder-instructions", "
                            "mlir::triton::TritonDialect"];
 }
 
+def TritonPPUGPUProxyFenceInsertion : Pass<"triton-ppu-gpu-proxy-fence-insertion", "mlir::ModuleOp"> {
+  let summary = "Insert fences across generic and async proxy";
+
+  let description = [{
+    This pass is to insert memory fences to ensure that memory operations are
+    properly ordered across generic and async operations.
+  }];
+
+  let dependentDialects = [
+    "mlir::triton::gpu::TritonGPUDialect",
+    "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect"
+  ];
+
+  let options = [
+    Option<"computeCapability", "compute-capability",
+           "int32_t", /*default*/"90",
+           "device compute capability">
+  ];
+}
+
 #endif

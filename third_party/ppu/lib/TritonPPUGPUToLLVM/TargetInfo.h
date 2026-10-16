@@ -96,6 +96,8 @@ public:
 
   int getComputeCapability() const { return computeCapability; }
 
+  bool isCuda() const override { return true; }
+
 private:
   int computeCapability;
 };

@@ -86,6 +86,9 @@ Value toUniformB32(Location loc, PatternRewriter &rewriter, Value val);
 
 Value toUniformB64(Location loc, PatternRewriter &rewriter, Value val);
 
+bool supportMMA(triton::DotOp op, int version, int computeCapability);
+
+bool supportMMA(Value value, int version);
 } // namespace PPU
 } // namespace LLVM
 

@@ -21,9 +21,11 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "Utility.h"
 
+#include "nvidia/include/Dialect/NVGPU/IR/Dialect.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 
 using namespace mlir;
@@ -50,6 +52,26 @@ LogicalResult convertPPUMmaV2DotScaled(triton::DotScaledOp op,
                                        const LLVMTypeConverter *typeConverter,
                                        ConversionPatternRewriter &rewriter);
 
+LogicalResult convertPPUMmaV3(triton::DotOp op, triton::DotOp::Adaptor adaptor,
+                              const LLVMTypeConverter *typeConverter,
+                              ConversionPatternRewriter &rewriter);
+
+LogicalResult convertMMADotScaledPPUV17(triton::DotScaledOp op,
+                                  triton::DotScaledOp::Adaptor adaptor,
+                                  const LLVMTypeConverter *typeConverter,
+                                  ConversionPatternRewriter &rewriter);
+
+LogicalResult convertPPUWGMMA(triton::ppu_gpu::WarpGroupDotOp op,
+                           triton::ppu_gpu::WarpGroupDotOp::Adaptor adaptor,
+                           const LLVMTypeConverter *typeConverter,
+                           ConversionPatternRewriter &rewriter, Value thread);
+LogicalResult
+convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
+                   triton::ppu_gpu::WarpGroupDotScaledOp::Adaptor adaptor,
+                   const LLVMTypeConverter *typeConverter,
+                   ConversionPatternRewriter &rewriter, Value thread);
+
+
 namespace {
 struct ScaledDotOpConversion
     : public ConvertOpToLLVMPattern<triton::DotScaledOp> {
@@ -69,7 +91,8 @@ struct ScaledDotOpConversion
       if (mmaLayout.isPPU0015())
         return convertPPUMmaV2DotScaled(op, adaptor, getTypeConverter(),
                                         rewriter);
-
+      else
+        return convertMMADotScaledPPUV17(op, adaptor, getTypeConverter(), rewriter);
       llvm::report_fatal_error(
           "Unsupported MMA kind found when converting DotScaledOp to LLVM.");
     }
@@ -107,6 +130,8 @@ struct DotOpConversion : public ConvertOpToLLVMPattern<triton::DotOp> {
         return convertPPUMmaV1(op, adaptor, getTypeConverter(), rewriter);
       } else if (mmaLayout.getVersionMajor() == 2) {
         return convertPPUMmaV2(op, adaptor, getTypeConverter(), rewriter);
+      } else if (mmaLayout.getVersionMajor() == 3) {
+        return convertPPUMmaV3(op, adaptor, getTypeConverter(), rewriter);
       }
 
       llvm::report_fatal_error(
@@ -124,12 +149,100 @@ struct DotOpConversion : public ConvertOpToLLVMPattern<triton::DotOp> {
 private:
   int computeCapability;
 };
+
+struct WarpGroupDotOpConversion
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::WarpGroupDotOp> {
+  using ConvertOpToLLVMPattern<
+      triton::ppu_gpu::WarpGroupDotOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::ppu_gpu::WarpGroupDotOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    return convertPPUWGMMA(op, adaptor, getTypeConverter(), rewriter,
+                        getThreadId(rewriter, loc));
+  }
+};
+
+struct WarpGroupDotScaledOpConversion
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::WarpGroupDotScaledOp> {
+  using ConvertOpToLLVMPattern<
+      triton::ppu_gpu::WarpGroupDotScaledOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::ppu_gpu::WarpGroupDotScaledOp op,
+                  OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    return convertWGMMAScaled(op, adaptor, getTypeConverter(), rewriter,
+                              getThreadId(rewriter, loc));
+  }
+};
+struct WarpGroupDotWaitOpConversion
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::WarpGroupDotWaitOp> {
+  using ConvertOpToLLVMPattern<
+      triton::ppu_gpu::WarpGroupDotWaitOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::ppu_gpu::WarpGroupDotWaitOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto pendings = op.getPendings();
+    Location loc = op.getLoc();
+    ValueRange inputs = adaptor.getInputs();
+    if (inputs.size() == 1) {
+      rewriter.replaceOpWithNewOp<triton::ppugpu::WGMMAWaitGroupOp>(
+          op, inputs.front(), pendings);
+      return success();
+    }
+    SmallVector<Type> types;
+    // Pack the inputs into a single struct.
+    for (Type type : inputs.getTypes()) {
+      auto structType = dyn_cast<LLVM::LLVMStructType>(type);
+      if (!structType)
+        return failure();
+      llvm::append_range(types, structType.getBody());
+    }
+    auto packedType =
+        LLVM::LLVMStructType::getLiteral(rewriter.getContext(), types);
+    Value packed = LLVM::UndefOp::create(rewriter, loc, packedType);
+    unsigned outputStructIndex = 0;
+    for (Value input : inputs) {
+      for (auto [i, type] : llvm::enumerate(
+               cast<LLVM::LLVMStructType>(input.getType()).getBody())) {
+        Value value = LLVM::ExtractValueOp::create(rewriter, loc, input, i);
+        packed = LLVM::InsertValueOp::create(rewriter, loc, packedType, packed,
+                                             value, outputStructIndex++);
+      }
+    }
+    Value packedOutput = triton::ppugpu::WGMMAWaitGroupOp::create(
+        rewriter, loc, packed, pendings);
+    // Unpack the output into the original struct types.
+    SmallVector<Value> outputs;
+    outputStructIndex = 0;
+    for (Type type : inputs.getTypes()) {
+      auto structType = cast<LLVM::LLVMStructType>(type);
+      Value unpacked = LLVM::UndefOp::create(rewriter, loc, structType);
+      for (auto [i, type] : llvm::enumerate(structType.getBody())) {
+        Value value = LLVM::ExtractValueOp::create(rewriter, loc, packedOutput,
+                                                   outputStructIndex++);
+        unpacked = LLVM::InsertValueOp::create(rewriter, loc, structType,
+                                               unpacked, value, i);
+      }
+      outputs.push_back(unpacked);
+    }
+    rewriter.replaceOp(op, outputs);
+    return success();
+  }
+};
 } // namespace
 
 void mlir::triton::ppu::populateDotOpToLLVMPatterns(
     LLVMTypeConverter &typeConverter, RewritePatternSet &patterns,
     int computeCapability, PatternBenefit benefit) {
   patterns.add<DotOpConversion>(typeConverter, computeCapability, benefit);
+  patterns.add<WarpGroupDotOpConversion>(typeConverter, benefit);
+  patterns.add<WarpGroupDotScaledOpConversion>(typeConverter, benefit);
+  patterns.add<WarpGroupDotWaitOpConversion>(typeConverter, benefit);
   patterns.add<ScaledDotOpConversion>(typeConverter, computeCapability,
                                       benefit);
 }

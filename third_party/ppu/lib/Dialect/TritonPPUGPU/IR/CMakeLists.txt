@@ -1,5 +1,6 @@
 add_triton_library(TritonPPUGPUIR
   Dialect.cpp
+  Ops.cpp
 
   DEPENDS
   TritonPPUGPUTableGen
@@ -9,4 +10,5 @@ add_triton_library(TritonPPUGPUIR
   MLIRLLVMDialect
   TritonIR
   TritonGPUIR
+  TritonPPUGPUTransforms
 )

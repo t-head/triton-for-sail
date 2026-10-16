@@ -2,6 +2,9 @@ add_triton_library(TritonPPUGPUTransforms
   AcceleratePPUMatmul.cpp
   AIULowering.cpp
   PPUReorderInstructions.cpp
+  Utility.cpp
+  PPUWGMMAPipeline.cpp
+  ProxyFenceInsertion.cpp
 
   DEPENDS
   TritonPPUGPUTransformsIncGen

@@ -134,17 +134,24 @@ LogicalResult lowerPPULdMatrix(
   bool isPPU0010 = false;
   bool isPPU0015 = false;
   bool useM8MMA = false;
+  bool isPPU0017 = false;
+  bool isPPU0017Wgmma = false;
   auto dotEnc = dyn_cast<DotOperandEncodingAttr>(tensorTy.getEncoding());
   if (dotEnc) {
     auto mmaEncoding =
         dyn_cast<triton::gpu::PPUMmaEncodingAttr>(dotEnc.getParent());
-    if (mmaEncoding && (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015())) {
+    if (mmaEncoding &&
+        (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015() ||
+         mmaEncoding.isPPU0017() || mmaEncoding.isPPU0017Wgmma())) {
       isPPU0010 = mmaEncoding.isPPU0010();
       isPPU0015 = mmaEncoding.isPPU0015();
       useM8MMA = mmaEncoding.getInstrShape().size() >= 2 &&
                   mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] == 8;
+      isPPU0017 = mmaEncoding.isPPU0017();
+      isPPU0017Wgmma = mmaEncoding.isPPU0017Wgmma();
     }
   }
+  // ppu0017: use ldmatrix
   if (!isPPU0010 && !isPPU0015)
     return failure();
 
@@ -331,7 +338,7 @@ LogicalResult lowerPPULdMatrix(
 
     // Extract result into srcVals
     bool needExchange = false;
-    if (isPPU0015 && dotEnc && dotEnc.getOpIdx() == 1) {
+    if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc && dotEnc.getOpIdx() == 1) {
       needExchange = true;
     }
     if (needExchange) {

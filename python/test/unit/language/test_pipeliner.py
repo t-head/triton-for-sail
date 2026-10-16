@@ -233,7 +233,8 @@ def test_pipeline_matmul(scale, device):
         scale_a = torch.randint(74, (M, K // 32), device=device, dtype=torch.uint8)
         # Use e5m2 for Ampere, as it does not support fp_to_fp conversions for fp8e4m3
         # Use bf16 for Hopper as the rhs must come from shmem
-        b_type = "bf16" if is_hopper_or_newer() else "e5m2"
+        b_type = "bf16" if (is_hopper_or_newer() or (is_ppu() and torch.cuda.get_device_capability()[0] >= 9)) else "e5m2"
+        
         if b_type == "bf16":
             b = torch.randn((K, N), device=device, dtype=torch.bfloat16)
         else:
@@ -250,7 +251,7 @@ def test_pipeline_matmul(scale, device):
         a_type, b_type = None, None
         output = torch.empty((M, N), dtype=torch.float16, device=device)
     grid = (triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N), 1)
-    use_tma = not scale and is_hopper_or_newer()
+    use_tma = not scale and (is_hopper_or_newer() or (is_ppu() and torch.cuda.get_device_capability()[0] >= 9))
 
     if use_tma:
         from triton.tools.tensor_descriptor import TensorDescriptor
@@ -284,11 +285,13 @@ def test_pipeline_matmul(scale, device):
             assert ttgir.count(f"num = {NUM_STAGES} : i32") == 0, "num_stages not match"
             assert ttgir.count("ttng.barrier_expect") != 0, "barrier_expect not found"
             assert ttgir.count("ttng.wait_barrier") != 0, "wait_barrier not found"
-
             if torch.cuda.get_device_capability()[0] == 9:
                 # a_tma, b_tma, output_tma, barriar_tma
                 assert ttgir.count("ttg.local_alloc") == 4, "alloc number not match"
-                assert ttgir.count("ttng.warp_group_dot") != 0, "warp_group_dot not found"
+                if is_ppu():
+                    assert ttgir.count("ttpg.warp_group_dot") != 0, "warp_group_dot not found"
+                else:
+                    assert ttgir.count("ttng.warp_group_dot") != 0, "warp_group_dot not found"
             elif torch.cuda.get_device_capability()[0] == 10:
                 # a_tma, b_tma, output_tma, barriar_tma, barriar_mma
                 assert ttgir.count("ttg.local_alloc") == 5, "alloc number not match"
@@ -308,17 +311,23 @@ def test_pipeline_matmul(scale, device):
                     count = 3
                 assert ttgir.count("ttg.local_alloc") == count, "alloc number not match"
             else:
-                if is_ppu():
+                if is_ppu() and torch.cuda.get_device_capability()[0] < 9:
                     assert ttgir.count("ttg.local_alloc") == 2, "alloc number not match"
                 else:
                     assert ttgir.count("ttg.local_alloc") == (3 if scale else 2), "alloc number not match"
 
             # 4. check dot
             cc = torch.cuda.get_device_capability()
-            if cc[0] == 9:
-                assert ttgir.count("ttng.warp_group_dot") != 0, "warp_group_dot not found"
-            elif cc[0] < 9:
-                assert ttgir.count("ttg.dot") != 0, "dot not found"
+            if is_ppu():
+                if cc[0] == 9:
+                    assert ttgir.count("ttpg.warp_group_dot") != 0, "warp_group_dot not found"
+                elif cc[0] < 9:
+                    assert ttgir.count("ttg.dot") != 0, "dot not found"
+            else:
+                if cc[0] == 9:
+                    assert ttgir.count("ttng.warp_group_dot") != 0, "warp_group_dot not found"
+                elif cc[0] < 9:
+                    assert ttgir.count("ttg.dot") != 0, "dot not found"
 
 
 def test_pipeline_vecadd(device):
