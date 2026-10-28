@@ -592,7 +592,7 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV2V3V4(DotOperandEncodingAttr dot,
     }
   }
 
-  int numTileCols = (8 * 16 / elemBitWidth) << (static_cast<int>(kX2));
+  int numTileCols = (8 * 16 / elemBitWidth) << static_cast<int>(kX2);
   // Expand the `register` dimension so the size of columns matches `K`.
   auto layout =
       LinearLayout({{kReg, basesReg}, {kLane, basesLane}, {kWarp, {}}},
@@ -605,6 +605,67 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV2V3V4(DotOperandEncodingAttr dot,
   layout *=
       broadcastedDotOperandLayout(ctx, warpsPerCTA, warpOrder, kDim, kWarp)
           .transposeOuts(llvm::to_vector(layout.getOutDimNames()));
+  return combineCtaCgaWithShape(layout, getCTALayout(dot), shape);
+}
+
+LinearLayout chooseDotLdMatrixLayoutPPUMmaV3n8(DotOperandEncodingAttr dot,
+                                             ArrayRef<int64_t> shape,
+                                             bool needTrans,
+                                             int32_t elemBitWidth) {
+  auto ctx = dot.getContext();
+  auto mma = cast<PPUMmaEncodingAttr>(dot.getParent());
+  auto rank = shape.size();
+  auto opIdx = dot.getOpIdx();
+  assert(rank == 2 && mma.getVersionMajor() == 3 &&
+         mma.getInstrShape().back() == 8 && "expected a native N8 MMA layout");
+  int kDim = opIdx == 0 ? rank - 1 : rank - 2;
+  StringAttr kReg = S("register");
+  StringAttr kLane = S("lane");
+  StringAttr kWarp = S("warp");
+  StringAttr kInner = opIdx == 0 ? (needTrans ? S("dim0") : S("dim1"))
+                               : (needTrans ? S("dim1") : S("dim0"));
+  StringAttr kOuter = opIdx == 0 ? (needTrans ? S("dim1") : S("dim0"))
+                               : (needTrans ? S("dim0") : S("dim1"));
+
+  std::vector<std::vector<int>> basesReg;
+  for (int i = 0; i < llvm::Log2_32(8 * 16 / elemBitWidth); ++i)
+    basesReg.push_back({0, 1 << i});
+  std::vector<std::vector<int>> basesLane = {
+      {1, 0}, {2, 0}, {4, 0}, {0, 0}, {0, 0}};
+  int numTileCols;
+  if (needTrans)
+    assert(elemBitWidth <= 16 && "unsupported transposed element width");
+  if (opIdx == 0) {
+    basesLane[3] = needTrans ? std::vector<int>{0, 8 * 16 / elemBitWidth}
+                            : std::vector<int>{8, 0};
+    basesLane[4] = needTrans ? std::vector<int>{8, 0}
+                            : std::vector<int>{0, 8 * 16 / elemBitWidth};
+    bool kX2 = shape[kDim] > 8 * 16 / elemBitWidth;
+    numTileCols = (8 * 16 / elemBitWidth) << static_cast<int>(kX2);
+  } else {
+    bool kX4 = shape[kDim] >= 32 * 16 / elemBitWidth;
+    if (kX4) {
+      basesLane[3] = needTrans ? std::vector<int>{8, 0}
+                              : std::vector<int>{0, 8 * 16 / elemBitWidth};
+      basesLane[4] = needTrans ? std::vector<int>{16, 0}
+                              : std::vector<int>{0, 16 * 16 / elemBitWidth};
+      numTileCols = 32 * 16 / elemBitWidth;
+    } else {
+      basesLane[3] = needTrans ? std::vector<int>{8, 0}
+                              : std::vector<int>{0, 8 * 16 / elemBitWidth};
+      basesLane[4] = {0, 0};
+      numTileCols = 16 * 16 / elemBitWidth;
+    }
+  }
+  auto layout =
+      LinearLayout({{kReg, basesReg}, {kLane, basesLane}, {kWarp, {}}},
+                   {kOuter, kInner}) *
+      LinearLayout::identity1D(shape[kDim] / numTileCols, kReg,
+                               S("dim" + std::to_string(kDim)));
+  layout *= broadcastedDotOperandLayout(ctx, mma.getWarpsPerCTA(),
+                                        getMatrixOrder(rank, /*rowMajor=*/true),
+                                        kDim, kWarp)
+                .transposeOuts(llvm::to_vector(layout.getOutDimNames()));
   return combineCtaCgaWithShape(layout, getCTALayout(dot), shape);
 }
 
@@ -747,6 +808,11 @@ LinearLayout choosePPULdMatrixLayout(Attribute enc, ArrayRef<int64_t> shape,
     return chooseDotLdMatrixLayoutPPUMmaV1(dot, shape, needTrans, elemBitWidth,
                                            Opb8bLdmatrix);
   } else if (mmaEnc.getVersionMajor() == 2 || mmaEnc.getVersionMajor() == 3 || mmaEnc.getVersionMajor() == 4) {
+    auto instrShape = mmaEnc.getInstrShape();
+    bool useN8MMA = mmaEnc.getVersionMajor() == 3 &&
+                   instrShape.size() >= 2 && instrShape.back() == 8;
+    if (useN8MMA)
+      return chooseDotLdMatrixLayoutPPUMmaV3n8(dot, shape, needTrans, elemBitWidth);
     return chooseDotLdMatrixLayoutPPUMmaV2V3V4(dot, shape, needTrans, elemBitWidth);
   } else {
     assert(false && "Unsupported MMA version for ldmatrix");
@@ -1927,7 +1993,8 @@ LinearLayout getSM120DotScaledScaleLayout(MLIRContext *ctx,
 LinearLayout getPPUv17DotScaledScaleLayout(MLIRContext *ctx,
                                           ArrayRef<int64_t> shape, int opIdx,
                                           ArrayRef<unsigned> warpsPerCTA,
-                                          CTAEncodingAttr ctaLayout) {
+                                          CTAEncodingAttr ctaLayout,
+                                          unsigned instrN) {
   unsigned rank = shape.size();
   assert(rank >= 2 && "expected at least a 2D scale");
   assert(warpsPerCTA.size() == rank &&
@@ -1944,8 +2011,9 @@ LinearLayout getPPUv17DotScaledScaleLayout(MLIRContext *ctx,
   const unsigned kIdx = rank - 1;
   const unsigned mnIdx = rank - 2;
 
+  assert((instrN == 8 || instrN == 16) && "unsupported native MMA N tile");
   std::vector<std::vector<int32_t>> laneBase(5, std::vector<int32_t>(rank, 0));
-  laneBase[0][mnIdx] = 8;
+  laneBase[0][mnIdx] = opIdx == 1 && instrN == 8 ? 0 : 8;
   laneBase[2][mnIdx] = 1;
   laneBase[3][mnIdx] = 2;
   laneBase[4][mnIdx] = 4;

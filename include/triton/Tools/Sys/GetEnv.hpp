@@ -47,6 +47,8 @@ inline const std::set<std::string> CACHE_INVALIDATING_ENV_VARS = {
     "TRITON_ENABLE_EXPERIMENTAL_CONSAN",
     "FORCE_USE_M16MMA",
     "FORCE_USE_M8MMA",
+    "FORCE_USE_N16MMA",
+    "FORCE_USE_N8MMA",
     "DISABLE_WGMMA_133"
     // clang-format on
 };

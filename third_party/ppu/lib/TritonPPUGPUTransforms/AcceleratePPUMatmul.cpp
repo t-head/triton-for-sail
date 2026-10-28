@@ -98,13 +98,68 @@ static bool shouldUseM8MMA(const ArrayRef<int64_t> shape, int numWarps,
   return useM8MMA;
 }
 
+// N8MMA selection: determine whether to use m16n8k* (N8MMA) attribute.
+// Mirrors shouldUseM8MMA, but shrinks the N dimension instead of M: when the
+// result tensor cannot fill the n16 tiles of every warp, half of each mma is
+// wasted, so a narrower instruction keeps the lanes busy.
+static bool shouldUseN8MMA(const ArrayRef<int64_t> shape, int numWarps,
+                           int versionMajor) {
+  // Only use N8MMA in majorVersion == 3 (PPU1.7)
+  if (versionMajor != 3)
+    return false;
+  // default to use m16n16k16
+  bool useN8MMA = false;
+  auto rank = shape.size();
+  unsigned M = 16;
+  unsigned N = 16;
+
+  // warpsPerTileMmaV2 assigns every warp to the batch dim for rank 3, so a
+  // single warp owns the whole N dimension there.
+  SmallVector<unsigned> warp(2, 1);
+  if (rank == 2) {
+    do {
+      if (warp[0] * warp[1] >= numWarps)
+        break;
+      if (shape[0] / M / warp[0] >=
+          shape[1] / N / warp[1]) {
+        if (warp[0] < shape[0] / M) {
+          warp[0] *= 2;
+        } else
+          warp[1] *= 2;
+      } else {
+        warp[1] *= 2;
+      }
+    } while (true);
+  }
+
+  // Use N8MMA when the N dimension cannot be fully covered by n16mma tiles
+  if (shape[rank - 1] < N * warp[1]) {
+    useN8MMA = true;
+  }
+
+  if (mlir::triton::tools::getBoolEnv("FORCE_USE_N16MMA")) {
+    useN8MMA = false;
+  } else if (mlir::triton::tools::getBoolEnv("FORCE_USE_N8MMA")) {
+    useN8MMA = true;
+  }
+
+  return useN8MMA;
+}
+
 SmallVector<unsigned, 3>
 PPUMmaVersionToInstrShape(int version, const ArrayRef<int64_t> &shape,
-                          Type eltType, int numWarps) {
+                          Type eltType, int numWarps, bool allowN8 = true) {
   if (version == 1 || version == 2 || version == 3) {
     auto rank = shape.size();
     SmallVector<unsigned, 3> ret(rank, 1);
-    ret[rank - 1] = 16;
+    // Decide N dimension: use N8MMA when the shape leaves the n16mma tiles
+    // partially unused. fp64 only has the m8n16 instruction, so it is excluded.
+    if (allowN8 && !eltType.isF64() &&
+        shouldUseN8MMA(shape, numWarps, version)) {
+      ret[rank - 1] = 8;
+    } else {
+      ret[rank - 1] = 16;
+    }
     // Decide M dimension: use M8MMA when shape cannot be fully covered by m16mma tiles
     if (version == 1 && shouldUseM8MMA(shape, numWarps, 1)) {
       ret[rank - 2] = 8;
@@ -337,7 +392,7 @@ SmallVector<unsigned, 2> warpsPerTileMmaV1m8(DotOpInterface dotOp,
 
 SmallVector<unsigned> warpsPerTileMmaV2(DotOpInterface dotOp,
                                         const ArrayRef<int64_t> shape,
-                                        int numWarps) {
+                                        int numWarps, unsigned instrN = 16) {
   auto rank = shape.size();
   // Early exit for batched matmul
   if (rank == 3)
@@ -376,7 +431,7 @@ SmallVector<unsigned> warpsPerTileMmaV2(DotOpInterface dotOp,
 
   SmallVector<unsigned> ret(rank, 1);
   SmallVector<int64_t> shapePerWarp(rank, 1);
-  shapePerWarp[rank - 1] = 16;
+  shapePerWarp[rank - 1] = instrN;
   shapePerWarp[rank - 2] = 16;
   // TODO (@daadaada): double-check.
   // original logic in
@@ -515,7 +570,10 @@ getWarpsPerTile(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
   }
   case 2:
   case 3:
-    return warpsPerTileMmaV2(dotOp, shape, numWarps);
+    // N8MMA (m16n8) halves the per-warp N tile, so the warp split must be
+    // computed against the actual instruction N.
+    return warpsPerTileMmaV2(dotOp, shape, numWarps,
+                             instrShape.empty() ? 16 : instrShape.back());
   case 4:
     return warpsPerTileMmaV4(dotOp, shape, numWarps, instrShape);
   default:
@@ -1122,7 +1180,8 @@ public:
       auto blocked = cast<triton::gpu::BlockedEncodingAttr>(ty.getEncoding());
 
       auto ll = triton::gpu::getPPUv17DotScaledScaleLayout(
-          ctx, shape, opIdx, mmaWarps, blocked.getCTALayout());
+          ctx, shape, opIdx, mmaWarps, blocked.getCTALayout(),
+          mmaResult.mmaEnc.getInstrShape().back());
       auto newEnc = triton::gpu::LinearEncodingAttr::get(ctx, std::move(ll));
       auto newTy = RankedTensorType::get(shape, ty.getElementType(), newEnc);
       return ConvertLayoutOp::create(rewriter, scale.getLoc(), newTy, scale);

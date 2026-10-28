@@ -9,6 +9,7 @@ add_triton_library(TritonPPUGPUToLLVM
     DotOpToLLVM/PPUMMAv1m8.cpp
     DotOpToLLVM/PPUMMAv2.cpp
     DotOpToLLVM/PPUMMAv3.cpp
+    DotOpToLLVM/PPUMMAv3n8.cpp
     DotOpToLLVM/WGMMA.cpp
     DotOpToLLVM.cpp
     ElementwiseOpToLLVM.cpp

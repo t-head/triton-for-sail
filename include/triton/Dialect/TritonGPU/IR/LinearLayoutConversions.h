@@ -146,7 +146,8 @@ LinearLayout getSM120DotScaledScaleLayout(MLIRContext *ctx,
 LinearLayout getPPUv17DotScaledScaleLayout(MLIRContext *ctx,
                                           ArrayRef<int64_t> shape, int opIdx,
                                           ArrayRef<unsigned> warpsPerCTA,
-                                          CTAEncodingAttr ctaLayout);
+                                          CTAEncodingAttr ctaLayout,
+                                          unsigned instrN = 16);
 
 LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
                                           ArrayRef<int64_t> shape, int opIdx,

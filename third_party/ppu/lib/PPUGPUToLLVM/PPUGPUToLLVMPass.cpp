@@ -307,7 +307,7 @@ protected:
     case 2:
       return (tixAsmBase + ".x2" + suffix).str();
     case 4:
-      if (trans && !op->hasAttr("is_gte_0015"))
+      if (trans && !op->hasAttr("is_gte_0015") && !op->hasAttr("is_n8_mma"))
         return (tixAsmBaseTrans + ".x1" + suffix).str();
       else
         return (tixAsmBase + ".x4" + suffix).str();

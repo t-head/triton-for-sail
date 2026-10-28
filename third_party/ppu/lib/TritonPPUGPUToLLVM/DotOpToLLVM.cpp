@@ -56,10 +56,20 @@ LogicalResult convertPPUMmaV3(triton::DotOp op, triton::DotOp::Adaptor adaptor,
                               const LLVMTypeConverter *typeConverter,
                               ConversionPatternRewriter &rewriter);
 
+LogicalResult convertPPUMmaV3n8(triton::DotOp op,
+                                triton::DotOp::Adaptor adaptor,
+                                const LLVMTypeConverter *typeConverter,
+                                ConversionPatternRewriter &rewriter);
+
 LogicalResult convertMMADotScaledPPUV17(triton::DotScaledOp op,
                                   triton::DotScaledOp::Adaptor adaptor,
                                   const LLVMTypeConverter *typeConverter,
                                   ConversionPatternRewriter &rewriter);
+
+LogicalResult convertMMADotScaledPPUV17n8(
+    triton::DotScaledOp op, triton::DotScaledOp::Adaptor adaptor,
+    const LLVMTypeConverter *typeConverter,
+    ConversionPatternRewriter &rewriter);
 
 LogicalResult convertPPUWGMMA(triton::ppu_gpu::WarpGroupDotOp op,
                            triton::ppu_gpu::WarpGroupDotOp::Adaptor adaptor,
@@ -91,8 +101,12 @@ struct ScaledDotOpConversion
       if (mmaLayout.isPPU0015())
         return convertPPUMmaV2DotScaled(op, adaptor, getTypeConverter(),
                                         rewriter);
-      else
+      else if (mmaLayout.isPPU0017()) {
+        if (mmaLayout.getInstrShape().back() == 8)
+          return convertMMADotScaledPPUV17n8(op, adaptor, getTypeConverter(),
+                                            rewriter);
         return convertMMADotScaledPPUV17(op, adaptor, getTypeConverter(), rewriter);
+      }
       llvm::report_fatal_error(
           "Unsupported MMA kind found when converting DotScaledOp to LLVM.");
     }
@@ -131,6 +145,10 @@ struct DotOpConversion : public ConvertOpToLLVMPattern<triton::DotOp> {
       } else if (mmaLayout.getVersionMajor() == 2) {
         return convertPPUMmaV2(op, adaptor, getTypeConverter(), rewriter);
       } else if (mmaLayout.getVersionMajor() == 3) {
+        auto instrShape = mmaLayout.getInstrShape();
+        if (instrShape.size() >= 2 && instrShape[instrShape.size() - 1] == 8) {
+          return convertPPUMmaV3n8(op, adaptor, getTypeConverter(), rewriter);
+        }
         return convertPPUMmaV3(op, adaptor, getTypeConverter(), rewriter);
       }
 
