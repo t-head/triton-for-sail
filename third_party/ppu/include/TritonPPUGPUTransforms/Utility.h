@@ -70,7 +70,9 @@ bool supportPPUMMA(Dot op, int version, int computeCapability) {
   }
   if constexpr (std::is_same<Dot, DotOp>::value) {
     if (aElemTy.isF32() && bElemTy.isF32()) {
-        return op.getInputPrecision() == InputPrecision::TF32;
+      if (op.getInputPrecision() == InputPrecision::IEEE)
+        return triton::tools::getBoolEnv("PPU_ENABLE_FP32_MMA");
+      return op.getInputPrecision() == InputPrecision::TF32;
     }
   }
   return supportPPUMMA(op.getA(), version) && supportPPUMMA(op.getB(), version);

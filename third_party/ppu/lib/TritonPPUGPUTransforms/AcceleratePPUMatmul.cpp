@@ -152,7 +152,6 @@ PPUMmaVersionToInstrShape(int version, const ArrayRef<int64_t> &shape,
   }
 }
 
-
 // Get the highest version supported for the hardware and the dot.
 // Returns versionMajor (1 or 2). useM8MMA is determined internally by instrShape.
 static int getMMAVersionSafe(int computeCapability, DotOp op) {
@@ -289,7 +288,7 @@ SmallVector<unsigned, 2> warpsPerTileMmaV1m8(DotOpInterface dotOp,
   //   }
   // }
 
-  SmallVector<unsigned> ret(rank, 1);
+  SmallVector<unsigned, 2> ret(rank, 1);
   SmallVector<int64_t> shapePerWarp(rank, 1);
   shapePerWarp[rank - 1] = 16;
   shapePerWarp[rank - 2] = 8;
