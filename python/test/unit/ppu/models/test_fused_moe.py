@@ -3,6 +3,7 @@ import pytest
 import torch
 import triton
 import triton.language as tl
+from triton._internal_testing import is_ppu
 
 
 @triton.jit
@@ -116,6 +117,8 @@ def test_fused_moe_aiu_zero_trip_prologue(K, BLOCK_K, unroll):
     loop consumes every iteration and the flattened remainder loop has trip
     count 0; its prologue used to issue an AIU load from a poison base.
     """
+    if is_ppu() and torch.cuda.get_device_capability() not in ((8, 0), (8, 9)):
+        pytest.skip("AIU tests currently support only PPU1.0 and PPU1.5")
     N, BLOCK_N, BLOCK_M, top_k = 512, 64, 64, 1
     grid_n = triton.cdiv(N, BLOCK_N)
     num_tiles = 10 * unroll  # 20/30 tiles * 8 col-tiles over 80 workers -> 2/3 each
