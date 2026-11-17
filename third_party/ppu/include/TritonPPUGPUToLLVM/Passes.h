@@ -44,7 +44,8 @@ std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass();
 std::unique_ptr<OperationPass<ModuleOp>>
 createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability,
                                     bool isFpSanInstrumented = false,
-                                    int32_t bulkReaderPlan = 0);
+                                    int32_t bulkReaderPlan = 0,
+                                    bool enableConcurrencySanitizer = false);
 std::unique_ptr<OperationPass<ModuleOp>>
 createAllocateSharedMemoryPPUPass(int32_t computeCapability);
 std::unique_ptr<OperationPass<ModuleOp>> createConvertLibdeviceFuncToPPUPass();

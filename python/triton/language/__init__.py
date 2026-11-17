@@ -340,6 +340,8 @@ def str_to_ty(name, c):
             from triton.experimental.gluon.language.nvidia.hopper.tma import tensor_descriptor_type as nvidia_tensor_descriptor_type
             from triton.experimental.gluon.language.nvidia.hopper.tma import tensor_descriptor_im2col_type as nvidia_tensor_descriptor_im2col_type
             from triton.experimental.gluon.language.amd.cdna5.tdm import tensor_descriptor_type as amd_tensor_descriptor_type
+            from triton.experimental.gluon.language.ppu.ppu0017.aiu import tensor_descriptor_type as ppu_tensor_descriptor_type
+            from triton._utils import is_ppu_device
             layout = eval(
                 layout_str,
                 dict(NVMMASharedLayout=NVMMASharedLayout, PaddedSharedLayout=PaddedSharedLayout,
@@ -347,6 +349,8 @@ def str_to_ty(name, c):
             if isinstance(layout, NVMMASharedLayout):
                 if is_im2col:
                     return nvidia_tensor_descriptor_im2col_type(block, shape_type, stride_type, layout)
+                if is_ppu_device():
+                    return ppu_tensor_descriptor_type(block, shape_type, stride_type, layout)
                 return nvidia_tensor_descriptor_type(block, shape_type, stride_type, layout)
             else:
                 return amd_tensor_descriptor_type(block, shape_type, stride_type, layout)

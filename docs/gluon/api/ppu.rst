@@ -8,6 +8,7 @@ Target-specific Gluon APIs for PPU generations.
 
    PPU0010 <ppu.ppu0010>
    PPU0015 <ppu.ppu0015>
+   PPU0017 <ppu.ppu0017>
 
 Layouts
 -------

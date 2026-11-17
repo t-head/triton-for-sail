@@ -1048,6 +1048,29 @@ void init_gluon_ir(py::module_ &m) {
              llvm::append_range(results, wait.getResults());
              return results;
            })
+      .def("create_ppu_warpgroup_mma",
+           [](GluonOpBuilder &self, Value a, Value b, Value acc, Value useAcc,
+              triton::InputPrecision precision = triton::InputPrecision::IEEE,
+              int maxNumImpreciseAcc = 0, bool isAsync = false) -> Value {
+             return self.create<ttpg::WarpGroupDotOp>(
+                 a, b, acc, useAcc, precision, maxNumImpreciseAcc, isAsync);
+           })
+      .def("create_ppu_warpgroup_mma_wait",
+           [](GluonOpBuilder &self, std::vector<Value> &deps, int pendings) {
+             std::vector<Value> results;
+             auto wait = self.create<ttpg::WarpGroupDotWaitOp>(deps, pendings);
+             llvm::append_range(results, wait.getResults());
+             return results;
+           })
+      .def("create_ppu_warpgroup_mma_scaled",
+           [](GluonOpBuilder &self, Value a, Value b, Value acc, Value aScale,
+              Value bScale, tt::ScaleDotElemType aType,
+              tt::ScaleDotElemType bType, Value useAcc,
+              int maxNumImpreciseAcc = 0, bool isAsync = false) -> Value {
+             return self.create<ttpg::WarpGroupDotScaledOp>(
+                 acc.getType(), a, b, acc, aScale, bScale, aType, bType, useAcc,
+                 maxNumImpreciseAcc, isAsync);
+           })
       .def(
           "create_async_aiu_copy_global_to_local",
           [](GluonOpBuilder &self, Value smem, Value ptr,
@@ -1068,24 +1091,69 @@ void init_gluon_ir(py::module_ &m) {
           },
           py::arg("smem"), py::arg("ptr"), py::arg("coord"), py::arg("shape"),
           py::arg("strides").none())
-      // FIXME: PPU BarrierOp lowering is unsupported; these APIs temporarily
-      // reuse NVIDIA IR operations.
       .def("create_ppu_mbarrier_init",
            [](GluonOpBuilder &self, Value memDesc, int count) {
-             self.create<ttng::InitBarrierOp>(memDesc, count);
+             self.create<ttpg::InitBarrierOp>(memDesc, count);
            })
       .def("create_ppu_mbarrier_inval",
            [](GluonOpBuilder &self, Value memDesc) {
-             self.create<ttng::InvalBarrierOp>(memDesc);
+             self.create<ttpg::InvalBarrierOp>(memDesc);
+           })
+      .def("create_ppu_mbarrier_expect",
+           [](GluonOpBuilder &self, Value memDesc, int bytes, Value pred) {
+             self.create<ttpg::BarrierExpectOp>(memDesc, bytes, pred);
            })
       .def("create_ppu_mbarrier_wait",
            [](GluonOpBuilder &self, Value memDesc, Value phase, Value pred,
               std::vector<Value> &deps) {
-             self.create<ttng::WaitBarrierOp>(memDesc, phase, pred, deps);
+             self.create<ttpg::WaitBarrierOp>(memDesc, phase, pred, deps);
            })
       .def("create_ppu_mbarrier_arrive",
            [](GluonOpBuilder &self, Value memDesc, uint32_t count, Value pred) {
-             self.create<ttng::ArriveBarrierOp>(memDesc, count, pred);
+             self.create<ttpg::ArriveBarrierOp>(memDesc, count, pred);
+           })
+      .def("create_ppu_cluster_barrier",
+           [](GluonOpBuilder &self, bool relaxed) {
+             self.create<ttpg::ClusterBarrierOp>(relaxed);
+           })
+      .def("create_ppu_fence_async_shared",
+           [](GluonOpBuilder &self, bool bCluster) {
+             self.create<ttpg::FenceAsyncSharedOp>(bCluster);
+           })
+      .def(
+          "create_ppu_async_tma_copy_global_to_local",
+          [](GluonOpBuilder &self, Value descPtr, std::vector<Value> &coord,
+             Value barrier, Value result, Value pred) {
+            self.create<ttpg::AsyncTMACopyGlobalToLocalOp>(
+                descPtr, coord, barrier, result, pred);
+          })
+      .def("create_ppu_async_tma_copy_local_to_global",
+           [](GluonOpBuilder &self, Value descPtr, std::vector<Value> &coord,
+              Value src) {
+             self.create<ttpg::AsyncTMACopyLocalToGlobalOp>(descPtr, coord,
+                                                            src);
+           })
+      .def("create_ppu_async_tma_reduce",
+           [](GluonOpBuilder &self, triton::DescriptorReduceKind kind,
+              Value descPtr, std::vector<Value> &coord, Value src) {
+             self.create<ttpg::AsyncTMAReduceOp>(kind, descPtr, coord, src);
+           })
+      .def("create_ppu_async_tma_store_wait",
+           [](GluonOpBuilder &self, int pendings, bool readOnly) {
+             self.create<ttpg::TMAStoreWaitOp>(pendings, readOnly);
+           })
+      .def(
+          "create_ppu_async_tma_gather",
+          [](GluonOpBuilder &self, Value descPtr, Value xOffsets, Value yOffset,
+             Value barrier, Value result, Value pred) {
+            self.create<ttpg::AsyncTMAGatherOp>(
+                descPtr, xOffsets, yOffset, barrier, result, pred);
+          })
+      .def("create_ppu_async_tma_scatter",
+           [](GluonOpBuilder &self, Value descPtr, Value xOffsets,
+              Value yOffset, Value src) {
+             self.create<ttpg::AsyncTMAScatterOp>(descPtr, xOffsets, yOffset,
+                                                  src);
            })
       .def(
           "create_tmem_alloc",
@@ -1658,6 +1726,48 @@ void init_gluon_ir(py::module_ &m) {
             return py::none();
           return py::cast(
               std::vector<unsigned>(strategy->begin(), strategy->end()));
+        });
+
+  m.def("get_ppu_v17_dot_scaled_scale_layout",
+        [](unsigned opIdx, std::vector<int64_t> &shape,
+           std::vector<unsigned> &warpsPerCTA,
+           std::vector<std::vector<int32_t>> &cgaBases) -> py::object {
+          DialectRegistry registry;
+          registry.insert<triton::TritonDialect, ttg::TritonGPUDialect,
+                          ttng::TritonNvidiaGPUDialect, gluon::GluonDialect>();
+          MLIRContext ctx(MLIRContext::Threading::DISABLED);
+          ctx.appendDialectRegistry(registry);
+          ctx.loadAllAvailableDialects();
+
+          auto rank = shape.size();
+          auto cgaLayout = buildCgaLayoutAttr(&ctx, cgaBases, rank);
+          auto ll = ttg::getPPUv17DotScaledScaleLayout(&ctx, shape, opIdx,
+                                                      warpsPerCTA, cgaLayout);
+          auto attr = ttg::LinearEncodingAttr::get(&ctx, std::move(ll));
+          return layoutToGluon(attr);
+        });
+
+  m.def("get_ppu_v17_wgmma_dot_scaled_scale_layout",
+        [](unsigned opIdx, std::vector<int64_t> &shape,
+           std::vector<unsigned> &warpsPerCTA,
+           std::vector<std::vector<int32_t>> &cgaBases,
+           std::vector<unsigned> &instrShape) -> py::object {
+          DialectRegistry registry;
+          registry.insert<triton::TritonDialect, ttg::TritonGPUDialect,
+                          ttng::TritonNvidiaGPUDialect, gluon::GluonDialect>();
+          MLIRContext ctx(MLIRContext::Threading::DISABLED);
+          ctx.appendDialectRegistry(registry);
+          ctx.loadAllAvailableDialects();
+
+          auto rank = shape.size();
+          auto cgaLayout = buildCgaLayoutAttr(&ctx, cgaBases, rank);
+          auto mmaEnc = ttg::PPUMmaEncodingAttr::get(
+              &ctx, /*versionMajor=*/4, /*versionMinor=*/0, warpsPerCTA,
+              cgaLayout, instrShape);
+          auto ll = ttg::getPPUv17WgmmaDotScaledLayout(
+              &ctx, shape, opIdx, warpsPerCTA, cgaLayout, mmaEnc);
+          auto attr = ttg::LinearEncodingAttr::get(&ctx, std::move(ll));
+          return layoutToGluon(attr);
         });
 
   m.def("get_amd_wmma_scale_layout",

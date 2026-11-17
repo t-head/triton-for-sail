@@ -601,7 +601,9 @@ class SliceRewriter(ReferenceRewriter):
         self.cvt_context.pop()
         if callee in [TensorDescriptor, TensorDescriptor.from_tensor, create_ragged_descriptor
                       ] and not self.cvt_context[-1]:
-            if self.target.is_amd:
+            if self.target is TranslatorTarget.PPU0017:
+                cvt_helper = "convert_host_descriptor_ppu"
+            elif self.target.is_amd:
                 cvt_helper = "convert_host_descriptor_amd"
             else:
                 cvt_helper = "convert_host_descriptor"

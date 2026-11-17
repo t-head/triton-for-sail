@@ -65,9 +65,12 @@ class TranslatorTarget(str, Enum):
 
     @property
     def tensor_descriptor_import(self) -> str:
-        if self.is_ppu:
-            raise ValueError("tensor descriptor translation is unsupported on PPU")
-        module = "amd.cdna5.tdm" if self.is_amd else "nvidia.hopper.tma"
+        if self is TranslatorTarget.PPU0017:
+            module = "ppu.ppu0017.aiu"
+        elif self.is_ppu:
+            raise ValueError("tensor descriptor translation requires PPU0017")
+        else:
+            module = "amd.cdna5.tdm" if self.is_amd else "nvidia.hopper.tma"
         return f"from triton.experimental.gluon.language.{module} import tensor_descriptor"
 
     @property

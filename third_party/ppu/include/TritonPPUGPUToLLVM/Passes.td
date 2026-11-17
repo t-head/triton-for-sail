@@ -49,6 +49,9 @@ def ConvertTritonGPUToLLVMPPU
               /*default*/ "false", "whether FpSan instrumentation is enabled">,
        Option<"bulkReaderPlan", "bulk-reader-plan", "int32_t", /*default*/ "0",
               "PPU0015 bulk reader packet plan (0: legacy, 1: alternate)">,
+       Option<"enableConcurrencySanitizer", "enable-concurrency-sanitizer",
+              "bool", /*default*/ "false",
+              "run ConSan after membar analysis">,
   ];
 }
 

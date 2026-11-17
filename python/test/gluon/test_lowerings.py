@@ -14,6 +14,7 @@ from triton._internal_testing import (
     is_hip_gfx1250,
     is_hopper_or_newer,
     is_ppu,
+    is_ppu_0017_or_newer,
     skip_if_unsupported_cluster_size,
 )
 from triton._C.libtriton.gluon_ir import make_cga_layout
@@ -257,7 +258,7 @@ def test_standard_scan(op, axis, reverse, dtype, out_dtype, device):
     torch.testing.assert_close(y.to(ref.dtype), ref, atol=0, rtol=0)
 
 
-@pytest.mark.skipif(not is_hopper_or_newer(), reason="Requires Hopper or newer")
+@pytest.mark.skipif(not (is_hopper_or_newer() or is_ppu_0017_or_newer()), reason="Requires Hopper or PPU0017 or newer")
 @pytest.mark.parametrize("num_ctas", [2, 4, 8])
 def test_convert_1d_to_2d_slice_cga(num_ctas, device):
     head = 64
@@ -2537,7 +2538,7 @@ def test_memdesc_subslice(M, N, M_tile_size, N_tile_size, shared_layout_cfg, dev
     torch.testing.assert_close(out, out_ref, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not is_hopper_or_newer(), reason="num_ctas > 1 requires NVIDIA SM90+ (Hopper)")
+@pytest.mark.skipif(not (is_hopper_or_newer() or is_ppu_0017_or_newer()), reason="num_ctas > 1 requires NVIDIA SM90+ (Hopper)")
 def test_memdesc_subslice_two_cta_broadcasted_cga(device):
     ALLOC = 512
     SLICE = 256

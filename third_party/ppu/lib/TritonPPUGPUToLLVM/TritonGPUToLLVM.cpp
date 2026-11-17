@@ -36,13 +36,17 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
 #include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/Passes.h"
 #include "triton/Analysis/Allocation.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Analysis/Membar.h"
 #include "triton/Conversion/TritonGPUToLLVM/Passes.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
+#include "triton/Dialect/Gluon/Transforms/Passes.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonInstrument/Transforms/Passes.h"
 
 #include "Allocation.h"
 #include "PatternTritonGPUOpToLLVM.h"
@@ -203,9 +207,10 @@ struct ConvertTritonGPUToLLVMPPU
   using ConvertTritonGPUToLLVMPPUBase::ConvertTritonGPUToLLVMPPUBase;
 
   ConvertTritonGPUToLLVMPPU(int32_t computeCapability, bool isFpSanInstrumented,
-                            int32_t bulkReaderPlan)
-      : ConvertTritonGPUToLLVMPPUBase(
-            {computeCapability, isFpSanInstrumented, bulkReaderPlan}) {}
+                            int32_t bulkReaderPlan,
+                            bool enableConcurrencySanitizer)
+      : ConvertTritonGPUToLLVMPPUBase({computeCapability, isFpSanInstrumented,
+                                      bulkReaderPlan, enableConcurrencySanitizer}) {}
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
@@ -277,6 +282,15 @@ struct ConvertTritonGPUToLLVMPPU
                                 allocation);
         });
     membarPass.run();
+    if (enableConcurrencySanitizer) {
+      OpPassManager pm(ModuleOp::getOperationName());
+      pm.addPass(
+          triton::instrument::createTritonInstrumentConcurrencySanitizer());
+      pm.addPass(triton::gluon::createGluonCanonicalize());
+      pm.addPass(createCSEPass());
+      if (failed(runPipeline(pm, mod)))
+        return signalPassFailure();
+    }
     bool hasGlobalScratchAlloc = false;
     mod.walk([&](triton::gpu::GlobalScratchAllocOp) {
       hasGlobalScratchAlloc = true;
@@ -426,9 +440,11 @@ std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass() {
 std::unique_ptr<OperationPass<ModuleOp>>
 createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability,
                                     bool isFpSanInstrumented,
-                                    int32_t bulkReaderPlan) {
+                                    int32_t bulkReaderPlan,
+                                    bool enableConcurrencySanitizer) {
   return std::make_unique<ConvertTritonGPUToLLVMPPU>(
-      computeCapability, isFpSanInstrumented, bulkReaderPlan);
+      computeCapability, isFpSanInstrumented, bulkReaderPlan,
+      enableConcurrencySanitizer);
 }
 
 bool ppu::canSkipBarSync(Operation *before, Operation *after,

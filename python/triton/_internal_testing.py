@@ -127,8 +127,16 @@ def is_ppu_0015():
     return is_ppu() and torch.cuda.get_device_capability() == (8, 9)
 
 
+def is_ppu_0017():
+    return is_ppu() and torch.cuda.get_device_capability() == (9, 0)
+
+
 def is_ppu_0010_or_newer():
     return is_ppu()
+
+
+def is_ppu_0017_or_newer():
+    return is_ppu_0017()
 
 
 def is_hip():

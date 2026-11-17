@@ -25,5 +25,5 @@ API Reference
   Hopper, and Blackwell GPUs.
 - :doc:`AMD Intrinsics <amd>`: target-specific APIs for AMD CDNA and RDNA GPU
   generations.
-- :doc:`PPU Intrinsics <ppu>`: target-specific APIs for PPU0010 and PPU0015
-  generations.
+- :doc:`PPU Intrinsics <ppu>`: target-specific APIs for PPU0010, PPU0015, and
+  PPU0017 generations.
