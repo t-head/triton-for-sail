@@ -446,13 +446,6 @@ inline static const std::map<TensorCoreType, std::string> mmaInstrPtx = {
     {TensorCoreType::FP32_TF32_TF32_FP32,
      "ppu.mma.sync.aligned.m16n16k8.row.col.f32.tf32.tf32.f32"},
 
-    {TensorCoreType::INT32_INT1_INT1_INT32,
-     "ppu.mma.sync.aligned.m16n16k256.row.col.s32.b1.b1.s32.xor.popc"},
-    {TensorCoreType::INT32_INT4_INT4_INT32,
-     "ppu.mma.sync.aligned.m16n16k64.row.col.satfinite.s32.s4.s4.s32"},
-    {TensorCoreType::INT32_INT8_INT8_INT32,
-     "ppu.mma.sync.aligned.m16n16k32.row.col.satfinite.s32.s8.s8.s32"},
-
     {TensorCoreType::FP16_FP16_FP16_FP16,
      "ppu.mma.sync.aligned.m16n16k16.row.col.f16.f16.f16.f16"},
 
