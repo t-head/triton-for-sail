@@ -251,12 +251,14 @@ TEST(PPUAIUWriterSolver, UsesExistingSharedEncodingsForAllPhysicalClasses) {
     auto type = aiuType(plan, context);
     auto encoding = plan.toSharedEncoding(type);
     ASSERT_TRUE(!!encoding);
-    EXPECT_TRUE(isa<SwizzledSharedEncodingAttr>(*encoding) ||
-                isa<SharedLinearEncodingAttr>(*encoding));
+    EXPECT_TRUE(isa<SharedLinearEncodingAttr>(*encoding));
     auto sharedType = existingSharedType(type, *encoding);
     auto physical = plan.toSharedPhysicalLayout(context);
     ASSERT_TRUE(!!physical);
     auto sharedLayout = toLinearLayout(sharedType);
+    auto recovered = SharedPhysicalLayout::fromSharedEncoding(sharedType);
+    ASSERT_TRUE(!!recovered);
+    EXPECT_EQ(recovered->swizzledBytes, physical->swizzledBytes);
     auto dim0 = StringAttr::get(&context, "dim0");
     auto dim1 = StringAttr::get(&context, "dim1");
     auto offset = StringAttr::get(&context, "offset");
@@ -268,6 +270,9 @@ TEST(PPUAIUWriterSolver, UsesExistingSharedEncodingsForAllPhysicalClasses) {
             physical->logicalToPhysical.apply({{dim0, row}, {dim1, col}});
         ASSERT_EQ(physicalCoordinates.size(), 1);
         int32_t physicalOffset = physicalCoordinates[0].second;
+        auto recoveredCoordinates =
+            recovered->logicalToPhysical.apply({{dim0, row}, {dim1, col}});
+        EXPECT_EQ(recoveredCoordinates, physicalCoordinates);
         maxPhysicalOffset = std::max(maxPhysicalOffset, physicalOffset);
         auto logicalCoordinates =
             sharedLayout.apply({{offset, physicalOffset}, {block, 0}});
@@ -279,9 +284,81 @@ TEST(PPUAIUWriterSolver, UsesExistingSharedEncodingsForAllPhysicalClasses) {
     EXPECT_GT(getAllocationElems(*encoding, sharedType.getShape(),
                                  sharedType.getAllocShape()),
               maxPhysicalOffset);
+    unsigned outVec = 128 / plan.getElementBitWidth();
+    for (int32_t row = 0; row < plan.getRootShape()[0]; row += 16) {
+      for (int32_t col = 0; col < plan.getRootShape()[1]; col += 2 * outVec) {
+        auto inputs =
+            plan.getOrder()[1] == 0
+                ? std::vector<std::pair<StringAttr, int32_t>>{{dim0, row},
+                                                              {dim1, col}}
+                : std::vector<std::pair<StringAttr, int32_t>>{{dim0, col},
+                                                              {dim1, row}};
+        EXPECT_EQ(recovered->logicalToPhysical.apply(inputs),
+                  physical->logicalToBulkBase.apply(inputs));
+      }
+    }
     auto writer = PPUAIUPlan::fromSharedEncoding(sharedType, plan.getNumWarps(),
                                                  plan.toLegacyStrategy());
     ASSERT_TRUE(!!writer);
     EXPECT_EQ(writer->toLegacyStrategy(), plan.toLegacyStrategy());
   }
+}
+
+TEST(PPUAIUWriterSolver, RecoversMoreSWZLLayoutsThanCanonicalOnly) {
+  MLIRContext context;
+  context.loadDialect<TritonGPUDialect>();
+  size_t executionCandidates = 0;
+  std::vector<triton::LinearLayout> canonicalLayouts;
+  std::vector<triton::LinearLayout> recoveredLayouts;
+  auto countLayout = [](std::vector<triton::LinearLayout> &layouts,
+                        const triton::LinearLayout &candidate) {
+    if (!llvm::is_contained(layouts, candidate))
+      layouts.push_back(candidate);
+  };
+
+  for (unsigned bits : {8, 16, 32}) {
+    for (unsigned warps : {1, 2, 4, 8}) {
+      for (uint64_t x : {16, 32, 64, 128}) {
+        for (uint64_t channel : {16, 32, 64, 128}) {
+          for (const auto &order :
+               {std::vector<unsigned>{1, 0}, std::vector<unsigned>{0, 1}}) {
+            SmallVector<int64_t> shape{static_cast<int64_t>(x),
+                                       static_cast<int64_t>(channel)};
+            uint64_t tileW = x;
+            uint64_t tileC = channel;
+            if (order[1] != 0)
+              std::swap(tileW, tileC);
+            auto plans = PPUAIUPlan::enumerateProvenCandidates(
+                warps, tileW, tileC, bits, shape, order);
+            if (!plans) {
+              llvm::consumeError(plans.takeError());
+              continue;
+            }
+            for (const auto &plan : *plans) {
+              ++executionCandidates;
+              auto type = aiuType(plan, context);
+              auto encoding = plan.toSharedEncoding(type);
+              ASSERT_TRUE(!!encoding);
+              auto sharedType = existingSharedType(type, *encoding);
+              auto physical = plan.toSharedPhysicalLayout(context);
+              ASSERT_TRUE(!!physical);
+              auto canonical = plan.toCanonicalSwizzledSharedEncoding(type);
+              if (canonical)
+                countLayout(canonicalLayouts, physical->logicalToPhysical);
+              else
+                llvm::consumeError(canonical.takeError());
+              auto recovered =
+                  SharedPhysicalLayout::fromSharedEncoding(sharedType);
+              ASSERT_TRUE(!!recovered);
+              countLayout(recoveredLayouts, recovered->logicalToPhysical);
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GT(recoveredLayouts.size(), canonicalLayouts.size());
+  llvm::outs() << "SWZL coverage: execution candidates=" << executionCandidates
+               << ", canonical layouts=" << canonicalLayouts.size()
+               << ", recovered layouts=" << recoveredLayouts.size() << "\n";
 }

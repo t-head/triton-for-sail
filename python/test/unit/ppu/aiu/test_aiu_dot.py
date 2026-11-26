@@ -443,6 +443,32 @@ def test_aiu_standard_tix_exact(size, num_warps):
     assert torch.equal(tix_c, default_c)
 
 
+def test_aiu_factor2_tix_exact():
+    size = 16
+    values = torch.arange(size * size, device='cuda', dtype=torch.int32).remainder(5) - 2
+    a = values.to(torch.float16).reshape(size, size)
+    b = values.flip(0).to(torch.float16).reshape(size, size)
+    reference = torch.matmul(a.cpu().to(torch.int32), b.cpu().to(torch.int32)).to(torch.float16)
+
+    tix_c, tix_llir = _run_aiu_route(a, b, 1, enable_tix=True)
+
+    assert 'ldmatrix.swzl.sync.bulk.tensor' in tix_llir
+    assert 'ppu.ldmatrix.sync.aligned' not in tix_llir
+    assert torch.equal(tix_c.cpu(), reference)
+
+
+def test_aiu_multichannel_tix_exact():
+    a = torch.arange(64 * 128, device='cuda', dtype=torch.int32).remainder(5).sub(2).half().reshape(64, 128)
+    b = torch.arange(128 * 64, device='cuda', dtype=torch.int32).remainder(5).sub(2).flip(0).half().reshape(128, 64)
+    reference = torch.matmul(a.cpu().to(torch.int32), b.cpu().to(torch.int32)).to(torch.float16)
+
+    tix_c, tix_llir = _run_aiu_route(a, b, 4, enable_tix=True)
+
+    assert 'ldmatrix.swzl.sync.bulk.tensor' in tix_llir
+    assert 'ppu.ldmatrix.sync.aligned' not in tix_llir
+    assert torch.equal(tix_c.cpu(), reference)
+
+
 @pytest.mark.parametrize('size,num_warps,block_k,num_stages', [
     (64, 1, 32, 2),
     (64, 4, 16, 2),

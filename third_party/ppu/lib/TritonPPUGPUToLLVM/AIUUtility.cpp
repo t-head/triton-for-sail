@@ -24,6 +24,7 @@
 #include "Utility.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/SharedPhysicalLayout.h"
+#include "triton/Tools/LayoutUtils.h"
 
 namespace mlir {
 namespace LLVM {
@@ -85,7 +86,29 @@ SmallVector<T> insertValue(const SmallVector<T> &vec, unsigned index, T value) {
 Attribute getExpandedEncoding(Attribute encoding) {
   auto ctx = encoding.getContext();
   if (auto sharedEncoding =
-          mlir::dyn_cast<triton::gpu::PPUAIUSharedEncodingAttr>(encoding)) {
+          mlir::dyn_cast<triton::gpu::SharedLinearEncodingAttr>(encoding)) {
+    const auto &layout = sharedEncoding.getLinearLayout();
+    if (layout.getNumOutDims() == 3)
+      return encoding;
+    auto bases = layout.getBases();
+    for (auto &dimBases : llvm::make_second_range(bases)) {
+      for (auto &basis : dimBases)
+        basis.insert(basis.begin(), 0);
+    }
+    auto oldOutDims = layout.getOutDims();
+    auto outDimNames = triton::standardOutDimNames(ctx, 3);
+    SmallVector<std::pair<StringAttr, int32_t>> outDims = {{outDimNames[0], 1}};
+    for (auto [index, dim] : llvm::enumerate(oldOutDims))
+      outDims.push_back({outDimNames[index + 1], dim.second});
+    auto expanded = triton::LinearLayout::tryCreate(
+        std::move(bases), outDims, /*requireSurjective=*/false);
+    if (!expanded)
+      llvm::report_fatal_error("failed to expand SharedLinear layout");
+    return triton::gpu::SharedLinearEncodingAttr::get(
+        ctx, *expanded, sharedEncoding.getAlignment());
+  } else if (auto sharedEncoding =
+                 mlir::dyn_cast<triton::gpu::PPUAIUSharedEncodingAttr>(
+                     encoding)) {
     auto order = sharedEncoding.getOrder();
     auto rank = order.size();
     if (rank == 3) {
@@ -139,8 +162,12 @@ triton::gpu::MemDescType getExpandedDesc(triton::gpu::MemDescType descTy) {
   expandedShape[2] = shape[1];
   auto encoding = descTy.getEncoding();
   auto expandedEncoding = getExpandedEncoding(encoding);
+  auto expandedAllocShape = SmallVector<int64_t>(expandedShape);
+  expandedAllocShape[1] = descTy.getAllocShape()[0];
+  expandedAllocShape[2] = descTy.getAllocShape()[1];
   auto expandedDesc = triton::gpu::MemDescType::get(
-      expandedShape, elTy, expandedEncoding, descTy.getMemorySpace());
+      expandedShape, elTy, expandedEncoding, descTy.getMemorySpace(),
+      descTy.getMutableMemory(), expandedAllocShape);
   return expandedDesc;
 }
 

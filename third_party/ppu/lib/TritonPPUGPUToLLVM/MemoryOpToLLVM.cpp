@@ -53,6 +53,15 @@ Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
                     ArrayRef<unsigned> aiuLoad);
 }
 
+namespace SharedToDotOperandPPUSWZL {
+FailureOr<Value> convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
+                               Location loc, Value tensor,
+                               DotOperandEncodingAttr bEncoding,
+                               const SharedMemoryObject &smemObj,
+                               const LLVMTypeConverter *typeConverter,
+                               Value thread);
+}
+
 namespace {
 
 using namespace mlir;
@@ -113,6 +122,43 @@ LogicalResult lowerLdStMatrix(
   return failure();
 }
 
+std::optional<unsigned> getSharedLinearTixSwizzleBytes(MemDescType memDescType,
+                                                       unsigned bitwidth) {
+  if (!isa<SharedLinearEncodingAttr>(memDescType.getEncoding()) ||
+      getOrder(memDescType) != ArrayRef<unsigned>{1, 0})
+    return std::nullopt;
+  auto shape =
+      dropPipeliningDim(memDescType.getAllocShape(), memDescType.getEncoding());
+  if (shape.size() != 2)
+    return std::nullopt;
+
+  auto *ctx = memDescType.getContext();
+  auto offset = StringAttr::get(ctx, "offset");
+  auto block = StringAttr::get(ctx, "block");
+  auto dim0 = StringAttr::get(ctx, "dim0");
+  auto dim1 = StringAttr::get(ctx, "dim1");
+  auto actual = toLinearLayout(memDescType).squeezeIns(block);
+  int numRows = shape[0];
+  int numCols = shape[1];
+  int vec = 128 / bitwidth;
+  for (auto [swizzledBytes, perPhase, maxPhase] :
+       {std::tuple{128, 1, 8}, std::tuple{64, 2, 4}}) {
+    std::vector<std::vector<int32_t>> bases;
+    for (int col = 1; col < numCols; col *= 2)
+      bases.push_back({0, col});
+    for (int row = 1; row < numRows; row *= 2)
+      bases.push_back({row, (vec * ((row / perPhase) % maxPhase)) % numCols});
+    LinearLayout::BasesT expectedBases;
+    expectedBases[offset] = std::move(bases);
+    auto expected = LinearLayout::tryCreate(std::move(expectedBases),
+                                            {{dim0, numRows}, {dim1, numCols}},
+                                            /*requireSurjective=*/false);
+    if (expected && actual == *expected)
+      return swizzledBytes;
+  }
+  return std::nullopt;
+}
+
 std::optional<Value>
 lowerPPULdMatrixSwzl(Location loc, RankedTensorType tensorTy,
                      MemDescType memDescType, bool transpose, Value smemBase,
@@ -123,27 +169,29 @@ lowerPPULdMatrixSwzl(Location loc, RankedTensorType tensorTy,
   if (!isPPU0015 || nVecs != 4 ||
       SharedMemoryObject::isAffineSharedMemoryAccess(memDescType))
     return std::nullopt;
-  auto enc = dyn_cast<SwizzledSharedEncodingAttr>(memDescType.getEncoding());
-  if (!enc)
-    return std::nullopt;
   int bitwidth = tensorTy.getElementTypeBitWidth();
   if ((bitwidth != 8 && bitwidth != 16) || (transpose && bitwidth != 16))
     return std::nullopt;
-  int rowElements = 128 / bitwidth;
   int elementsPerReg = 32 / bitwidth;
-  if (enc.getVec() != rowElements || enc.getOrder() != ArrayRef<unsigned>{1, 0})
-    return std::nullopt;
-  int swizzledBytes;
-  if (enc.getMaxPhase() == 8 && enc.getPerPhase() == 1) {
-    swizzledBytes = 128;
-  } else if (enc.getMaxPhase() == 4 && enc.getPerPhase() == 2) {
-    swizzledBytes = 64;
+  std::optional<unsigned> swizzledBytes;
+  if (auto enc =
+          dyn_cast<SwizzledSharedEncodingAttr>(memDescType.getEncoding())) {
+    if (enc.getVec() != 128 / bitwidth ||
+        enc.getOrder() != ArrayRef<unsigned>{1, 0})
+      return std::nullopt;
+    if (enc.getMaxPhase() == 8 && enc.getPerPhase() == 1)
+      swizzledBytes = 128;
+    else if (enc.getMaxPhase() == 4 && enc.getPerPhase() == 2)
+      swizzledBytes = 64;
   } else {
-    return std::nullopt;
+    swizzledBytes = getSharedLinearTixSwizzleBytes(memDescType, bitwidth);
   }
+  if (!swizzledBytes)
+    return std::nullopt;
+  int rowElements = 128 / bitwidth;
   auto shape = tensorTy.getShape();
   // Restrict the initial path to the full-panel geometry validated on PPU0015.
-  int panelCols = swizzledBytes * 8 / bitwidth;
+  int panelCols = *swizzledBytes * 8 / bitwidth;
   if (shape.size() != 2 || shape[0] < 32 || shape[0] % 16 != 0 ||
       shape[1] < panelCols || shape[1] % (2 * rowElements) != 0 ||
       (transpose && dotEnc.getOpIdx() == 1 && shape[1] > 64) ||
@@ -576,6 +624,12 @@ public:
                                          rewriter);
     }
 
+    if (enableTixSwzl && isa<SharedLinearEncodingAttr>(srcLayout) &&
+        isa<DotOperandEncodingAttr>(dstTy.getEncoding()) &&
+        succeeded(lowerAIUSharedToPPUDotOperand(op, adaptor, getTypeConverter(),
+                                                rewriter)))
+      return success();
+
     // Try to lower to ppu.ldmatrix
     bool lowered = false;
     Value val;
@@ -699,7 +753,8 @@ public:
     auto smemObj = LLVM::getSharedMemoryObjectFromStruct(loc, adaptor.getSrc(),
                                                          llvmElemTy, rewriter);
     Value res;
-    if (auto sharedEnc = cast<PPUAIUSharedEncodingAttr>(srcTy.getEncoding())) {
+    if (auto sharedEnc =
+            dyn_cast<PPUAIUSharedEncodingAttr>(srcTy.getEncoding())) {
       auto aiuLoad = sharedEnc.getAIUStrategy();
       auto instrShape = mmaEncoding.getInstrShape();
       bool isM8MMA =
@@ -715,6 +770,13 @@ public:
       } else {
         assert(false && "Unsupported mma layout found");
       }
+    } else if (isa<SharedLinearEncodingAttr>(srcTy.getEncoding())) {
+      auto result = SharedToDotOperandPPUSWZL::convertLayout(
+          dotEnc.getOpIdx(), rewriter, loc, src, dotEnc, smemObj,
+          getTypeConverter(), getThreadId(rewriter, loc));
+      if (failed(result))
+        return failure();
+      res = *result;
     } else if (auto sharedEnc =
                    cast<SwizzledSharedEncodingAttr>(srcTy.getEncoding())) {
       // TODO old version for compute the address

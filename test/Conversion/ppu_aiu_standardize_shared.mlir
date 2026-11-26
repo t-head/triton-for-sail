@@ -27,7 +27,7 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
-// CHECK: #shared = #ttg.swizzled_shared<{vec = 8, perPhase = 1, maxPhase = 8, order = [1, 0]}>
+// CHECK: #shared = #ttg.shared_linear<
 // CHECK-LABEL: tt.func public @canonical
 // CHECK: alignment = 128 : i32
 // CHECK: ppu.aiu_strategy = [64 : i32, 16 : i32, 1 : i32, 4 : i32, 128 : i32]
@@ -51,7 +51,7 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
-// CHECK: #shared = #ttg.swizzled_shared<{vec = 8, perPhase = 1, maxPhase = 8, order = [1, 0]}>
+// CHECK: #shared = #ttg.shared_linear<
 // CHECK-LABEL: tt.func public @tuned
 // CHECK: ppu.aiu_strategy = [64 : i32, 64 : i32, 1 : i32, 1 : i32, 128 : i32]
 // CHECK: ppu.disable_chained_dot

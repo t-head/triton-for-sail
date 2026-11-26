@@ -165,6 +165,46 @@ invertPhysicalLayout(const triton::LinearLayout &layout,
   return *inverted;
 }
 
+std::optional<unsigned>
+inferSwizzledBytes(const triton::LinearLayout &logicalToPhysical,
+                   ArrayRef<unsigned> order, unsigned elementBitWidth) {
+  auto inDimNames = logicalToPhysical.getInDimNames();
+  if (logicalToPhysical.getNumInDims() < 2)
+    return std::nullopt;
+  auto dim0 = *std::prev(inDimNames.end(), 2);
+  auto dim1 = *std::prev(inDimNames.end(), 1);
+  unsigned outVec = 128 / elementBitWidth;
+  for (auto [swizzledBytes, perPhase, maxPhase] :
+       {std::tuple{128, 1, 8}, std::tuple{64, 2, 4}}) {
+    bool matches = true;
+    for (unsigned row = 0; row < 16 && matches; ++row) {
+      for (unsigned col = 0; col < outVec && matches; ++col) {
+        unsigned phase = (row / perPhase) % maxPhase;
+        unsigned expected = row * outVec * maxPhase +
+                            ((col / outVec) ^ phase) * outVec + col % outVec;
+        SmallVector<std::pair<StringAttr, int>> inputs;
+        if (order[1] == 0) {
+          inputs.push_back({dim0, (int)row});
+          inputs.push_back({dim1, (int)col});
+        } else {
+          inputs.push_back({dim0, (int)col});
+          inputs.push_back({dim1, (int)row});
+        }
+        for (StringAttr inDim : logicalToPhysical.getInDimNames()) {
+          if (inDim != dim0 && inDim != dim1)
+            inputs.push_back({inDim, 0});
+        }
+        auto coordinates = logicalToPhysical.apply(inputs);
+        matches = coordinates.size() == 1 && coordinates[0].second >= 0 &&
+                  static_cast<unsigned>(coordinates[0].second) == expected;
+      }
+    }
+    if (matches)
+      return swizzledBytes;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 llvm::Expected<SharedPhysicalLayout>
@@ -194,6 +234,43 @@ SharedPhysicalLayout::fromPlan(const PPUAIUPlan &plan, MLIRContext &context) {
   result.order.assign(plan.getOrder().begin(), plan.getOrder().end());
   result.alignmentBytes = 128;
   result.swizzledBytes = plan.getSwizzledBytes();
+  return result;
+}
+
+llvm::Expected<SharedPhysicalLayout>
+SharedPhysicalLayout::fromSharedEncoding(MemDescType memDescTy) {
+  auto encoding = dyn_cast<SharedLinearEncodingAttr>(memDescTy.getEncoding());
+  if (!encoding)
+    return invalidLayout(
+        "shared physical layout requires SharedLinear encoding");
+  auto physical = toLinearLayout(memDescTy).squeezeIns(
+      StringAttr::get(memDescTy.getContext(), "block"));
+  if (!physical.isInvertible())
+    return invalidLayout("shared physical layout must be invertible");
+  auto logical = physical.invert();
+
+  auto fullOrder = getOrder(memDescTy);
+  SmallVector<unsigned> rootOrder;
+  if (fullOrder.size() == 2) {
+    rootOrder.assign(fullOrder.begin(), fullOrder.end());
+  } else if (fullOrder.size() == 3 && fullOrder[2] == 0 && fullOrder[0] > 0 &&
+             fullOrder[1] > 0) {
+    rootOrder = {fullOrder[0] - 1, fullOrder[1] - 1};
+  } else {
+    return invalidLayout("unsupported shared physical layout order");
+  }
+  auto swizzledBytes = inferSwizzledBytes(logical, rootOrder,
+                                          memDescTy.getElementTypeBitWidth());
+  if (!swizzledBytes)
+    return invalidLayout("shared physical layout has no supported SWZL mode");
+
+  SharedPhysicalLayout result;
+  result.logicalToPhysical = logical;
+  result.physicalStageElems =
+      physical.getInDimSize(StringAttr::get(memDescTy.getContext(), "offset"));
+  result.order.assign(rootOrder.begin(), rootOrder.end());
+  result.alignmentBytes = encoding.getAlignment();
+  result.swizzledBytes = *swizzledBytes;
   return result;
 }
 
@@ -273,11 +350,6 @@ PPUAIUPlan::toCanonicalSwizzledSharedEncoding(MemDescType memDescTy) const {
 
 llvm::Expected<Attribute>
 PPUAIUPlan::toSharedEncoding(MemDescType memDescTy) const {
-  auto canonical = toCanonicalSwizzledSharedEncoding(memDescTy);
-  if (canonical)
-    return Attribute(*canonical);
-  llvm::consumeError(canonical.takeError());
-
   MLIRContext &context = *memDescTy.getContext();
   auto physical = toSharedPhysicalLayout(context);
   if (!physical)

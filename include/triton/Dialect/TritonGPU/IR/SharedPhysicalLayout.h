@@ -7,6 +7,7 @@
 namespace mlir::triton::gpu {
 
 class PPUAIUPlan;
+class MemDescType;
 
 struct SharedPhysicalLayout {
   triton::LinearLayout logicalToPhysical;
@@ -22,6 +23,8 @@ struct SharedPhysicalLayout {
 
   static llvm::Expected<SharedPhysicalLayout> fromPlan(const PPUAIUPlan &plan,
                                                        MLIRContext &context);
+  static llvm::Expected<SharedPhysicalLayout>
+  fromSharedEncoding(MemDescType memDescTy);
 };
 
 } // namespace mlir::triton::gpu
