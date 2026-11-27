@@ -1,6 +1,9 @@
 // RUN: triton-opt %s -split-input-file --tritonppu-standardize-aiu-shared | FileCheck %s
 // RUN: triton-opt %s -split-input-file --tritonppu-standardize-aiu-shared --allocate-shared-memory-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=false' --convert-triton-gpu-to-llvm-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=false' | FileCheck %s --check-prefix=ORDINARY
 // RUN: triton-opt %s -split-input-file --tritonppu-standardize-aiu-shared --allocate-shared-memory-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=true' --convert-triton-gpu-to-llvm-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=true' | FileCheck %s --check-prefix=TIX
+// RUN: triton-opt %s -split-input-file --tritonppu-standardize-aiu-shared --allocate-shared-memory-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=true' --convert-triton-gpu-to-llvm-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=true swzl-bulk-reader=1' | FileCheck %s --check-prefix=TIX
+// RUN: triton-opt %s -split-input-file --tritonppu-standardize-aiu-shared --allocate-shared-memory-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=true' --convert-triton-gpu-to-llvm-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=true swzl-bulk-reader=2' | FileCheck %s --check-prefix=TIX
+// RUN: triton-opt %s -split-input-file --tritonppu-standardize-aiu-shared --allocate-shared-memory-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=true' --convert-triton-gpu-to-llvm-ppu='compute-capability=89 enable-tix-ldmatrix-swzl=true swzl-bulk-reader=3' | FileCheck %s --check-prefix=TIX
 
 // ORDINARY: ppu.cp.async.aiu
 // ORDINARY: ppug.ppu_ldmatrix

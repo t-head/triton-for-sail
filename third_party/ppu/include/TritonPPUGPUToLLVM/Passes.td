@@ -49,7 +49,10 @@ def ConvertTritonGPUToLLVMPPU : Pass<"convert-triton-gpu-to-llvm-ppu", "mlir::Mo
                "device compute capability">,
         Option<"enableTixLdMatrixSwzl", "enable-tix-ldmatrix-swzl",
                "bool", /*default*/"false",
-               "enable TIX ldmatrix swizzled shared memory lowering">
+               "enable TIX ldmatrix swizzled shared memory lowering">,
+        Option<"swzlBulkReader", "swzl-bulk-reader",
+               "int32_t", /*default*/"0",
+               "select bulk SWZL reader policy and traversal">
     ];
 }
 

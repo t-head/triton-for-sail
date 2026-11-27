@@ -43,7 +43,8 @@ namespace triton {
 std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass();
 std::unique_ptr<OperationPass<ModuleOp>>
 createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability,
-                                    bool enableTixLdMatrixSwzl = false);
+                                    bool enableTixLdMatrixSwzl = false,
+                                    int32_t swzlBulkReader = 0);
 std::unique_ptr<OperationPass<ModuleOp>>
 createAllocateSharedMemoryPPUPass(int32_t computeCapability,
                                   bool enableTixLdMatrixSwzl = false);

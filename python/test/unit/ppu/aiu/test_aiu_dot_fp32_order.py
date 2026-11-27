@@ -118,4 +118,32 @@ def test_aiu_matmul_fp32_with_order(monkeypatch, num_stages, M, N, K, BLOCK_M, B
     np.testing.assert_allclose(to_numpy(C_tri), to_numpy(C_ref), atol=1e-1, rtol=1e-1)
 
 
+@triton.jit
+def matmul_kernel_aiu_fp32_transpose(A_ptr, B_ptr, C_ptr, M, N, K, stride_am, stride_ak, stride_bk, stride_bn,
+                                     stride_cm, stride_cn, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+                                     BLOCK_K: tl.constexpr):
+    a = tl.aiu_load(A_ptr, (0, 0), (BLOCK_M, BLOCK_K), (M, K), tl.float32, (0, 1))
+    b = tl.aiu_load(B_ptr, (0, 0), (BLOCK_K, BLOCK_N), (K, N), tl.float32, (0, 1))
+    accumulator = tl.dot(a, b)
+    offs_cm = tl.arange(0, BLOCK_M)
+    offs_cn = tl.arange(0, BLOCK_N)
+    c_ptrs = C_ptr + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
+    tl.store(c_ptrs, accumulator)
+
+
+@pytest.mark.parametrize('swzl_bulk_reader', [0, 1, 2, 3, 4, 5, 6])
+def test_aiu_fp32_transpose_swzl_bulk_reader(swzl_bulk_reader):
+    matmul_kernel_aiu_fp32_transpose.device_caches.clear()
+    m = n = k = 64
+    a = torch.arange(k * m, device='cuda', dtype=torch.int32).remainder(5).sub(2).float().reshape(k, m)
+    b = torch.arange(n * k, device='cuda', dtype=torch.int32).remainder(5).sub(2).float().reshape(n, k)
+    c = torch.empty((m, n), device='cuda', dtype=torch.float32)
+    compiled = matmul_kernel_aiu_fp32_transpose[(1, 1, 1)](a, b, c, m, n, k, *a.stride(), *b.stride(), *c.stride(),
+                                                           BLOCK_M=m, BLOCK_N=n, BLOCK_K=k, num_warps=4, num_stages=1,
+                                                           enable_tix_ldmatrix_swzl=True,
+                                                           swzl_bulk_reader=swzl_bulk_reader)
+    assert 'ldmatrix.swzl.sync.bulk.tensor.m8n8.x2.trans.b32' in compiled.asm['llir']
+    torch.testing.assert_close(c, torch.matmul(a.T, b.T), rtol=1e-3, atol=1e-3)
+
+
 # test_aiu_matmul_fp32_with_order(1, 16, 16, 16, 16, 16, 16, 1)

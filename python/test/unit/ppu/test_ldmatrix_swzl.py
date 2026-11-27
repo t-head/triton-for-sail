@@ -35,7 +35,7 @@ def _tile(name, mode):
     return 128 if mode == 0 else 64
 
 
-def _compile_dot(name, mode, warps, enable, tmp_path, artifact, shape=None):
+def _compile_dot(name, mode, warps, enable, tmp_path, artifact, shape=None, swzl_bulk_reader=0):
     dtype, type_name, _, out_type = _dtype_info(name)
     tile = _tile(name, mode)
     bm, bn, bk = shape or (tile, tile, tile)
@@ -45,7 +45,9 @@ def _compile_dot(name, mode, warps, enable, tmp_path, artifact, shape=None):
         {'BM': bm, 'BN': bn, 'BK': bk},
     )
     target = GPUTarget('cuda', 89, 32)
-    options = {'num_warps': warps, 'num_stages': 1, 'enable_tix_ldmatrix_swzl': enable}
+    options = {
+        'num_warps': warps, 'num_stages': 1, 'enable_tix_ldmatrix_swzl': enable, 'swzl_bulk_reader': swzl_bulk_reader
+    }
     compiled = triton.compile(source, target=target, options=options)
     per_phase, max_phase = (1, 8) if mode == 0 else (2, 4)
     vec = 128 // dtype.itemsize // 8
@@ -148,3 +150,18 @@ def test_ldmatrix_swzl_hash_and_final_off(tmp_path):
     _check_route(on, True)
     _check_route(final_off, False)
     assert final_off.asm['llir'] == off.asm['llir']
+
+
+def test_swzl_bulk_reader_options(tmp_path):
+    implicit_zero = HGGCOptions(enable_tix_ldmatrix_swzl=True)
+    explicit_zero = HGGCOptions(enable_tix_ldmatrix_swzl=True, swzl_bulk_reader=0)
+    assert implicit_zero.hash() == explicit_zero.hash()
+    for ordinal in (1, 2, 3, 4, 5, 6):
+        assert HGGCOptions(enable_tix_ldmatrix_swzl=True, swzl_bulk_reader=ordinal).hash() != implicit_zero.hash()
+    with pytest.raises(AssertionError):
+        HGGCOptions(swzl_bulk_reader=7)
+
+    off = _compile_dot('fp16', 0, 1, False, tmp_path, 'reader-off')
+    for ordinal in (1, 2, 3, 4, 5, 6):
+        alternate = _compile_dot('fp16', 0, 1, False, tmp_path, f'reader-off-{ordinal}', swzl_bulk_reader=ordinal)
+        assert alternate.asm['llir'] == off.asm['llir']

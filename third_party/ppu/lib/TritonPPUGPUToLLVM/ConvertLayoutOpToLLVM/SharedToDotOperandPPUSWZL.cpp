@@ -26,6 +26,7 @@
 #include "Utility.h"
 #include "mlir/Support/LLVM.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "llvm/ADT/DenseMap.h"
 
 using namespace mlir;
 
@@ -133,14 +134,13 @@ Value composeValuesToDotOperandLayoutStruct(
   return result;
 }
 
-std::function<void(int, int, int)>
-getLoadMatrixFn(MemDescType descTy, const SharedMemoryObject &smemObj,
-                PPUMmaEncodingAttr mmaLayout, int warpsPerTile, uint32_t kOrder,
-                int kWidth, SmallVector<int> instrShape,
-                SmallVector<int> matShape, SmallVector<Value> multiDimWarpId,
-                Value lane, ValueTable &vals, bool isA,
-                const LLVMTypeConverter *typeConverter,
-                ConversionPatternRewriter &rewriter, Location loc) {
+std::function<void(int, int, int)> getLoadMatrixFn(
+    MemDescType descTy, const SharedMemoryObject &smemObj,
+    PPUMmaEncodingAttr mmaLayout, int warpsPerTile, uint32_t kOrder, int kWidth,
+    SmallVector<int> instrShape, SmallVector<int> matShape,
+    SmallVector<Value> multiDimWarpId, Value lane, ValueTable &vals, bool isA,
+    const LLVMTypeConverter *typeConverter, ConversionPatternRewriter &rewriter,
+    Location loc, bool decomposePackets, bool reuseGlobalOffsets) {
   auto shapePerCTA = getShapePerCTA(descTy);
   Type eltTy = descTy.getElementType();
   // We assumes that the input operand of Dot should be from shared layout.
@@ -157,6 +157,8 @@ getLoadMatrixFn(MemDescType descTy, const SharedMemoryObject &smemObj,
   int nPerWarp =
       std::max<int>(shapePerCTA[2] / mmaLayout.getWarpsPerCTA()[2], 16);
 
+  auto globalWCache = std::make_shared<DenseMap<unsigned, Value>>();
+  auto globalCCache = std::make_shared<DenseMap<unsigned, Value>>();
   // (a, b) is the coordinate.
   auto load = [=, &rewriter, &vals](int batch, int a, int b) {
     auto builder = TritonLLVMOpBuilder(loc, rewriter);
@@ -186,6 +188,8 @@ getLoadMatrixFn(MemDescType descTy, const SharedMemoryObject &smemObj,
     Value smemBase = smemObj.getBase();
 
     auto needTrans = kOrder != order[0];
+    bool usePacketDecomposition = decomposePackets && isA && eltTy.isF16() &&
+                                  !needTrans && layout->swizzledBytes == 128;
     if (elemBytes == 1) {
       assert(!needTrans && "needTrans should be false for fp8 aiu");
     }
@@ -196,15 +200,42 @@ getLoadMatrixFn(MemDescType descTy, const SharedMemoryObject &smemObj,
       // channel elems offset inside of a cube
     }
 
-    Value tileWOff = needTrans
-                         ? builder.i32_val(replicaKOff)
-                         : builder.add(builder.i32_val(replicaMNOff), warpOff);
-    Value tileCOff = needTrans
-                         ? builder.add(builder.i32_val(replicaMNOff), warpOff)
-                         : builder.i32_val(replicaKOff);
     unsigned nonKOrder = 3 - kOrder;
-    Value globalW = builder.add(tileWOff, smemObjOffsets[nonKOrder]);
-    Value globalC = builder.add(tileCOff, smemObjOffsets[kOrder]);
+    Value globalW;
+    Value globalC;
+    if (reuseGlobalOffsets) {
+      unsigned wKey = needTrans ? replicaK : replicaMN;
+      unsigned cKey = needTrans ? replicaMN : replicaK;
+      auto wIt = globalWCache->find(wKey);
+      if (wIt == globalWCache->end()) {
+        Value tileWOff =
+            needTrans ? builder.i32_val(replicaKOff)
+                      : builder.add(builder.i32_val(replicaMNOff), warpOff);
+        globalW = builder.add(tileWOff, smemObjOffsets[nonKOrder]);
+        (*globalWCache)[wKey] = globalW;
+      } else {
+        globalW = wIt->second;
+      }
+      auto cIt = globalCCache->find(cKey);
+      if (cIt == globalCCache->end()) {
+        Value tileCOff =
+            needTrans ? builder.add(builder.i32_val(replicaMNOff), warpOff)
+                      : builder.i32_val(replicaKOff);
+        globalC = builder.add(tileCOff, smemObjOffsets[kOrder]);
+        (*globalCCache)[cKey] = globalC;
+      } else {
+        globalC = cIt->second;
+      }
+    } else {
+      Value tileWOff =
+          needTrans ? builder.i32_val(replicaKOff)
+                    : builder.add(builder.i32_val(replicaMNOff), warpOff);
+      Value tileCOff = needTrans
+                           ? builder.add(builder.i32_val(replicaMNOff), warpOff)
+                           : builder.i32_val(replicaKOff);
+      globalW = builder.add(tileWOff, smemObjOffsets[nonKOrder]);
+      globalC = builder.add(tileCOff, smemObjOffsets[kOrder]);
+    }
     bool rowMajor = layout->order[1] == 0;
     if (layout->logicalToPhysical.getNumInDims() < 2)
       return;
@@ -231,7 +262,10 @@ getLoadMatrixFn(MemDescType descTy, const SharedMemoryObject &smemObj,
 
     Value lbo;
     Value sbo;
-    if (!needTrans && !isA) {
+    if (usePacketDecomposition) {
+      lbo = builder.i32_val(swizzledBytes / 2);
+      sbo = builder.i32_val(1);
+    } else if (!needTrans && !isA) {
       lbo = builder.i32_val(swizzledBytes / 2);
       sbo = builder.i32_val(1);
     } else {
@@ -250,7 +284,7 @@ getLoadMatrixFn(MemDescType descTy, const SharedMemoryObject &smemObj,
         loadX4(rewriter, loc, smemBase, lbo, sbo, swizzledBytes, elemBytes * 8,
                matTy, needTrans);
 
-    if (needTrans || !isA) {
+    if (usePacketDecomposition || needTrans || !isA) {
       vals[{batch, a, b}] = ha0;
       vals[{batch, a, b + 1}] = ha1;
       vals[{batch, a + 1, b}] = ha2;
@@ -276,7 +310,8 @@ getLoadMatrixFn(MemDescType descTy, const SharedMemoryObject &smemObj,
 Value loadArg(ConversionPatternRewriter &rewriter, Location loc,
               MemDescType descTy, DotOperandEncodingAttr encoding,
               const SharedMemoryObject &smemObj,
-              const LLVMTypeConverter *typeConverter, Value thread, bool isA) {
+              const LLVMTypeConverter *typeConverter, Value thread, bool isA,
+              bool kFirst, bool decomposePackets, bool reuseGlobalOffsets) {
   auto shapePerCTA = getShapePerCTA(descTy);
   int bitwidth = descTy.getElementTypeBitWidth();
   auto mmaLayout = mlir::cast<PPUMmaEncodingAttr>(encoding.getParent());
@@ -318,7 +353,8 @@ Value loadArg(ConversionPatternRewriter &rewriter, Location loc,
         {1, matShapeM, matShapeK} /*matShape*/,
         {warpB, warpM, warpN} /*multiDimWarpId*/, lane /*laneId*/,
         vals /*vals*/, isA /*isA*/, typeConverter /* typeConverter */,
-        rewriter /*rewriter*/, loc /*loc*/);
+        rewriter /*rewriter*/, loc /*loc*/, decomposePackets,
+        reuseGlobalOffsets);
   else
     loadFn = getLoadMatrixFn(
         descTy, smemObj, mmaLayout, warpsPerTile /*warpsPerTile*/, 1 /*kOrder*/,
@@ -326,16 +362,24 @@ Value loadArg(ConversionPatternRewriter &rewriter, Location loc,
         {1, matShapeK, matShapeN} /*matShape*/,
         {warpB, warpM, warpN} /*multiDimWarpId*/, lane /*laneId*/,
         vals /*vals*/, isA /*isA*/, typeConverter /* typeConverter */,
-        rewriter /*rewriter*/, loc /*loc*/);
+        rewriter /*rewriter*/, loc /*loc*/, decomposePackets,
+        reuseGlobalOffsets);
 
   // Perform loading.
   int numRepBatch = numRep[0];
   int numRepOuter = isA ? numRep[1] : std::max<int>(numRep[2], 1);
   int numRepK = isA ? numRep[2] : numRep[1];
-  for (int b = 0; b < numRepBatch; ++b)
-    for (int m = 0; m < numRepOuter; ++m)
+  if (kFirst) {
+    for (int b = 0; b < numRepBatch; ++b)
       for (int k = 0; k < numRepK; ++k)
-        loadFn(b, 2 * m, 2 * k);
+        for (int m = 0; m < numRepOuter; ++m)
+          loadFn(b, 2 * m, 2 * k);
+  } else {
+    for (int b = 0; b < numRepBatch; ++b)
+      for (int m = 0; m < numRepOuter; ++m)
+        for (int k = 0; k < numRepK; ++k)
+          loadFn(b, 2 * m, 2 * k);
+  }
 
   // Format the values to LLVM::Struct to passing to mma codegen.
   return composeValuesToDotOperandLayoutStruct(
@@ -373,7 +417,8 @@ FailureOr<Value> convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
                                DotOperandEncodingAttr encoding,
                                const SharedMemoryObject &smemObj,
                                const LLVMTypeConverter *typeConverter,
-                               Value thread) {
+                               Value thread, bool kFirst, bool decomposePackets,
+                               bool reuseGlobalOffsets) {
   auto descTy = cast<MemDescType>(tensor.getType());
   if (!supportsBulk(descTy, encoding))
     return failure();
@@ -385,11 +430,13 @@ FailureOr<Value> convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
 
   if (opIdx == 0)
     return loadArg(rewriter, loc, expandedDescTy, expandedEncoding,
-                   expandedSmemObj, typeConverter, thread, true);
+                   expandedSmemObj, typeConverter, thread, true, kFirst,
+                   decomposePackets, reuseGlobalOffsets);
   else {
     assert(opIdx == 1);
     return loadArg(rewriter, loc, expandedDescTy, expandedEncoding,
-                   expandedSmemObj, typeConverter, thread, false);
+                   expandedSmemObj, typeConverter, thread, false, kFirst,
+                   decomposePackets, reuseGlobalOffsets);
   }
 }
 } // namespace SharedToDotOperandPPUSWZL

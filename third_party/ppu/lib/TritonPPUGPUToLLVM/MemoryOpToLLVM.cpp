@@ -54,12 +54,11 @@ Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
 }
 
 namespace SharedToDotOperandPPUSWZL {
-FailureOr<Value> convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
-                               Location loc, Value tensor,
-                               DotOperandEncodingAttr bEncoding,
-                               const SharedMemoryObject &smemObj,
-                               const LLVMTypeConverter *typeConverter,
-                               Value thread);
+FailureOr<Value> convertLayout(
+    int opIdx, ConversionPatternRewriter &rewriter, Location loc, Value tensor,
+    DotOperandEncodingAttr bEncoding, const SharedMemoryObject &smemObj,
+    const LLVMTypeConverter *typeConverter, Value thread, bool kFirst = false,
+    bool decomposePackets = false, bool reuseGlobalOffsets = false);
 }
 
 namespace {
@@ -321,7 +320,7 @@ LogicalResult lowerPPULdMatrix(
     Value smemBase, Type llvmElemTy, ConversionPatternRewriter &rewriter,
     const ppu::TargetInfo &targetInfo, const LLVMTypeConverter *typeConverter,
     std::pair<size_t, Type> *const llvmOpCount = nullptr,
-    bool enableTixSwzl = false) {
+    bool enableTixSwzl = false, bool allowOrdinaryFallback = true) {
   // Lower load via ppu.ldmatrix
   if (!targetInfo.supportLdMatrix())
     return failure();
@@ -520,6 +519,8 @@ LogicalResult lowerPPULdMatrix(
       return success();
     }
   }
+  if (!allowOrdinaryFallback)
+    return failure();
   auto elemsPerVec = 32 / bitwidth;
   auto step = nVecs * elemsPerVec;
   for (int i = 0; i < cvt.getInDimSize(kReg); i += step) {
@@ -594,9 +595,11 @@ struct LocalLoadOpConversion
 public:
   LocalLoadOpConversion(const LLVMTypeConverter &converter,
                         const ppu::TargetInfo &targetInfo,
-                        PatternBenefit benefit = 1, bool enableTixSwzl = false)
+                        PatternBenefit benefit = 1, bool enableTixSwzl = false,
+                        int32_t swzlBulkReader = 0)
       : ConvertOpToLLVMPattern<triton::gpu::LocalLoadOp>(converter, benefit),
-        targetInfo(targetInfo), enableTixSwzl(enableTixSwzl) {}
+        targetInfo(targetInfo), enableTixSwzl(enableTixSwzl),
+        swzlBulkReader(swzlBulkReader) {}
 
   LogicalResult
   matchAndRewrite(triton::gpu::LocalLoadOp op, OpAdaptor adaptor,
@@ -624,22 +627,48 @@ public:
                                          rewriter);
     }
 
-    if (enableTixSwzl && isa<SharedLinearEncodingAttr>(srcLayout) &&
-        isa<DotOperandEncodingAttr>(dstTy.getEncoding()) &&
-        succeeded(lowerAIUSharedToPPUDotOperand(op, adaptor, getTypeConverter(),
-                                                rewriter)))
+    bool sharedLinearDot = isa<SharedLinearEncodingAttr>(srcLayout) &&
+                           isa<DotOperandEncodingAttr>(dstTy.getEncoding());
+    bool canonicalFirst = enableTixSwzl && sharedLinearDot &&
+                          (swzlBulkReader == 2 || swzlBulkReader == 3);
+    bool kFirst = (swzlBulkReader == 1 || swzlBulkReader == 3) &&
+                  memDescType.getShape().size() == 2;
+    bool decomposePackets = swzlBulkReader == 4 || swzlBulkReader == 6;
+    bool reuseGlobalOffsets = swzlBulkReader == 5 || swzlBulkReader == 6;
+    if (canonicalFirst && sharedLinearDot) {
+      for (bool transpose : {false, true}) {
+        Value val;
+        if (succeeded(lowerPPULdMatrix(
+                op.getLoc(), dstTy, memDescType, transpose, val, smemBase,
+                llvmElemTy, rewriter, targetInfo, getTypeConverter(), nullptr,
+                /*enableTixSwzl=*/true, /*allowOrdinaryFallback=*/false))) {
+          LDBG("CanonicalBulk");
+          rewriter.replaceOp(op, val);
+          return success();
+        }
+      }
+    }
+    if (enableTixSwzl && sharedLinearDot &&
+        succeeded(lowerAIUSharedToPPUDotOperand(
+            op, adaptor, getTypeConverter(), rewriter, kFirst, decomposePackets,
+            reuseGlobalOffsets))) {
+      if (swzlBulkReader != 0)
+        LDBG((kFirst ? "GenericKFirst" : "GenericOuterFirst"));
       return success();
+    }
 
     // Try to lower to ppu.ldmatrix
     bool lowered = false;
     Value val;
     for (bool transpose : {false, true}) {
-      lowered =
-          lowerPPULdMatrix(op.getLoc(), dstTy, memDescType, transpose, val,
-                           smemBase, llvmElemTy, rewriter, targetInfo,
-                           getTypeConverter(), nullptr, enableTixSwzl)
-              .succeeded();
+      lowered = lowerPPULdMatrix(op.getLoc(), dstTy, memDescType, transpose,
+                                 val, smemBase, llvmElemTy, rewriter,
+                                 targetInfo, getTypeConverter(), nullptr,
+                                 enableTixSwzl && !canonicalFirst)
+                    .succeeded();
       if (lowered) {
+        if (swzlBulkReader != 0)
+          LDBG("Ordinary");
         rewriter.replaceOp(op, val);
         return success();
       }
@@ -735,11 +764,11 @@ public:
     return success();
   }
 
-  LogicalResult
-  lowerAIUSharedToPPUDotOperand(triton::gpu::LocalLoadOp op,
-                                triton::gpu::LocalLoadOpAdaptor adaptor,
-                                const LLVMTypeConverter *typeConverter,
-                                ConversionPatternRewriter &rewriter) const {
+  LogicalResult lowerAIUSharedToPPUDotOperand(
+      triton::gpu::LocalLoadOp op, triton::gpu::LocalLoadOpAdaptor adaptor,
+      const LLVMTypeConverter *typeConverter,
+      ConversionPatternRewriter &rewriter, bool kFirst = false,
+      bool decomposePackets = false, bool reuseGlobalOffsets = false) const {
     auto loc = op.getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     auto src = op.getSrc();
@@ -773,7 +802,8 @@ public:
     } else if (isa<SharedLinearEncodingAttr>(srcTy.getEncoding())) {
       auto result = SharedToDotOperandPPUSWZL::convertLayout(
           dotEnc.getOpIdx(), rewriter, loc, src, dotEnc, smemObj,
-          getTypeConverter(), getThreadId(rewriter, loc));
+          getTypeConverter(), getThreadId(rewriter, loc), kFirst,
+          decomposePackets, reuseGlobalOffsets);
       if (failed(result))
         return failure();
       res = *result;
@@ -817,6 +847,7 @@ public:
 private:
   const ppu::TargetInfo &targetInfo;
   bool enableTixSwzl;
+  int32_t swzlBulkReader;
 };
 
 struct LocalAllocOpConversion
@@ -1078,14 +1109,15 @@ private:
 void mlir::triton::ppu::populateMemoryOpToLLVMPatterns(
     LLVMTypeConverter &typeConverter, const TargetInfo &targetInfo,
     RewritePatternSet &patterns, ModuleAxisInfoAnalysis &axisInfoAnalysis,
-    PatternBenefit benefit, bool enableTixSwzl) {
+    PatternBenefit benefit, bool enableTixSwzl, int32_t swzlBulkReader) {
   // Backend optimized memory ops get higher benefit
   patterns.add<LocalAllocOpConversion>(typeConverter, targetInfo,
                                        benefit.getBenefit() + 1);
   patterns.add<LocalStoreOpConversion>(typeConverter, targetInfo,
                                        benefit.getBenefit() + 1);
   patterns.add<LocalLoadOpConversion>(typeConverter, targetInfo,
-                                      benefit.getBenefit() + 1, enableTixSwzl);
+                                      benefit.getBenefit() + 1, enableTixSwzl,
+                                      swzlBulkReader);
   patterns.add<LocalAtomicScatterRMWOpConversion>(typeConverter, targetInfo,
                                                   benefit.getBenefit() + 1);
   mlir::triton::populateMemoryOpToLLVMPatterns(

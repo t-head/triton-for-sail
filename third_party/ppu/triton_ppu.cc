@@ -52,13 +52,14 @@ void init_triton_ppu_passes_ttgpuir(py::module_ &m) {
       py::arg("enable_tix_ldmatrix_swzl") = false);
   m.def(
       "add_to_llvmir",
-      [](mlir::PassManager &pm, int32_t capability,
-         bool enableTixLdMatrixSwzl) {
+      [](mlir::PassManager &pm, int32_t capability, bool enableTixLdMatrixSwzl,
+         int32_t swzlBulkReader) {
         pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(
-            capability, enableTixLdMatrixSwzl));
+            capability, enableTixLdMatrixSwzl, swzlBulkReader));
       },
       py::arg("pm"), py::arg("capability"),
-      py::arg("enable_tix_ldmatrix_swzl") = false);
+      py::arg("enable_tix_ldmatrix_swzl") = false,
+      py::arg("swzl_bulk_reader") = 0);
   ADD_PASS_WRAPPER_0("add_accelerate_matmul",
                      mlir::createTritonPPUGPUAccelerateMatmul);
   ADD_PASS_WRAPPER_0("add_convert_libdevice_func_to_ppu",

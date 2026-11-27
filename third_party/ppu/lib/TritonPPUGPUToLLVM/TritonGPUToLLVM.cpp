@@ -198,9 +198,9 @@ struct ConvertTritonGPUToLLVMPPU
   using ConvertTritonGPUToLLVMPPUBase::ConvertTritonGPUToLLVMPPUBase;
 
   ConvertTritonGPUToLLVMPPU(int32_t computeCapability,
-                            bool enableTixLdMatrixSwzl)
+                            bool enableTixLdMatrixSwzl, int32_t swzlBulkReader)
       : ConvertTritonGPUToLLVMPPUBase(
-            {computeCapability, enableTixLdMatrixSwzl}) {}
+            {computeCapability, enableTixLdMatrixSwzl, swzlBulkReader}) {}
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
@@ -288,7 +288,7 @@ struct ConvertTritonGPUToLLVMPPU
                                                 targetInfo, benefit);
     mlir::triton::ppu::populateMemoryOpToLLVMPatterns(
         typeConverter, targetInfo, patterns, axisInfoAnalysis, benefit,
-        enableTixLdMatrixSwzl);
+        enableTixLdMatrixSwzl, swzlBulkReader);
     mlir::triton::populateMakeRangeOpToLLVMPattern(typeConverter, targetInfo,
                                                    patterns, benefit);
     mlir::triton::ppu::populateFp4ToFpToLLVMPatterns(typeConverter, patterns,
@@ -369,9 +369,10 @@ std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass() {
 }
 std::unique_ptr<OperationPass<ModuleOp>>
 createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability,
-                                    bool enableTixLdMatrixSwzl) {
-  return std::make_unique<ConvertTritonGPUToLLVMPPU>(computeCapability,
-                                                     enableTixLdMatrixSwzl);
+                                    bool enableTixLdMatrixSwzl,
+                                    int32_t swzlBulkReader) {
+  return std::make_unique<ConvertTritonGPUToLLVMPPU>(
+      computeCapability, enableTixLdMatrixSwzl, swzlBulkReader);
 }
 
 } // namespace triton

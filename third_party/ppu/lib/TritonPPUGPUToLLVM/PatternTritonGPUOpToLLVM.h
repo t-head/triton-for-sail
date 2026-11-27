@@ -43,7 +43,8 @@ void populateMemoryOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                     RewritePatternSet &patterns,
                                     ModuleAxisInfoAnalysis &axisInfoAnalysis,
                                     PatternBenefit benefit,
-                                    bool enableTixSwzl = false);
+                                    bool enableTixSwzl = false,
+                                    int32_t swzlBulkReader = 0);
 
 void populateConvertLayoutOpToLLVMOptimizedPatterns(
     LLVMTypeConverter &typeConverter, const TargetInfo &targetInfo,

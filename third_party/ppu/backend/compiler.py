@@ -181,6 +181,7 @@ class HGGCOptions:
     fpsan_homomorphic_casts: bool = False
     ppu_hint: Tuple[str] = ()
     enable_tix_ldmatrix_swzl: bool = False
+    swzl_bulk_reader: int = 0
 
     def __post_init__(self):
         default_libdir = Path(__file__).parent / 'lib'
@@ -191,6 +192,7 @@ class HGGCOptions:
         object.__setattr__(self, 'extern_libs', tuple(extern_libs.items()))
         assert self.num_warps > 0 and (self.num_warps & (self.num_warps - 1)) == 0, \
                "num_warps must be a power of 2"
+        assert 0 <= self.swzl_bulk_reader <= 6, "swzl_bulk_reader must be between 0 and 6"
 
     def hash(self):
         hash_dict = dict(self.__dict__)
@@ -380,7 +382,7 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_allocate_global_scratch_memory(pm)
         # instrumentation point here so we can override IRs above (e.g., ttir and ttgir)
         instrument(pm, point="ttgpuir-to-llvmir", context=mod.context)
-        ppu.passes.ttgpuir.add_to_llvmir(pm, capability, options.enable_tix_ldmatrix_swzl)
+        ppu.passes.ttgpuir.add_to_llvmir(pm, capability, options.enable_tix_ldmatrix_swzl, options.swzl_bulk_reader)
         ppu.passes.ttgpuir.add_convert_libdevice_func_to_ppu(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)
