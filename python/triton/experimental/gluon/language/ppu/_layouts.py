@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List
 from triton.language.core import _unwrap_if_constexpr
+from triton.runtime.jit import constexpr_function
 
 from triton.experimental.gluon.language._layouts import DistributedLayout, SharedLayout
 from triton._C.libtriton.gluon_ir import compute_aiu_load_strategy
@@ -11,6 +12,13 @@ __all__ = [
     "PPUMMADistributedLayout",
     "PPUAIUSharedLayout",
 ]
+
+
+def _compute_aiu_load_strategy_impl(*args, **kwargs):
+    return compute_aiu_load_strategy(*args, **kwargs)
+
+
+_compute_aiu_load_strategy_impl.__triton_builtin__ = True
 
 
 @dataclass(frozen=True, eq=True)
@@ -109,18 +117,17 @@ class PPUAIUSharedLayout(SharedLayout):
             f"PPUAIUSharedLayout version_major must be 1 or 2, got {self.version_major}"
 
     @staticmethod
+    @constexpr_function
     def get_default_for(num_warps, shape, element_bitwidth, version_major, order=None, cga_layout=None, k_offset=0):
         """
         Build a PPUAIUSharedLayout with the AIU load strategy computed by the
         backend (host-side ``AIULoadStrategy``).
         """
 
-        shape = [_unwrap_if_constexpr(s) for s in shape]
         rank = len(shape)
         assert rank >= 2, f"AIU load requires a tile of rank >= 2, got {rank}"
         if order is None:
             order = list(range(rank))[::-1]
-        order = [_unwrap_if_constexpr(o) for o in order]
 
         # Mirror AIULowering.cpp
         tile_c = shape[rank - 1]
@@ -129,11 +136,8 @@ class PPUAIUSharedLayout(SharedLayout):
             tile_c = shape[rank - 2]
             tile_w = shape[rank - 1]
 
-        element_bitwidth = _unwrap_if_constexpr(element_bitwidth)
-        num_warps = _unwrap_if_constexpr(num_warps)
-        version_major = _unwrap_if_constexpr(version_major)
         elem_bytes = element_bitwidth // 8
-        strategy = compute_aiu_load_strategy(num_warps, tile_w, tile_c, elem_bytes, version_major)
+        strategy = _compute_aiu_load_strategy_impl(num_warps, tile_w, tile_c, elem_bytes, version_major)
         if strategy is None:
             raise ValueError(f"unsupported AIU load tile for version {version_major}: "
                              f"contiguous width {tile_w} elems, channel width {tile_c * elem_bytes} bytes, "
