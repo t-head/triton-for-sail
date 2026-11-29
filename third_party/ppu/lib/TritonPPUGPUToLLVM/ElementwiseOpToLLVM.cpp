@@ -236,13 +236,13 @@ static const Fp8ConversionDesc Fp8E4M3Nv_to_Bf16(bool hasNativeFP) {
   } else {
     ret = {"{                                       \n"
            ".reg .b32 a;                            \n"
-           ".reg .f16 a<2>;                         \n"
-           ".reg .b16 b<2>;                         \n"
-           "ppu.cvt.rn.f16x2.e4m3x2 a, $1;              \n"
-           "ppu.mov.b32 {a0, a1}, a;                    \n"
-           "ppu.cvt.bf16.f16 b0, a0;                    \n"
-           "ppu.cvt.bf16.f16 b1, a1;                    \n"
-           "ppu.mov.b32 $0, {b0, b1};                   \n"
+           ".reg .b32 h;                            \n"
+           ".reg .b32 b<2>;                         \n"
+           "ppu.cvt.rn.f16x2.e4m3x2 a, $1;          \n"
+           "ppu.cvt.f32.f16 b0, a;                  \n"
+           "ppu.shr.b32 h, a, 16;"
+           "ppu.cvt.f32.f16 b1, h;               \n"
+           "ppu.cvt.rn.bf16x2.f32 $0, b1, b0;       \n"
            "}",
            16, 32, 2};
   }

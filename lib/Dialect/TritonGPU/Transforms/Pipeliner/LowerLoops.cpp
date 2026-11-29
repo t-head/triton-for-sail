@@ -28,6 +28,7 @@ using namespace mlir;
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 
 namespace mlir {
 namespace triton {
@@ -492,7 +493,7 @@ bool loadRequiresAdditionalBuffer(Operation *loadOp) {
       SmallVector<Operation *> nonViewUsers;
       collectNonViewUsers(alloc, nonViewUsers);
       return llvm::any_of(nonViewUsers, [&](Operation *op) {
-        return isa<ttng::WarpGroupDotOp>(op);
+        return isa<ttng::WarpGroupDotOp, ttpg::WarpGroupDotOp, ttpg::WarpGroupDotScaledOp>(op);
       });
     }
   }

@@ -172,7 +172,7 @@ When vec=2, elements are swizzled in pairs of 2.  In other words, the element at
         auto PPUMmaEnc = mlir::dyn_cast<PPUMmaEncodingAttr>(dotOpEnc.getParent());
         if(!PPUMmaEnc)
           return get(context, 1, 1, 1, order, CTALayout);
-        if (PPUMmaEnc.isPPU0010() || PPUMmaEnc.isPPU0015()) {
+        if (PPUMmaEnc.isPPU0010() || PPUMmaEnc.isPPU0015() || PPUMmaEnc.isPPU0017() || PPUMmaEnc.isPPU0017Wgmma()) {
           return get(context, dotOpEnc.getOpIdx(), dotOpEnc.getKWidth(), shape, order, CTALayout, typeWidthInBit, needTrans);
         }
 
@@ -1429,6 +1429,8 @@ It is characterized by two parameters:
   let extraClassDeclaration = extraDistributedDeclaration # [{
     bool isPPU0010() const;
     bool isPPU0015() const;
+    bool isPPU0017() const;
+    bool isPPU0017Wgmma() const;
 
     SmallVector<int64_t> getRepForOperand(ArrayRef<int64_t> shape,
                                           int bitwidth, int kWidth,
@@ -1544,7 +1546,8 @@ vecIdx (index of the element in the quad; this is always along the k-dim)
                      "Type":$eltTy,
                      "bool":$isChained), [{
       PPUMmaEncodingAttr PPUParentAttr = mlir::dyn_cast<PPUMmaEncodingAttr>(parent);
-      if (PPUParentAttr && (PPUParentAttr.isPPU0010() || PPUParentAttr.isPPU0015())) {
+      if (PPUParentAttr && (PPUParentAttr.isPPU0010() || PPUParentAttr.isPPU0015() || PPUParentAttr.isPPU0017() ||
+                          PPUParentAttr.isPPU0017Wgmma())) {
         unsigned bitwidth = eltTy.getIntOrFloatBitWidth();
         unsigned kWidth = std::max(32 / bitwidth, 1u);
         return $_get(context, opIdx, parent, kWidth, isChained);

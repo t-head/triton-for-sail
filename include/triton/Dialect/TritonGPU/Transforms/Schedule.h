@@ -37,6 +37,8 @@ bool pipelineTMAStores(scf::ForOp forOp);
 // wait modeling is problematic.
 void asyncLaunchDots(scf::ForOp forOp);
 
+void asyncLaunchDotsPPU(scf::ForOp forOp);
+
 /// Post process the pipelined loop by updating the wait ops with the right
 /// number of groups in flight.
 void updateWaits(ModuleOp module);

@@ -1,5 +1,6 @@
 #include "triton/Dialect/TritonInstrument/IR/Utility.h"
 #include "mlir/Analysis/SliceAnalysis.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonInstrument/IR/Dialect.h"
@@ -106,7 +107,10 @@ bool hasCpAsync(ModuleOp module) {
 bool hasWGMMA(ModuleOp module) {
   bool hasWGMMA = false;
   module.walk([&](Operation *op) {
-    if (isa<WarpGroupDotOp, WarpGroupDotWaitOp>(op)) {
+    if (isa<WarpGroupDotOp, WarpGroupDotWaitOp,
+            mlir::triton::ppu_gpu::WarpGroupDotOp,
+            mlir::triton::ppu_gpu::WarpGroupDotScaledOp,
+            mlir::triton::nvidia_gpu::WarpGroupDotWaitOp>(op)) {
       hasWGMMA = true;
     }
   });

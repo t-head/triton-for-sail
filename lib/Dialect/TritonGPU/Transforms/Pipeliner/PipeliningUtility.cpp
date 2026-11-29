@@ -31,6 +31,7 @@ using namespace mlir;
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 
 //===----------------------------------------------------------------------===//
 // Hoisting Utilities
@@ -814,6 +815,12 @@ scf::ForOp triton::lowerTMADescriptors(scf::ForOp forOp,
       // Hopper only: Add one more buffer slice if there is a WarpGroupDotOp,
       // as if it will be pipelined, we will effectively make the pipeline
       // one stage longer.
+      maxStage += 1;
+      break;
+    } else if (auto wgMmaOp = dyn_cast<ttpg::WarpGroupDotOp>(&op)) {
+      maxStage += 1;
+      break;
+    } else if (auto wgMmaOp = dyn_cast<ttpg::WarpGroupDotScaledOp>(&op)) {
       maxStage += 1;
       break;
     }
