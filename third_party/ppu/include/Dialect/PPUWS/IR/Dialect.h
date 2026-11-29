@@ -43,9 +43,10 @@
 #define GET_TYPEDEF_CLASSES
 #include "ppu/include/Dialect/PPUWS/IR/Types.h.inc"
 
+#include "ppu/include/Dialect/PPUWS/IR/PPUWSOpInterfaces.h.inc"
+
 #define GET_OP_CLASSES
 #include "ppu/include/Dialect/PPUWS/IR/Ops.h.inc"
-#include "ppu/include/Dialect/PPUWS/IR/PPUWSOpInterfaces.h.inc"
 
 namespace mlir {
 namespace triton {
