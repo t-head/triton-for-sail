@@ -284,8 +284,8 @@ getSubViews(ArefValue arefVal, Value stage, Location loc, OpBuilder &rewriter,
   return views;
 }
 
-void createTMALoad(triton::ppuws::DescriptorLoadOp op, PatternRewriter &rewriter,
-                   Value barrierAlloc, Value pred) {
+void createTMALoad(triton::ppuws::DescriptorLoadOp op,
+                   PatternRewriter &rewriter, Value barrierAlloc, Value pred) {
   auto indices = translateTMAIndices(
       rewriter, op.getLoc(),
       op.getDesc().getType().getBlockType().getEncoding(), op.getIndices());

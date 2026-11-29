@@ -233,11 +233,11 @@ ValueTableV2 getValuesFromDotOperandLayoutStruct(
               for (size_t kTile = 0; kTile < 2; ++kTile)
                 for (size_t nTile = 0; nTile < 2; ++nTile)
                   for (size_t e = 0; e < numElemsPerVec; ++e) {
-                          si.push_back(tile * elemsPerTile +
-                            rep * mmaWidth * elemsPerMma +
-                            mmaKWidth * 2 * numElemsPerVec +
-                            nTile * kWidth + kTile * numElemsPerVec + e);
-            }
+                    si.push_back(tile * elemsPerTile +
+                                 rep * mmaWidth * elemsPerMma +
+                                 mmaKWidth * 2 * numElemsPerVec +
+                                 nTile * kWidth + kTile * numElemsPerVec + e);
+                  }
       }
     }
 
@@ -257,17 +257,17 @@ ValueTableV2 getValuesFromDotOperandLayoutStruct(
         for (auto k = 0; k < repK; ++k)
           for (auto vk = 0; vk < numRegisters.k; ++vk)
             for (auto vm = 0; vm < numRegisters.m; ++vm) {
-          packVec({b, m * numRegisters.m + vm, k * numRegisters.k + vk});
-        }
+              packVec({b, m * numRegisters.m + vm, k * numRegisters.k + vk});
+            }
   } else {
     for (auto b = 0; b < batch; ++b)
       for (auto n = 0; n < repOuter; ++n)
         for (auto k = 0; k < repK; ++k)
           for (auto vk = 0; vk < numRegisters.k; ++vk)
             for (auto vn = 0; vn < numRegisters.n; ++vn) {
-          packVec({b, n * numRegisters.n + vn, k * numRegisters.k + vk});
-          }
-        }
+              packVec({b, n * numRegisters.n + vn, k * numRegisters.k + vk});
+            }
+  }
   return vals;
 }
 
@@ -437,7 +437,6 @@ static TensorCoreType getMmaTypeDot(DotOp op, RankedTensorType aTy,
   return TensorCoreType::NOT_APPLICABLE;
 }
 
-
 inline static const std::map<TensorCoreType, std::string> mmaInstrPtx = {
     {TensorCoreType::FP32_FP16_FP16_FP32,
      "ppu.mma.sync.aligned.m16n16k16.row.col.f32.f16.f16.f32"},
@@ -498,14 +497,14 @@ inline static const std::map<TensorCoreType, std::string> mmaInstrPtxScaled = {
      "4X.f32.e2m1.e2m1.f32.ue4m3"},
 };
 
-
-static void callMmaPPUv17(mlir::triton::ppu::TIXBuilder &builder, int b, const BaseOffset &base,
-                      mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets,
-                      unsigned colsPerThread, int numCPackedElem,
-                      unsigned batchOffset, ValueTableV2 &ha, ValueTableV2 &hb,
-                      const SmallVector<Value> &fc,
-                      const std::string &constraintRet,
-                      const std::string &constraintAB, int kRegs) {
+static void callMmaPPUv17(mlir::triton::ppu::TIXBuilder &builder, int b,
+                          const BaseOffset &base,
+                          mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets,
+                          unsigned colsPerThread, int numCPackedElem,
+                          unsigned batchOffset, ValueTableV2 &ha,
+                          ValueTableV2 &hb, const SmallVector<Value> &fc,
+                          const std::string &constraintRet,
+                          const std::string &constraintAB, int kRegs) {
   auto retArgs = builder.newListOperand(numMmaRets, constraintRet);
   auto cArgs = builder.newListOperand();
   for (int i = 0; i < numMmaRets; ++i) {
@@ -536,7 +535,8 @@ static void callMmaPPUv17(mlir::triton::ppu::TIXBuilder &builder, int b, const B
   mma(retArgs, aArgs, bArgs, cArgs);
 }
 
-static void callMmaScaled(mlir::triton::ppu::TIXBuilder &builder, int b, const BaseOffset &base,
+static void callMmaScaled(mlir::triton::ppu::TIXBuilder &builder, int b,
+                          const BaseOffset &base,
                           mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets,
                           unsigned colsPerThread, ValueTableV2 &aTable,
                           ValueTableV2 &bTable,
@@ -565,8 +565,9 @@ static void callMmaScaled(mlir::triton::ppu::TIXBuilder &builder, int b, const B
   for (int vk = 0; vk < kRegs; ++vk)
     bArgs->listAppend(
         builder.newOperand(bTable[{b, base.n + 1, base.k + vk}], "r"));
-    
-  SmallVector<mlir::triton::ppu::TIXBuilder::Operand *> ops{retArgs, aArgs, bArgs, cArgs};
+
+  SmallVector<mlir::triton::ppu::TIXBuilder::Operand *> ops{retArgs, aArgs,
+                                                            bArgs, cArgs};
 
   auto appendScale = [&](Value scale, unsigned byteId, unsigned threadId) {
     ops.push_back(builder.newOperand(scale, "r"));
@@ -586,9 +587,10 @@ static void callMmaScaled(mlir::triton::ppu::TIXBuilder &builder, int b, const B
 
 using EmitMmaCallback = std::function<void(
     mlir::triton::ppu::TIXBuilder &builder, int b, int m, int n, int k,
-    mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets, unsigned colsPerThread,
-    unsigned batchOffset, ValueTableV2 &ha, ValueTableV2 &hb,
-    const SmallVector<Value> &fc, RankedTensorType dTensorTy, int repK)>;
+    mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets,
+    unsigned colsPerThread, unsigned batchOffset, ValueTableV2 &ha,
+    ValueTableV2 &hb, const SmallVector<Value> &fc, RankedTensorType dTensorTy,
+    int repK)>;
 
 LogicalResult
 convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB, Value llvmC,
@@ -646,9 +648,9 @@ convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB, Value llvmC,
   assert(dotOpB.getRepOrder() == getOrderForDotOperand(dotOpB.getOpIdx(),
                                                        bShapePerCTA.size(),
                                                        /*kContig=*/true));
-  auto hb = getValuesFromDotOperandLayoutStruct(typeConverter, loc, rewriter,
-                                                llvmB, repBatch, std::max(repN, 1), repK,
-                                                bTensorTy, numRegisters);
+  auto hb = getValuesFromDotOperandLayoutStruct(
+      typeConverter, loc, rewriter, llvmB, repBatch, std::max(repN, 1), repK,
+      bTensorTy, numRegisters);
 
   auto fc = unpackLLElements(loc, loadedC, rewriter);
 
@@ -715,8 +717,8 @@ convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB, Value llvmC,
 } // namespace
 
 LogicalResult convertPPUMmaV3(triton::DotOp op, triton::DotOp::Adaptor adaptor,
-                         const LLVMTypeConverter *typeConverter,
-                         ConversionPatternRewriter &rewriter) {
+                              const LLVMTypeConverter *typeConverter,
+                              ConversionPatternRewriter &rewriter) {
   auto aTensorTy = op.getA().getType();
   auto bTensorTy = op.getB().getType();
   auto dTensorTy = op.getD().getType();
@@ -727,20 +729,21 @@ LogicalResult convertPPUMmaV3(triton::DotOp op, triton::DotOp::Adaptor adaptor,
   NumRegisters numRegisters = {2, 2, 2};
 
   const auto &instrMap = mmaInstrPtx;
-  EmitMmaCallback emit = [&](mlir::triton::ppu::TIXBuilder &builder, int b, int m, int n, int k,
-                             mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets,
-                             unsigned colsPerThread, unsigned batchOffset,
-                             ValueTableV2 &ha, ValueTableV2 &hb,
-                             const SmallVector<Value> &fc, RankedTensorType dTy,
-                             int /*repK*/) {
+  EmitMmaCallback emit = [&](mlir::triton::ppu::TIXBuilder &builder, int b,
+                             int m, int n, int k,
+                             mlir::triton::ppu::TIXInstr &mma,
+                             unsigned numMmaRets, unsigned colsPerThread,
+                             unsigned batchOffset, ValueTableV2 &ha,
+                             ValueTableV2 &hb, const SmallVector<Value> &fc,
+                             RankedTensorType dTy, int /*repK*/) {
     const unsigned numCPackedElem = 8u / numMmaRets;
     bool isIntMMA = dTy.getElementType().isInteger(32);
     bool isAccF16 = dTy.getElementType().isF16();
     bool isFp64MMA = dTy.getElementType().isF64();
     BaseOffset base{numRegisters.m * m, numRegisters.n * n, numRegisters.k * k};
     callMmaPPUv17(builder, b, base, mma, numMmaRets, colsPerThread,
-              numCPackedElem, batchOffset, ha, hb, fc,
-              isIntMMA || isAccF16 ? "=r" : "=f", "r", numRegisters.k);
+                  numCPackedElem, batchOffset, ha, hb, fc,
+                  isIntMMA || isAccF16 ? "=r" : "=f", "r", numRegisters.k);
   };
 
   return convertMMAImpl(op, adaptor.getA(), adaptor.getB(), adaptor.getC(),
@@ -749,9 +752,9 @@ LogicalResult convertPPUMmaV3(triton::DotOp op, triton::DotOp::Adaptor adaptor,
 }
 
 LogicalResult convertMMADotScaledPPUV17(triton::DotScaledOp op,
-                                  triton::DotScaledOp::Adaptor adaptor,
-                                  const LLVMTypeConverter *typeConverter,
-                                  ConversionPatternRewriter &rewriter) {
+                                        triton::DotScaledOp::Adaptor adaptor,
+                                        const LLVMTypeConverter *typeConverter,
+                                        ConversionPatternRewriter &rewriter) {
   auto aTensorTy = cast<RankedTensorType>(op.getA().getType());
   auto bTensorTy = cast<RankedTensorType>(op.getB().getType());
   auto dTensorTy = cast<RankedTensorType>(op.getD().getType());
@@ -765,10 +768,12 @@ LogicalResult convertMMADotScaledPPUV17(triton::DotScaledOp op,
       unpackLLElements(op.getLoc(), adaptor.getBScale(), rewriter);
 
   NumRegisters numRegisters = {2, 2, 2};
-  EmitMmaCallback emit = [&](mlir::triton::ppu::TIXBuilder &builder, int b, int m, int n, int k,
-                             mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets,
-                             unsigned colsPerThread, unsigned batchOffset,
-                             ValueTableV2 &aTable, ValueTableV2 &bTable,
+  EmitMmaCallback emit = [&](mlir::triton::ppu::TIXBuilder &builder, int b,
+                             int m, int n, int k,
+                             mlir::triton::ppu::TIXInstr &mma,
+                             unsigned numMmaRets, unsigned colsPerThread,
+                             unsigned batchOffset, ValueTableV2 &aTable,
+                             ValueTableV2 &bTable,
                              const SmallVector<Value> &cValues,
                              RankedTensorType dTy, int repK) {
     auto tb = TritonLLVMOpBuilder(op.getLoc(), rewriter);

@@ -25,10 +25,10 @@
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "ppu/hopper/include/Transforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 
 using namespace mlir::triton;
@@ -1391,13 +1391,14 @@ bool doDataPartition(triton::FuncOp &funcOp, unsigned numConsumerGroups) {
   return true;
 }
 
-} //namespace ppu
+} // namespace ppu
 
 #define GEN_PASS_DEF_PPUGPUTESTWSDATAPARTITION
 #include "ppu/hopper/include/Transforms/Passes.h.inc"
 
 class PPUGPUTestWSDataPartitionPass
-    : public impl::PPUGPUTestWSDataPartitionBase<PPUGPUTestWSDataPartitionPass> {
+    : public impl::PPUGPUTestWSDataPartitionBase<
+          PPUGPUTestWSDataPartitionPass> {
 public:
   using impl::PPUGPUTestWSDataPartitionBase<
       PPUGPUTestWSDataPartitionPass>::PPUGPUTestWSDataPartitionBase;

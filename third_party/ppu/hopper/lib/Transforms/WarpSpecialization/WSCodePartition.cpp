@@ -1344,7 +1344,8 @@ void doCodePartition(triton::FuncOp &funcOp, unsigned numBuffers) {
 #include "ppu/hopper/include/Transforms/Passes.h.inc"
 
 class PPUGPUTestWSCodePartitionPass
-    : public impl::PPUGPUTestWSCodePartitionBase<PPUGPUTestWSCodePartitionPass> {
+    : public impl::PPUGPUTestWSCodePartitionBase<
+          PPUGPUTestWSCodePartitionPass> {
 public:
   using impl::PPUGPUTestWSCodePartitionBase<
       PPUGPUTestWSCodePartitionPass>::PPUGPUTestWSCodePartitionBase;

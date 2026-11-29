@@ -21,10 +21,10 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "Dialect/PPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TargetInfo.h"
+#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "Utility.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
@@ -146,8 +146,10 @@ LogicalResult lowerPPULdMatrix(
          mmaEncoding.isPPU0017() || mmaEncoding.isPPU0017Wgmma())) {
       isPPU0010 = mmaEncoding.isPPU0010();
       isPPU0015 = mmaEncoding.isPPU0015();
-      useM8MMA = mmaEncoding.getInstrShape().size() >= 2 &&
-                  mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] == 8;
+      useM8MMA =
+          mmaEncoding.getInstrShape().size() >= 2 &&
+          mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] ==
+              8;
       isPPU0017 = mmaEncoding.isPPU0017();
       useN8MMA = isPPU0017 && mmaEncoding.getInstrShape().size() >= 2 &&
                  mmaEncoding.getInstrShape().back() == 8;
@@ -181,8 +183,7 @@ LogicalResult lowerPPULdMatrix(
       return failure();
   }
 
-  if (useN8MMA && dotEnc.getOpIdx() == 1 &&
-      shape[kOrder] < 16 * 16 / bitwidth)
+  if (useN8MMA && dotEnc.getOpIdx() == 1 && shape[kOrder] < 16 * 16 / bitwidth)
     return failure();
 
   assert(llvmOpCount == nullptr && "NYI");
@@ -210,8 +211,8 @@ LogicalResult lowerPPULdMatrix(
       (transpose && bitwidth != 16 && bitwidth != 8))
     return failure();
 
-  bool Opb8bLdmatrix =
-      isPPU0010 && !useM8MMA && bitwidth == 8 && dotEnc.getOpIdx() == 1 && transpose;
+  bool Opb8bLdmatrix = isPPU0010 && !useM8MMA && bitwidth == 8 &&
+                       dotEnc.getOpIdx() == 1 && transpose;
   if (bitwidth == 8 && transpose && !Opb8bLdmatrix)
     return failure();
 
@@ -344,10 +345,9 @@ LogicalResult lowerPPULdMatrix(
                      ? i32_ty
                      : static_cast<Type>(LLVM::LLVMStructType::getLiteral(
                            ctx, SmallVector<Type>(nVecs, i32_ty)));
-    auto ldmatrixOp = rewriter
-                    .create<triton::ppugpu::PPULoadMatrixOp>(
-                        loc, matTy, vecAddr,
-                        /*needTrans=*/transpose, Opb8bLdmatrix);
+    auto ldmatrixOp = rewriter.create<triton::ppugpu::PPULoadMatrixOp>(
+        loc, matTy, vecAddr,
+        /*needTrans=*/transpose, Opb8bLdmatrix);
     // v1.5 and later load transposed four-vector operands with the x4 form
     // instead of the legacy m16n16.x1.trans instruction.
     if (isPPU0015 || isPPU0017 || isPPU0017Wgmma)
@@ -358,7 +358,8 @@ LogicalResult lowerPPULdMatrix(
 
     // Extract result into srcVals
     bool needExchange = false;
-    if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc && dotEnc.getOpIdx() == 1) {
+    if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc &&
+        dotEnc.getOpIdx() == 1) {
       needExchange = true;
     }
     // The exchange reorders the four sub-matrices of an x4 load; the x2 form
@@ -559,7 +560,8 @@ public:
     if (auto sharedEnc = cast<PPUAIUSharedEncodingAttr>(srcTy.getEncoding())) {
       auto aiuLoad = sharedEnc.getAIUStrategy();
       auto instrShape = mmaEncoding.getInstrShape();
-      bool isM8MMA = instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
+      bool isM8MMA =
+          instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
       if (mmaEncoding.isPPU0010() && !isM8MMA) {
         res = SharedToDotOperandPPUAIUV1::convertLayout(
             dotEnc.getOpIdx(), rewriter, loc, src, dotEnc, smemObj,

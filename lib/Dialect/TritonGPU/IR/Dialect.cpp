@@ -1310,8 +1310,8 @@ Attribute PPUMmaEncodingAttr::parse(AsmParser &parser, Type type) {
 void PPUMmaEncodingAttr::print(AsmPrinter &printer) const {
   printer << "<{"
           << "versionMajor = " << getVersionMajor()
-          << ", versionMinor = " << getVersionMinor()
-          << ", warpsPerCTA = [" << ArrayRef(getWarpsPerCTA()) << "]";
+          << ", versionMinor = " << getVersionMinor() << ", warpsPerCTA = ["
+          << ArrayRef(getWarpsPerCTA()) << "]";
 
   maybePrintCTALayout(getContext(), printer, getCTALayout(),
                       /*rank=*/getRank());
@@ -2596,8 +2596,9 @@ bool PPUMmaEncodingAttr::isPPU0015() const { return getVersionMajor() == 2; }
 
 bool PPUMmaEncodingAttr::isPPU0017() const { return getVersionMajor() == 3; }
 
-bool PPUMmaEncodingAttr::isPPU0017Wgmma() const { return getVersionMajor() == 4; }
-
+bool PPUMmaEncodingAttr::isPPU0017Wgmma() const {
+  return getVersionMajor() == 4;
+}
 
 SmallVector<unsigned> PPUMmaEncodingAttr::getRepOrder() const {
   return getMatrixOrder(getRank(), /*rowMajor*/ true);
@@ -2610,7 +2611,7 @@ PPUMmaEncodingAttr::getRepOrderForOperand(int opIdx) const {
 
 SmallVector<int64_t>
 PPUMmaEncodingAttr::getRepForOperand(ArrayRef<int64_t> shape, int bitwidth,
-                                        int kWidth, int opIdx) const {
+                                     int kWidth, int opIdx) const {
   assert(kWidth >= std::max(32 / bitwidth, 1) &&
          "kWidth must be >= max(32 / bitwidth, 1) for this function to be "
          "well-defined");
@@ -2693,12 +2694,12 @@ LogicalResult DotOperandEncodingAttr::verify(
   }
 
   if (auto parentAttr = mlir::dyn_cast<PPUMmaEncodingAttr>(parent)) {
-    if (kWidth != 0 && !(parentAttr.isPPU0010() || parentAttr.isPPU0015() || parentAttr.isPPU0017() ||
-    parentAttr.isPPU0017Wgmma()))
+    if (kWidth != 0 && !(parentAttr.isPPU0010() || parentAttr.isPPU0015() ||
+                         parentAttr.isPPU0017() || parentAttr.isPPU0017Wgmma()))
       return emitError() << "ttg.dot_op kWidth parameter can only be non-zero "
                             "for PPU MMA parent";
-    if (kWidth == 0 && (parentAttr.isPPU0010() || parentAttr.isPPU0015() || parentAttr.isPPU0017() ||
-    parentAttr.isPPU0017Wgmma()))
+    if (kWidth == 0 && (parentAttr.isPPU0010() || parentAttr.isPPU0015() ||
+                        parentAttr.isPPU0017() || parentAttr.isPPU0017Wgmma()))
       return emitError()
              << "ttg.dot_op kWidth parameter is mandatory for PPU MMA parent";
     return success();

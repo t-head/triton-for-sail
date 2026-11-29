@@ -233,8 +233,9 @@ def test_pipeline_matmul(scale, device):
         scale_a = torch.randint(74, (M, K // 32), device=device, dtype=torch.uint8)
         # Use e5m2 for Ampere, as it does not support fp_to_fp conversions for fp8e4m3
         # Use bf16 for Hopper as the rhs must come from shmem
-        b_type = "bf16" if (is_hopper_or_newer() or (is_ppu() and torch.cuda.get_device_capability()[0] >= 9)) else "e5m2"
-        
+        b_type = "bf16" if (is_hopper_or_newer() or
+                            (is_ppu() and torch.cuda.get_device_capability()[0] >= 9)) else "e5m2"
+
         if b_type == "bf16":
             b = torch.randn((K, N), device=device, dtype=torch.bfloat16)
         else:

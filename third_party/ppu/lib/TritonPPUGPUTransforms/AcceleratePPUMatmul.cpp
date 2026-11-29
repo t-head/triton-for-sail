@@ -21,6 +21,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "TritonPPUGPUTransforms/Passes.h"
 #include "TritonPPUGPUTransforms/Utility.h"
 #include "mlir/Analysis/SliceAnalysis.h"
@@ -42,9 +43,7 @@
 #include "triton/Dialect/TritonGPU/Transforms/DecomposeScaledBlocked.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Tools/LayoutUtils.h"
-#include "triton/Tools/Sys/GetEnv.hpp"
 #include "triton/Tools/StrUtil.h"
 #include "triton/Tools/Sys/GetEnv.hpp"
 #include "llvm/ADT/ArrayRef.h"
@@ -73,8 +72,7 @@ static bool shouldUseM8MMA(const ArrayRef<int64_t> shape, int numWarps,
   do {
     if (warp[0] * warp[1] >= numWarps)
       break;
-    if (shape[0] / M / warp[0] >=
-        shape[1] / N / warp[1]) {
+    if (shape[0] / M / warp[0] >= shape[1] / N / warp[1]) {
       if (warp[0] < shape[0] / M) {
         warp[0] *= 2;
       } else
@@ -120,8 +118,7 @@ static bool shouldUseN8MMA(const ArrayRef<int64_t> shape, int numWarps,
     do {
       if (warp[0] * warp[1] >= numWarps)
         break;
-      if (shape[0] / M / warp[0] >=
-          shape[1] / N / warp[1]) {
+      if (shape[0] / M / warp[0] >= shape[1] / N / warp[1]) {
         if (warp[0] < shape[0] / M) {
           warp[0] *= 2;
         } else
@@ -160,7 +157,8 @@ PPUMmaVersionToInstrShape(int version, const ArrayRef<int64_t> &shape,
     } else {
       ret[rank - 1] = 16;
     }
-    // Decide M dimension: use M8MMA when shape cannot be fully covered by m16mma tiles
+    // Decide M dimension: use M8MMA when shape cannot be fully covered by
+    // m16mma tiles
     if (version == 1 && shouldUseM8MMA(shape, numWarps, 1)) {
       ret[rank - 2] = 8;
     } else {
@@ -201,15 +199,15 @@ PPUMmaVersionToInstrShape(int version, const ArrayRef<int64_t> &shape,
 
     assert(false && "type not supported");
     return {0, 0, 0};
-  } else {// TODOjiali
+  } else { // TODOjiali
     assert(false && "version not supported");
     return {0, 0};
   }
 }
 
-
 // Get the highest version supported for the hardware and the dot.
-// Returns versionMajor (1 or 2). useM8MMA is determined internally by instrShape.
+// Returns versionMajor (1 or 2). useM8MMA is determined internally by
+// instrShape.
 static int getMMAVersionSafe(int computeCapability, DotOp op) {
   // List supported mma version in order of preference.
   SmallVector<int> versionsSupported;
@@ -262,7 +260,6 @@ static int getScaledMMAVersionSafe(int computeCapability, DotScaledOp op) {
   }
   return 0;
 }
-
 
 SmallVector<unsigned, 2> warpsPerTileMmaV1(DotOpInterface dotOp,
                                            const ArrayRef<int64_t> shape,
@@ -331,8 +328,8 @@ SmallVector<unsigned, 2> warpsPerTileMmaV1(DotOpInterface dotOp,
 
 // PPUv1 M8MMA (m8n16k16) warp tile computation
 SmallVector<unsigned, 2> warpsPerTileMmaV1m8(DotOpInterface dotOp,
-                                              const ArrayRef<int64_t> shape,
-                                              int numWarps) {
+                                             const ArrayRef<int64_t> shape,
+                                             int numWarps) {
   auto rank = shape.size();
   // Early exit for batched matmul
   if (rank == 3)
@@ -377,7 +374,7 @@ SmallVector<unsigned, 2> warpsPerTileMmaV1m8(DotOpInterface dotOp,
   do {
     if (ret[0] * ret[1] >= numWarps)
       break;
-    if (shape[0] / (shapePerWarp[0] *2) / ret[0] >=
+    if (shape[0] / (shapePerWarp[0] * 2) / ret[0] >=
         shape[1] / shapePerWarp[1] / ret[1]) {
       if (ret[0] < shape[0] / shapePerWarp[0]) {
         ret[0] *= 2;
@@ -455,7 +452,7 @@ SmallVector<unsigned> warpsPerTileMmaV2(DotOpInterface dotOp,
 
 SmallVector<unsigned, 2>
 warpsPerTileMmaV4(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
-               int numWarps, const SmallVector<unsigned, 3> &instrShape) {
+                  int numWarps, const SmallVector<unsigned, 3> &instrShape) {
   SetVector<Operation *> slices;
   mlir::getForwardSlice(dotOp.getD(), &slices);
   // Contains a chained dot. We prefer to assign warps to one axis
@@ -562,8 +559,8 @@ getWarpsPerTile(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
   case 1: {
     // Check if using M8MMA (m8n16k16) based on instrShape
     auto rank = shape.size();
-    bool useM8MMA = instrShape.size() >= 2 &&
-                    instrShape[instrShape.size() - 2] == 8;
+    bool useM8MMA =
+        instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
     if (useM8MMA)
       return warpsPerTileMmaV1m8(dotOp, shape, numWarps);
     return warpsPerTileMmaV1(dotOp, shape, numWarps);
@@ -585,8 +582,8 @@ getWarpsPerTile(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
 static bool bwdFilter(Operation *op) {
   return (op->hasTrait<OpTrait::Elementwise>() && isMemoryEffectFree(op)) ||
          isView(op) ||
-         isa<AIULoadOp, Fp4ToFpOp, LoadOp, DescriptorLoadOp, BroadcastOp, ConvertLayoutOp>(
-             op);
+         isa<AIULoadOp, Fp4ToFpOp, LoadOp, DescriptorLoadOp, BroadcastOp,
+             ConvertLayoutOp>(op);
 }
 
 // Finds the bitwidth with which the value x is loaded
@@ -653,7 +650,8 @@ static MMAEncodingResult createMMAEncodingForDot(DotOpInterface dotOp,
   int numWarps = lookupNumWarps(dotOp);
 
   int versionMinor = 0;
-  if (!(versionMajor == 1 || versionMajor == 2 || versionMajor == 3 || versionMajor == 4)) {
+  if (!(versionMajor == 1 || versionMajor == 2 || versionMajor == 3 ||
+        versionMajor == 4)) {
     return {nullptr, RankedTensorType(), Value(), versionMajor, versionMinor};
   }
 
@@ -754,7 +752,6 @@ public:
     bool aFromLoad = comesFromLoadOrBlockArg(a);
     bool bFromLoad = comesFromLoadOrBlockArg(b);
 
-    
     if (mmaResult.versionMajor == 4) {
       auto eltType = cast<RankedTensorType>(a.getType()).getElementType();
       bool allowTranspose = eltType.isF16() || eltType.isBF16();
@@ -998,7 +995,6 @@ Value addSmemStageToScaleLoad(Value scale, mlir::PatternRewriter &rewriter) {
   }
 }
 
-
 /// Rewrite pattern: lower blocked-layout DotScaledOp to WarpGroupDotScaledOp.
 /// Requires CC >= 90 and MMA version 4.
 class ScaledBlockedToWGMMA
@@ -1065,7 +1061,8 @@ public:
     Location loc = dotOp.getLoc();
     const auto mmaWarps = mmaResult.mmaEnc.getWarpsPerCTA();
 
-    // Convert scale tensors from Blocked layout to Linear layout (register format)
+    // Convert scale tensors from Blocked layout to Linear layout (register
+    // format)
     auto convertScale = [&](Value scale, int opIdx) -> Value {
       auto ty = cast<RankedTensorType>(scale.getType());
       SmallVector<int64_t> shape = llvm::to_vector(ty.getShape());
@@ -1085,8 +1082,8 @@ public:
     // Create the WarpGroupDotScaledOp and wrap in ConvertLayout to restore
     // the original result encoding
     auto newDot = triton::ppu_gpu::WarpGroupDotScaledOp::create(
-        rewriter, loc, mmaResult.newRetType, a, b, mmaResult.newAcc,
-        aScale, bScale, dotOp.getAElemType(), dotOp.getBElemType(),
+        rewriter, loc, mmaResult.newRetType, a, b, mmaResult.newAcc, aScale,
+        bScale, dotOp.getAElemType(), dotOp.getBElemType(),
         /*useC=*/nullptr, /*maxNumImpreciseAcc=*/0, /*isAsync=*/false);
 
     rewriter.replaceOpWithNewOp<ConvertLayoutOp>(dotOp, dotOp.getType(),
@@ -1269,8 +1266,8 @@ public:
         oldRetType.getShape(), oldRetType.getElementType(), mmaEnc);
     // convert accumulator
     auto oldAcc = dotOp.getOperand(2);
-    auto newAcc = ConvertLayoutOp::create(rewriter, oldAcc.getLoc(), newRetType,
-                                          oldAcc);
+    auto newAcc =
+        ConvertLayoutOp::create(rewriter, oldAcc.getLoc(), newRetType, oldAcc);
 
     auto getDotOperand = [&](Value v, int opIdx, int bitwidth) {
       auto minType =
@@ -1418,7 +1415,9 @@ static void decomposeMixedModeDotOp(ModuleOp mod, int computeCapability) {
     if (mmaLayout) {
       bool isNativeFP8 = llvm::isa<Float8E5M2Type, Float8E4M3FNType>(AElType);
       // promote to f16 unless there's hardware support for fp8 operands
-      if (!isNativeFP8 || (isNativeFP8 && (mmaLayout.getVersionMajor() == 2 || mmaLayout.getVersionMajor() == 3 || mmaLayout.getVersionMajor() == 4)))
+      if (!isNativeFP8 || (isNativeFP8 && (mmaLayout.getVersionMajor() == 2 ||
+                                           mmaLayout.getVersionMajor() == 3 ||
+                                           mmaLayout.getVersionMajor() == 4)))
         return;
       promoteType = builder.getF16Type();
     } else {
@@ -1503,8 +1502,8 @@ public:
                                                   benefitDefault);
     patterns.add<mlir::triton::gpu::ScaledBlockedToMMA>(
         context, computeCapability, benefitSM120);
-    patterns.add<mlir::triton::gpu::ScaledBlockedToWGMMA>(context, computeCapability,
-          benefitWGMMAScaled);
+    patterns.add<mlir::triton::gpu::ScaledBlockedToWGMMA>(
+        context, computeCapability, benefitWGMMAScaled);
     mlir::triton::gpu::populateDecomposeScaledBlockedPatterns(patterns,
                                                               benefitDefault);
     patterns.add<mlir::triton::gpu::ScaledBlockedToMMAv2>(

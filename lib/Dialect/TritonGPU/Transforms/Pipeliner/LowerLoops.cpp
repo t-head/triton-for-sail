@@ -493,7 +493,8 @@ bool loadRequiresAdditionalBuffer(Operation *loadOp) {
       SmallVector<Operation *> nonViewUsers;
       collectNonViewUsers(alloc, nonViewUsers);
       return llvm::any_of(nonViewUsers, [&](Operation *op) {
-        return isa<ttng::WarpGroupDotOp, ttpg::WarpGroupDotOp, ttpg::WarpGroupDotScaledOp>(op);
+        return isa<ttng::WarpGroupDotOp, ttpg::WarpGroupDotOp,
+                   ttpg::WarpGroupDotScaledOp>(op);
       });
     }
   }
@@ -509,7 +510,8 @@ lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
   // Only visit the top level ops, we do not support pipelining conditional
   // loads for now
   for (auto &op : forOp.getBody()->without_terminator()) {
-    if (isa<tt::LoadOp, tt::DescriptorLoadOp, tt::DescriptorGatherOp, tt::AIULoadOp>(op)) {
+    if (isa<tt::LoadOp, tt::DescriptorLoadOp, tt::DescriptorGatherOp,
+            tt::AIULoadOp>(op)) {
       int stageDiff = getDefUseStageDiff(&op, forOp, schedule);
       if (stageDiff == 0) {
         // Don't care about non-pipelined loads. Scalar loads will be converted
@@ -536,8 +538,8 @@ lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
           }
         } else {
           sharedEncoding = getSharedEncoding(&op);
-          // Do not create async loads for small loads (cp.async requires at least
-          // 4 bytes)
+          // Do not create async loads for small loads (cp.async requires at
+          // least 4 bytes)
           canUseAsyncCp =
               isa<tt::LoadOp>(op) &&
               canBeConvertedToAsyncLoad(cast<tt::LoadOp>(op), axisInfoAnalysis);
@@ -551,7 +553,7 @@ lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
             unsigned vec = axisInfoAnalysis.getContiguity(ptr);
             if (auto mask = loadOp.getMask())
               vec = std::min<unsigned>(vec,
-                                      axisInfoAnalysis.getMaskAlignment(mask));
+                                       axisInfoAnalysis.getMaskAlignment(mask));
             contiguity = vec;
           }
         }
@@ -672,7 +674,7 @@ lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
       hasAsyncLoads = true;
     } else if (auto loadOp = dyn_cast<tt::AIULoadOp>(op)) {
       createAIUAsyncCopy(forOp, loadOp, asyncLoad.alloc, insertIdx, extractIdx,
-                      schedule);
+                         schedule);
       hasAsyncLoads = true;
     } else if (auto loadOp = dyn_cast<tt::DescriptorLoadOp>(op)) {
       createTMAAsyncLoad(forOp, loadOp, asyncLoad.alloc, insertIdx, extractIdx,

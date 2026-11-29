@@ -1,10 +1,10 @@
+#include "TritonPPUGPUTransforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Allocation.h"
 #include "triton/Analysis/Membar.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "TritonPPUGPUTransforms/Passes.h"
 
 //===----------------------------------------------------------------------===//
 //
@@ -42,28 +42,25 @@ Value getSmemDest(Operation *op) {
           dyn_cast<triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp>(op)) {
     return asyncTMACopyGlobalToLocalOp.getResult();
   }
-  if (auto asyncTMAGatherOp =
-          dyn_cast<triton::ppu_gpu::AsyncTMAGatherOp>(op)) {
+  if (auto asyncTMAGatherOp = dyn_cast<triton::ppu_gpu::AsyncTMAGatherOp>(op)) {
     return asyncTMAGatherOp.getResult();
   }
   return Value();
 }
 
 bool isAsyncProxyRead(Operation *op) {
-  return isa<triton::ppu_gpu::WarpGroupDotOp,
-             triton::ppu_gpu::WarpGroupDotScaledOp,
-             triton::nvidia_gpu::TCGen5MMAOp,
-             triton::nvidia_gpu::TCGen5MMAScaledOp,
-             triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp,
-             triton::ppu_gpu::AsyncTMAScatterOp,
-             triton::ppu_gpu::AsyncTMAReduceOp>(op);
+  return isa<
+      triton::ppu_gpu::WarpGroupDotOp, triton::ppu_gpu::WarpGroupDotScaledOp,
+      triton::nvidia_gpu::TCGen5MMAOp, triton::nvidia_gpu::TCGen5MMAScaledOp,
+      triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp,
+      triton::ppu_gpu::AsyncTMAScatterOp, triton::ppu_gpu::AsyncTMAReduceOp>(
+      op);
 }
 
 bool ignoreOpForProxyFence(Operation *op) {
   return isAsyncProxyRead(op) || isAsyncProxyWrite(op) ||
-         isa<triton::ppu_gpu::ArriveBarrierOp,
-             triton::nvidia_gpu::TMEMCopyOp, triton::ppu_gpu::WaitBarrierOp,
-             triton::ppu_gpu::InitBarrierOp,
+         isa<triton::ppu_gpu::ArriveBarrierOp, triton::nvidia_gpu::TMEMCopyOp,
+             triton::ppu_gpu::WaitBarrierOp, triton::ppu_gpu::InitBarrierOp,
              triton::ppu_gpu::InvalBarrierOp>(op);
 }
 
@@ -176,7 +173,8 @@ void ProxyFenceAnalysis::update(Operation *op, BlockInfo *blockInfo,
 } // namespace
 
 struct ProxyFenceInsertionPass
-    : public impl::TritonPPUGPUProxyFenceInsertionBase<ProxyFenceInsertionPass> {
+    : public impl::TritonPPUGPUProxyFenceInsertionBase<
+          ProxyFenceInsertionPass> {
 
 public:
   using impl::TritonPPUGPUProxyFenceInsertionBase<

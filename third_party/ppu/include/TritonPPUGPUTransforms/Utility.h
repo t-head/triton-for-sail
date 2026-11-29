@@ -20,7 +20,7 @@ using namespace mlir::triton;
 
 bool supportPPUMMA(Value value, int version);
 
-template<typename Dot>
+template <typename Dot>
 bool supportPPUMMA(Dot op, int version, int computeCapability) {
   auto aElemTy = op.getA().getType().getElementType();
   auto bElemTy = op.getB().getType().getElementType();
@@ -55,22 +55,22 @@ bool supportPPUMMA(Dot op, int version, int computeCapability) {
     if (!(numWarps % 4 == 0 && retShapePerCTA[rank - 2] % 64 == 0 &&
           retShapePerCTA[rank - 1] % 16 == 0 &&
           (llvm::isa<Float8E5M2Type, Float8E4M3FNType>(aElemTy) ||
-            aElemTy.isInteger(8) || aElemTy.isF16() || aElemTy.isBF16() ||
-            aElemTy.isF32()))) {
+           aElemTy.isInteger(8) || aElemTy.isF16() || aElemTy.isBF16() ||
+           aElemTy.isF32()))) {
       return false;
     }
     // We cannot use MMA_V3 if we need to accumulate in F32 within the MMA op.
     if constexpr (std::is_same<Dot, DotOp>::value) {
       if (op.getMaxNumImpreciseAcc() < 32 &&
-      (llvm::isa<Float8E5M2Type, Float8E4M3FNType>(aElemTy)) &&
-      cast<RankedTensorType>(op.getType()).getElementType().isF32()) {
+          (llvm::isa<Float8E5M2Type, Float8E4M3FNType>(aElemTy)) &&
+          cast<RankedTensorType>(op.getType()).getElementType().isF32()) {
         return false;
       }
     }
   }
   if constexpr (std::is_same<Dot, DotOp>::value) {
     if (aElemTy.isF32() && bElemTy.isF32()) {
-        return op.getInputPrecision() == InputPrecision::TF32;
+      return op.getInputPrecision() == InputPrecision::TF32;
     }
   }
   return supportPPUMMA(op.getA(), version) && supportPPUMMA(op.getB(), version);

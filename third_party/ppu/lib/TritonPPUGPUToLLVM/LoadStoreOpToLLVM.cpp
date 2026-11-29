@@ -594,8 +594,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
 
   LogicalResult
   PPUAIUV1Conversion(triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp op,
-                  OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const {
+                     OpAdaptor adaptor,
+                     ConversionPatternRewriter &rewriter) const {
     auto loc = op.getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     Type llvmElemTy =
@@ -672,13 +672,13 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     std::string dtype = (elementSizeInBytes == 2) ? ".b16" : ".b8";
     std::string aiuInst =
         "ppu.cp.async.aiu.bulk.tensor.shared.global.padz.swzl.zfill." +
-        std::to_string(rank) +
-        "d" + dtype + " [$0], [$1], {$2, $3, $4, $5, $6, $7}, {$8, $9, $10, $11};";
+        std::to_string(rank) + "d" + dtype +
+        " [$0], [$1], {$2, $3, $4, $5, $6, $7}, {$8, $9, $10, $11};";
     if (isNeedPred) {
       aiuInst =
           "@$0 ppu.cp.async.aiu.bulk.tensor.shared.global.padz.swzl.zfill." +
-          std::to_string(rank) +
-          "d" + dtype + " [$1], [$2], {$3, $4, $5, $6, $7, $8}, {$9, $10, $11, $12};";
+          std::to_string(rank) + "d" + dtype +
+          " [$1], [$2], {$3, $4, $5, $6, $7, $8}, {$9, $10, $11, $12};";
     }
     for (int copyIdx = 0; copyIdx < numCopies; copyIdx++) {
       Value xOffset = b.add(xCoord, b.mul(warpIdxM, b.i32_val(cubeWElems)));
@@ -762,7 +762,7 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     unsigned swizzledElems = swizzledBytes / elementSizeInBytes;
     unsigned aiuFactor = swizzledElems / cubeCElems;
     assert((cubeCElems == 32 / elementSizeInBytes && aiuFactor == 2) ||
-             (cubeCElems != 32 / elementSizeInBytes && aiuFactor == 1));
+           (cubeCElems != 32 / elementSizeInBytes && aiuFactor == 1));
     unsigned cubeElems = cubeWElems * cubeCElems * aiuFactor;
 
     unsigned warpCopyC = aiuLoad[2];
@@ -815,13 +815,19 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     }
     //@$0
     std::string aiuInst;
-    std::string dtype = (elementSizeInBytes == 4) ? ".b32" :
-                        (elementSizeInBytes == 2) ? ".b16" : ".b8";
-    aiuInst = "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.swzl" + dtype +
-              "[$0], [$1], {$2, $3, $4}, {$5, $6, $7}, {$8, $9}, {$10, $11, $12}, $13;";
-    if(isNeedPred) {
-      aiuInst = "@$0 ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.swzl" + dtype +
-                "[$1], [$2], {$3, $4, $5}, {$6, $7, $8}, {$9, $10}, {$11, $12, $13}, $14;";
+    std::string dtype = (elementSizeInBytes == 4)   ? ".b32"
+                        : (elementSizeInBytes == 2) ? ".b16"
+                                                    : ".b8";
+    aiuInst = "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.swzl" +
+              dtype +
+              "[$0], [$1], {$2, $3, $4}, {$5, $6, $7}, {$8, $9}, {$10, $11, "
+              "$12}, $13;";
+    if (isNeedPred) {
+      aiuInst =
+          "@$0 ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.swzl" +
+          dtype +
+          "[$1], [$2], {$3, $4, $5}, {$6, $7, $8}, {$9, $10}, {$11, $12, $13}, "
+          "$14;";
     }
     Value predW = b.icmp_ult(warpIdxM, b.i32_val(warpCopyW));
     auto i32Ty = IntegerType::get(op.getContext(), 32);
@@ -831,7 +837,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       Value predC = b.icmp_ult(b.add(copiesLoc, warpsLoc), b.i32_val(tileC));
       Value pred = b.and_(predC, predW);
 
-      Value tensorStrideW = b.mul(b.trunc(i32Ty, dimC), b.i32_val(elementSizeInBytes));
+      Value tensorStrideW =
+          b.mul(b.trunc(i32Ty, dimC), b.i32_val(elementSizeInBytes));
       Value tensorStrideN = b.mul(b.trunc(i32Ty, dimW), tensorStrideW);
 #if 1
       Value startW = b.add(coordW, b.mul(warpIdxM, b.i32_val(cubeWElems)));
@@ -2150,7 +2157,7 @@ struct AsyncCopyMbarrierArriveOpConversion
         rewriter);
     TritonLLVMOpBuilder b(loc, rewriter);
     NVVM::CpAsyncMBarrierArriveOp::create(rewriter, loc,
-                                                barrierMemObj.getBase(), noinc);
+                                          barrierMemObj.getBase(), noinc);
     op->erase();
     return success();
   }

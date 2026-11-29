@@ -25,13 +25,13 @@
 #include "PPUGPUToLLVM/Passes.h"
 
 #include "Dialect/PPUGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 
 #include "ppu/lib/TritonPPUGPUToLLVM/Utility.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -199,8 +199,8 @@ template <typename SourceOp>
 class PPUGPUOpGenericPattern : public OpRewritePattern<SourceOp> {
 public:
   explicit PPUGPUOpGenericPattern(MLIRContext *context, std::string tixAsm,
-                                 Constraints outputConstraints,
-                                 Constraints inputConstraints)
+                                  Constraints outputConstraints,
+                                  Constraints inputConstraints)
       : OpRewritePattern<SourceOp>(context), tixAsm(std::move(tixAsm)),
         outputConstraints(outputConstraints),
         inputConstraints(inputConstraints) {}
@@ -640,8 +640,8 @@ public:
   LogicalResult matchAndRewrite(ttn::WGMMAScaledOp op,
                                 PatternRewriter &rewriter) const override {
     return rewriteAsTixAsm(op, rewriter, getTixAsm(op),
-                            getOperandsAndConstraints(op),
-                            getOutputConstraints(op));
+                           getOperandsAndConstraints(op),
+                           getOutputConstraints(op));
   }
 
   std::vector<std::string> getOutputConstraints(ttn::WGMMAScaledOp op) const {
@@ -653,7 +653,8 @@ public:
     return std::vector<std::string>(numOutputRegs, output);
   }
 
-  OperandsAndConstraints getOperandsAndConstraints(ttn::WGMMAScaledOp op) const {
+  OperandsAndConstraints
+  getOperandsAndConstraints(ttn::WGMMAScaledOp op) const {
     OperandsAndConstraints operandsAndConstraints;
     auto opA = op.getOpA();
     auto opB = op.getOpB();
@@ -744,8 +745,8 @@ public:
       uint32_t numARegs = structTypeA.getBody().size();
       args += "{";
       for (uint32_t i = 0; i < numARegs; ++i) {
-        args += "$" + std::to_string(asmOpIdx++) +
-                (i == numARegs - 1 ? "" : ",");
+        args +=
+            "$" + std::to_string(asmOpIdx++) + (i == numARegs - 1 ? "" : ",");
       }
       args += "}, ";
     } else {
@@ -760,8 +761,7 @@ public:
     uint32_t numARegs = op.getScaleARegs().size();
     args += "{";
     for (uint32_t i = 0; i < numARegs; ++i) {
-      args += "$" + std::to_string(asmOpIdx++) +
-              (i == numARegs - 1 ? "" : ",");
+      args += "$" + std::to_string(asmOpIdx++) + (i == numARegs - 1 ? "" : ",");
     }
     args += "}, ";
     args += "{$" + std::to_string(asmOpIdx) + ", $" +
@@ -772,8 +772,7 @@ public:
     uint32_t numBRegs = op.getScaleBRegs().size();
     args += "{";
     for (uint32_t i = 0; i < numBRegs; ++i) {
-      args += "$" + std::to_string(asmOpIdx++) +
-              (i == numBRegs - 1 ? "" : ",");
+      args += "$" + std::to_string(asmOpIdx++) + (i == numBRegs - 1 ? "" : ",");
     }
     args += "}, ";
 
@@ -816,11 +815,12 @@ public:
     // if (eltTypeA == WGMMAEltType::e2m1)
     //   k *= 2;
     auto ptxAsm = "ppu.wgmma.mma_async.sync.aligned"
-                  ".m" + std::to_string(m) + "n" + std::to_string(n) + "k" +
-                  std::to_string(k) + "." + kindStr + ".block_scale.scale_vec::" +
-                  scaleVecStr + "." + eltTypeCStr + "." +
-                  eltTypeAStr + "." + eltTypeBStr + "." +
-                  scaleTypeStr + " " + args + ";";
+                  ".m" +
+                  std::to_string(m) + "n" + std::to_string(n) + "k" +
+                  std::to_string(k) + "." + kindStr +
+                  ".block_scale.scale_vec::" + scaleVecStr + "." + eltTypeCStr +
+                  "." + eltTypeAStr + "." + eltTypeBStr + "." + scaleTypeStr +
+                  " " + args + ";";
     return ptxAsm;
   }
 };
@@ -962,9 +962,9 @@ public:
 
 LogicalResult
 ppugpu::rewriteAsTixAsm(Operation *op, PatternRewriter &rewriter,
-                       std::string tixAsm,
-                       const OperandsAndConstraints &operandsAndConstraints,
-                       const Constraints &outputConstraints) {
+                        std::string tixAsm,
+                        const OperandsAndConstraints &operandsAndConstraints,
+                        const Constraints &outputConstraints) {
   auto ctx = rewriter.getContext();
   auto loc = op->getLoc();
   tixAsm = patchTixAsm(op, std::move(tixAsm));

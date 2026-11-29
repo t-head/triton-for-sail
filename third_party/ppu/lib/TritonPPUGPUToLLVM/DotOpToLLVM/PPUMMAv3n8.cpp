@@ -456,36 +456,35 @@ static TensorCoreType getMmaTypeDotScaled(DotScaledOp op) {
 }
 
 // 与 N16 支持相同的 Scaled 类型，使用 N8 原生指令与寄存器 ABI。
-inline static const std::map<TensorCoreType, std::string> mmaInstrPtxScaledN8 = {
-    {TensorCoreType::FP32_FP8E5M2_FP8E5M2_FP32,
-     "mma.sync.aligned.m16n8k32.row.col."
-     "kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e5m2.e5m2.f32.ue8m0"},
-    {TensorCoreType::FP32_FP8E5M2_FP8E4M3FN_FP32,
-     "ppu.mma.sync.aligned.m16n8k32.row.col."
-     "kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e5m2.e4m3.f32.ue8m0"},
-    {TensorCoreType::FP32_FP8E4M3FN_FP8E5M2_FP32,
-     "ppu.mma.sync.aligned.m16n8k32.row.col."
-     "kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e5m2.f32.ue8m0"},
-    {TensorCoreType::FP32_FP8E4M3FN_FP8E4M3FN_FP32,
-     "mma.sync.aligned.m16n8k32.row.col."
-     "kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0"},
-    {TensorCoreType::FP32_FP4E2M1_FP4E2M1_FP32_SCALE_VEC_2X,
-     "mma.sync.aligned.m16n8k64.row.col."
-     "kind::mxf4nvf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0"},
-    {TensorCoreType::FP32_NVFP4_NVFP4_FP32_SCALE_VEC_4X,
-     "mma.sync.aligned.m16n8k64.row.col."
-     "kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3"},
+inline static const std::map<TensorCoreType, std::string> mmaInstrPtxScaledN8 =
+    {
+        {TensorCoreType::FP32_FP8E5M2_FP8E5M2_FP32,
+         "mma.sync.aligned.m16n8k32.row.col."
+         "kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e5m2.e5m2.f32.ue8m0"},
+        {TensorCoreType::FP32_FP8E5M2_FP8E4M3FN_FP32,
+         "ppu.mma.sync.aligned.m16n8k32.row.col."
+         "kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e5m2.e4m3.f32.ue8m0"},
+        {TensorCoreType::FP32_FP8E4M3FN_FP8E5M2_FP32,
+         "ppu.mma.sync.aligned.m16n8k32.row.col."
+         "kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e5m2.f32.ue8m0"},
+        {TensorCoreType::FP32_FP8E4M3FN_FP8E4M3FN_FP32,
+         "mma.sync.aligned.m16n8k32.row.col."
+         "kind::mxf8f6f4.block_scale.scale_vec::1X.f32.e4m3.e4m3.f32.ue8m0"},
+        {TensorCoreType::FP32_FP4E2M1_FP4E2M1_FP32_SCALE_VEC_2X,
+         "mma.sync.aligned.m16n8k64.row.col."
+         "kind::mxf4nvf4.block_scale.scale_vec::2X.f32.e2m1.e2m1.f32.ue8m0"},
+        {TensorCoreType::FP32_NVFP4_NVFP4_FP32_SCALE_VEC_4X,
+         "mma.sync.aligned.m16n8k64.row.col."
+         "kind::mxf4nvf4.block_scale.scale_vec::4X.f32.e2m1.e2m1.f32.ue4m3"},
 };
 
-static void callMmaN8(mlir::triton::ppu::TIXBuilder &builder, int b,
-                      const BaseOffset &base, mlir::triton::ppu::TIXInstr &mma,
-                      unsigned numMmaRets, unsigned colsPerThread,
-                      int numCPackedElem, unsigned batchOffset,
-                      ValueTableV2 &ha, ValueTableV2 &hb,
-                      const SmallVector<Value> &fc,
-                      const std::string &constraintRet,
-                      const std::string &constraintAB, int kRegs,
-                      Value aScale = {}, Value bScale = {}) {
+static void
+callMmaN8(mlir::triton::ppu::TIXBuilder &builder, int b, const BaseOffset &base,
+          mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets,
+          unsigned colsPerThread, int numCPackedElem, unsigned batchOffset,
+          ValueTableV2 &ha, ValueTableV2 &hb, const SmallVector<Value> &fc,
+          const std::string &constraintRet, const std::string &constraintAB,
+          int kRegs, Value aScale = {}, Value bScale = {}) {
   auto retArgs = builder.newListOperand(numMmaRets, constraintRet);
   auto cArgs = builder.newListOperand();
   for (int i = 0; i < numMmaRets; ++i) {
@@ -515,7 +514,7 @@ static void callMmaN8(mlir::triton::ppu::TIXBuilder &builder, int b,
     return;
   }
   SmallVector<mlir::triton::ppu::TIXBuilder::Operand *> ops{retArgs, aArgs,
-                                                         bArgs, cArgs};
+                                                            bArgs, cArgs};
   // Scale 按 K 顺序打包；每组四个 lane 使用 byte-id=0、thread-id=0。
   for (Value scale : {aScale, bScale}) {
     ops.push_back(builder.newOperand(scale, "r"));
@@ -529,16 +528,15 @@ static void callMmaN8(mlir::triton::ppu::TIXBuilder &builder, int b,
 
 using EmitMmaCallback = std::function<void(
     mlir::triton::ppu::TIXBuilder &, int, int, int, int,
-    mlir::triton::ppu::TIXInstr &, unsigned, unsigned, unsigned,
-    ValueTableV2 &, ValueTableV2 &, const SmallVector<Value> &, int, int)>;
+    mlir::triton::ppu::TIXInstr &, unsigned, unsigned, unsigned, ValueTableV2 &,
+    ValueTableV2 &, const SmallVector<Value> &, int, int)>;
 
-LogicalResult convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB,
-                             Value llvmC,
-                             const LLVMTypeConverter *typeConverter,
-                             ConversionPatternRewriter &rewriter,
-                             TensorCoreType mmaType,
-                             const std::map<TensorCoreType, std::string> &instrMap,
-                             const EmitMmaCallback &emitMma) {
+LogicalResult
+convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB, Value llvmC,
+               const LLVMTypeConverter *typeConverter,
+               ConversionPatternRewriter &rewriter, TensorCoreType mmaType,
+               const std::map<TensorCoreType, std::string> &instrMap,
+               const EmitMmaCallback &emitMma) {
   auto loc = op.getLoc();
   auto aTensorTy = cast<RankedTensorType>(op.getA().getType());
   auto bTensorTy = cast<RankedTensorType>(op.getB().getType());
@@ -551,8 +549,7 @@ LogicalResult convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB,
   if (instrMap.find(mmaType) == instrMap.end())
     return emitError(loc, "Unsupported MMA instruction for the given mma type");
 
-  Value loadedC =
-      loadC(op->getOperand(2), llvmC, typeConverter, loc, rewriter);
+  Value loadedC = loadC(op->getOperand(2), llvmC, typeConverter, loc, rewriter);
 
   auto tb = TritonLLVMOpBuilder(loc, rewriter);
   MLIRContext *ctx = op->getContext();
@@ -584,15 +581,15 @@ LogicalResult convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB,
                                                        aShapePerCTA.size(),
                                                        /*kContig=*/true));
   auto ha = getValuesFromDotOperandLayoutStruct(typeConverter, loc, rewriter,
-                                                llvmA, repBatch, repM,
-                                                repK, aTensorTy, numRegisters);
+                                                llvmA, repBatch, repM, repK,
+                                                aTensorTy, numRegisters);
 
   assert(dotOpB.getRepOrder() == getOrderForDotOperand(dotOpB.getOpIdx(),
                                                        bShapePerCTA.size(),
                                                        /*kContig=*/true));
   auto hb = getValuesFromDotOperandLayoutStruct(
-      typeConverter, loc, rewriter, llvmB, repBatch,
-      std::max(repN, 1), repK, bTensorTy, numRegisters);
+      typeConverter, loc, rewriter, llvmB, repBatch, std::max(repN, 1), repK,
+      bTensorTy, numRegisters);
 
   auto fc = unpackLLElements(loc, loadedC, rewriter);
 
@@ -614,8 +611,8 @@ LogicalResult convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB,
     BaseOffset base{numRegisters.m * static_cast<int>(m),
                     numRegisters.n * static_cast<int>(n),
                     numRegisters.k * static_cast<int>(k)};
-    emitMma(builder, b, m, n, k, mma, numMmaRets, colsPerThread,
-            batchOffset, ha, hb, fc, repK, repBatch);
+    emitMma(builder, b, m, n, k, mma, numMmaRets, colsPerThread, batchOffset,
+            ha, hb, fc, repK, repBatch);
 
     Value mmaOut = builder.launch(rewriter, loc, getMmaRetType(mmaType, ctx));
 
@@ -661,29 +658,29 @@ LogicalResult convertPPUMmaV3n8(triton::DotOp op,
                                 const LLVMTypeConverter *typeConverter,
                                 ConversionPatternRewriter &rewriter) {
   auto dTy = op.getD().getType();
-  auto mmaType = getMmaTypeDot(op, op.getA().getType(), op.getB().getType(), dTy);
-  EmitMmaCallback emit = [&](mlir::triton::ppu::TIXBuilder &builder, int b,
-                             int m, int n, int k,
-                             mlir::triton::ppu::TIXInstr &mma,
-                             unsigned numMmaRets, unsigned colsPerThread,
-                             unsigned batchOffset, ValueTableV2 &ha,
-                             ValueTableV2 &hb, const SmallVector<Value> &fc,
-                             int, int) {
-    BaseOffset base{2 * m, n, 2 * k};
-    bool packedOrInt = dTy.getElementType().isInteger(32) ||
-                       dTy.getElementType().isF16();
-    callMmaN8(builder, b, base, mma, numMmaRets, colsPerThread,
-              4 / numMmaRets, batchOffset, ha, hb, fc,
-              packedOrInt ? "=r" : "=f", "r", 2);
-  };
+  auto mmaType =
+      getMmaTypeDot(op, op.getA().getType(), op.getB().getType(), dTy);
+  EmitMmaCallback emit =
+      [&](mlir::triton::ppu::TIXBuilder &builder, int b, int m, int n, int k,
+          mlir::triton::ppu::TIXInstr &mma, unsigned numMmaRets,
+          unsigned colsPerThread, unsigned batchOffset, ValueTableV2 &ha,
+          ValueTableV2 &hb, const SmallVector<Value> &fc, int, int) {
+        BaseOffset base{2 * m, n, 2 * k};
+        bool packedOrInt =
+            dTy.getElementType().isInteger(32) || dTy.getElementType().isF16();
+        callMmaN8(builder, b, base, mma, numMmaRets, colsPerThread,
+                  4 / numMmaRets, batchOffset, ha, hb, fc,
+                  packedOrInt ? "=r" : "=f", "r", 2);
+      };
   return convertMMAImpl(op, adaptor.getA(), adaptor.getB(), adaptor.getC(),
                         typeConverter, rewriter, mmaType, mmaInstrPtxN8, emit);
 }
 
-LogicalResult convertMMADotScaledPPUV17n8(
-    triton::DotScaledOp op, triton::DotScaledOp::Adaptor adaptor,
-    const LLVMTypeConverter *typeConverter,
-    ConversionPatternRewriter &rewriter) {
+LogicalResult
+convertMMADotScaledPPUV17n8(triton::DotScaledOp op,
+                            triton::DotScaledOp::Adaptor adaptor,
+                            const LLVMTypeConverter *typeConverter,
+                            ConversionPatternRewriter &rewriter) {
   auto mmaType = getMmaTypeDotScaled(op);
   if (mmaInstrPtxScaledN8.find(mmaType) == mmaInstrPtxScaledN8.end())
     return emitError(op.getLoc(), "Unsupported N8 scaled MMA type");
@@ -700,8 +697,8 @@ LogicalResult convertMMADotScaledPPUV17n8(
     assert(index >= 0 && index + scaleVecMode <= bytes.size());
     Value packed = tb.zext(i32_ty, bytes[index]);
     for (int i = 1; i < scaleVecMode; ++i)
-      packed = tb.or_(packed, tb.shl(tb.zext(i32_ty, bytes[index + i]),
-                                    tb.i32_val(8 * i)));
+      packed = tb.or_(
+          packed, tb.shl(tb.zext(i32_ty, bytes[index + i]), tb.i32_val(8 * i)));
     return packed;
   };
   EmitMmaCallback emit = [&](mlir::triton::ppu::TIXBuilder &builder, int b,
@@ -713,14 +710,14 @@ LogicalResult convertMMADotScaledPPUV17n8(
                              int repK, int repBatch) {
     // Batch 是 scale 寄存器的最外层维度；N8 的 B 每个 tile 只有 8 列。
     Value sa = packScale(aScale, b * (aScale.size() / repBatch) +
-                                    (m * repK + k) * scaleVecMode);
+                                     (m * repK + k) * scaleVecMode);
     Value sb = packScale(bScale, b * (bScale.size() / repBatch) +
-                                    (n * repK + k) * scaleVecMode);
+                                     (n * repK + k) * scaleVecMode);
     BaseOffset base{2 * m, n, 2 * k};
-    callMmaN8(builder, b, base, mma, numMmaRets, colsPerThread,
-              4 / numMmaRets, batchOffset, ha, hb, fc, "=f", "r", 2, sa, sb);
+    callMmaN8(builder, b, base, mma, numMmaRets, colsPerThread, 4 / numMmaRets,
+              batchOffset, ha, hb, fc, "=f", "r", 2, sa, sb);
   };
   return convertMMAImpl(op, adaptor.getA(), adaptor.getB(), adaptor.getC(),
-                        typeConverter, rewriter, mmaType,
-                        mmaInstrPtxScaledN8, emit);
+                        typeConverter, rewriter, mmaType, mmaInstrPtxScaledN8,
+                        emit);
 }

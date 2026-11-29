@@ -2983,7 +2983,8 @@ def test_generic_reduction(device):
 @pytest.mark.parametrize("num_ctas", num_ctas_list)
 def test_permute(dtype_str, shape, perm, num_ctas, device):
     check_type_supported(dtype_str, device)  # bfloat16 on cc < 80 will not be tested
-    if dtype_str == "float8e4b15" and (is_hip() or ((is_cuda() or is_ppu()) and torch.cuda.get_device_capability() >= (9, 0))):
+    if dtype_str == "float8e4b15" and (is_hip() or
+                                       ((is_cuda() or is_ppu()) and torch.cuda.get_device_capability() >= (9, 0))):
         pytest.skip("float8e4b15 not supported on ROCm or CUDA >= 9.0")
 
     # triton kernel
@@ -3229,8 +3230,8 @@ def get_test_small_dots_cases():
     get_test_small_dots_cases())
 @pytest.mark.parametrize("num_ctas", num_ctas_list)
 @pytest.mark.parametrize("m8_mma", [0, 1])
-def test_dot(monkeypatch, M, N, K, num_warps, col_a, col_b, epilogue, input_precision, in_dtype, out_dtype, kpack, mma_nonk_size, m8_mma,
-             num_ctas, device):
+def test_dot(monkeypatch, M, N, K, num_warps, col_a, col_b, epilogue, input_precision, in_dtype, out_dtype, kpack,
+             mma_nonk_size, m8_mma, num_ctas, device):
     monkeypatch.setenv("FORCE_USE_M8MMA", str(m8_mma))
     if is_interpreter():
         if in_dtype == 'bfloat16':
@@ -3752,8 +3753,7 @@ def test_scaled_dot(M, N, K, col_a, col_b, rhs_scale, mxfp_type, normal_type, nu
     # to zero. Detailed info is at:
     # https://pytorch.org/docs/stable/notes/numerical_accuracy.html#reduced-precision-fp16-and-bf16-gemms-and-convolutions-on-amd-instinct-mi200-devices
     large_tolerance = is_hip_cdna2()
-    if (is_ppu() and torch.cuda.get_device_capability() < (9, 0) and mxfp_type == "e4m3"
-            and normal_type == "e4m3"):
+    if (is_ppu() and torch.cuda.get_device_capability() < (9, 0) and mxfp_type == "e4m3" and normal_type == "e4m3"):
         large_tolerance = True
     # For e4m3, gfx11 can slightly exceed the default tolerances in isolated cases
     if is_hip_gfx11() and mxfp_type == "e4m3" and normal_type == "fp16":
@@ -5865,6 +5865,7 @@ def test_num_ctas_pre_sm90(device):
 
     with pytest.raises(ValueError, match=msg):
         _kernel.warmup(src, grid=(1, ), num_ctas=2, arch=arch)
+
 
 # -----------------------
 # test propagate_nan

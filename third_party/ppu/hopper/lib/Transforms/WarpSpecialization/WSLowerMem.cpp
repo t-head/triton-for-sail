@@ -53,7 +53,7 @@ namespace ttg = mlir::triton::gpu;
 namespace ttng = ::mlir::triton::nvidia_gpu;
 namespace ttpg = ::mlir::triton::ppu_gpu;
 namespace mlir {
-namespace ppu{
+namespace ppu {
 
 #define DEBUG_TYPE "nvgpu-ws-lower-mem"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")

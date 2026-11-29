@@ -37,8 +37,8 @@
 #include "Dialect/PPUWS/IR/PPUWSAttrEnums.cpp.inc"
 
 #define GET_OP_CLASSES
-#include "Dialect/PPUWS/IR/PPUWSOpInterfaces.cpp.inc"
 #include "Dialect/PPUWS/IR/Ops.cpp.inc"
+#include "Dialect/PPUWS/IR/PPUWSOpInterfaces.cpp.inc"
 
 namespace mlir::triton::ppuws {
 

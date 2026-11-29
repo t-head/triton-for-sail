@@ -45,7 +45,7 @@ using ::mlir::triton::gpu::MemDescType;
 using ::mlir::triton::gpu::PPUMmaEncodingAttr;
 using ::mlir::triton::gpu::SharedEncodingTrait;
 
-namespace{
+namespace {
 
 triton::ppugpu::WGMMAEltType getMmaRetType(Value d) {
   auto dTy = cast<RankedTensorType>(d.getType()).getElementType();
@@ -195,8 +195,8 @@ static SmallVector<Value> emitWait(ConversionPatternRewriter &rewriter,
   for (Value v : acc) {
     llvmStruct = b.insert_val(structTy, llvmStruct, v, i++);
   }
-  Value res = triton::ppugpu::WGMMAWaitGroupOp::create(rewriter, loc, llvmStruct,
-                                                      pendings);
+  Value res = triton::ppugpu::WGMMAWaitGroupOp::create(rewriter, loc,
+                                                       llvmStruct, pendings);
   SmallVector<Value> results;
   for (int i = 0; i < acc.size(); ++i) {
     results.push_back(b.extract_val(types[0], res, i));
@@ -263,10 +263,12 @@ LogicalResult convertDot(const LLVMTypeConverter *typeConverter,
   triton::ppugpu::WGMMAEltType eltTypeA = getMmaOperandType(a, allowTF32);
   triton::ppugpu::WGMMAEltType eltTypeB = getMmaOperandType(b, allowTF32);
 
-  triton::ppugpu::WGMMALayout layoutA = transA ? triton::ppugpu::WGMMALayout::col
-                                              : triton::ppugpu::WGMMALayout::row;
-  triton::ppugpu::WGMMALayout layoutB = transB ? triton::ppugpu::WGMMALayout::row
-                                              : triton::ppugpu::WGMMALayout::col;
+  triton::ppugpu::WGMMALayout layoutA = transA
+                                            ? triton::ppugpu::WGMMALayout::col
+                                            : triton::ppugpu::WGMMALayout::row;
+  triton::ppugpu::WGMMALayout layoutB = transB
+                                            ? triton::ppugpu::WGMMALayout::row
+                                            : triton::ppugpu::WGMMALayout::col;
 
   auto func = op->getParentOfType<LLVM::LLVMFuncOp>();
   Operation *startSequence = NVVM::WgmmaFenceAlignedOp::create(rewriter, loc);
@@ -356,12 +358,13 @@ LogicalResult convertDot(const LLVMTypeConverter *typeConverter,
   rewriter.replaceOp(op, res);
   return success();
 }
-} //namespace
+} // namespace
 
 LogicalResult convertPPUWGMMA(triton::ppu_gpu::WarpGroupDotOp op,
-                           triton::ppu_gpu::WarpGroupDotOp::Adaptor adaptor,
-                           const LLVMTypeConverter *typeConverter,
-                           ConversionPatternRewriter &rewriter, Value thread) {
+                              triton::ppu_gpu::WarpGroupDotOp::Adaptor adaptor,
+                              const LLVMTypeConverter *typeConverter,
+                              ConversionPatternRewriter &rewriter,
+                              Value thread) {
   auto AEnc = op.getA().getType().getEncoding();
   auto BEnc = op.getB().getType().getEncoding();
   return convertDot(typeConverter, rewriter, op.getLoc(), op.getOperation(),  //
@@ -377,7 +380,8 @@ LogicalResult convertPPUWGMMA(triton::ppu_gpu::WarpGroupDotOp op,
 /// via the element bit-width, so the packed storage layout is accounted for.
 int getKBytes(triton::ppu_gpu::WarpGroupDotScaledOp op) {
   auto shapeA = op.getA().getType().getShape();
-  return op.getA().getType().getElementType().getIntOrFloatBitWidth() / 8 * shapeA[1];
+  return op.getA().getType().getElementType().getIntOrFloatBitWidth() / 8 *
+         shapeA[1];
 }
 
 /// For WGMMA-133 (1.33 block-scale) mode, split the K dimension into chunks of
@@ -466,11 +470,11 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
   Value baseA;
   Value loadedA = adaptor.getA();
   if (aInShared) {
-    baseA = getOffsetedBase(adaptor.getA(), aTensorTy, typeConverter,
-                               rewriter, loc);
+    baseA = getOffsetedBase(adaptor.getA(), aTensorTy, typeConverter, rewriter,
+                            loc);
   }
-  auto baseB = getOffsetedBase(adaptor.getB(), bTensorTy, typeConverter,
-                               rewriter, loc);
+  auto baseB =
+      getOffsetedBase(adaptor.getB(), bTensorTy, typeConverter, rewriter, loc);
 
   // unpack scale tensors - scales are i8 bytes from the lowered scale tensors
   SmallVector<Value> unpackedAScale =
@@ -500,8 +504,8 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
   SmallVector<Value> structA;
   bool transA = false;
   if (aInShared) {
-    aLoader = DotOpMmaSmemLoader::build(
-        loc, rewriter, aTensorTy, baseA, {M, K}, 0, 4, false, dTensorTy);
+    aLoader = DotOpMmaSmemLoader::build(loc, rewriter, aTensorTy, baseA, {M, K},
+                                        0, 4, false, dTensorTy);
     transA = aLoader.getDescriptor().transposed;
   } else {
     structA = unpackLLElements(loc, loadedA, rewriter);
@@ -515,12 +519,15 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
   triton::ppugpu::WGMMAEltType eltTypeC = getMmaRetType(op.getD());
   triton::ppugpu::WGMMAEltType eltTypeA = getMmaOperandType(op.getA(), false);
   triton::ppugpu::WGMMAEltType eltTypeB = getMmaOperandType(op.getB(), false);
-  triton::ppugpu::WGMMAScaleType eltTypeScale = getMmaScaleType(op.getAScale(), false);
+  triton::ppugpu::WGMMAScaleType eltTypeScale =
+      getMmaScaleType(op.getAScale(), false);
 
-  triton::ppugpu::WGMMALayout layoutA = transA ? triton::ppugpu::WGMMALayout::col
-                                              : triton::ppugpu::WGMMALayout::row;
-  triton::ppugpu::WGMMALayout layoutB = transB ? triton::ppugpu::WGMMALayout::row
-                                              : triton::ppugpu::WGMMALayout::col;
+  triton::ppugpu::WGMMALayout layoutA = transA
+                                            ? triton::ppugpu::WGMMALayout::col
+                                            : triton::ppugpu::WGMMALayout::row;
+  triton::ppugpu::WGMMALayout layoutB = transB
+                                            ? triton::ppugpu::WGMMALayout::row
+                                            : triton::ppugpu::WGMMALayout::col;
 
   // Determine scaleVecMode, scaleVec enum and instruction string suffix
   int scaleVecMode;
@@ -552,8 +559,7 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
 
   // Determine the number of vregs for scale B data.
   // Formula: floor((N/8 - 1) / 4) + 1; doubled for WGMMA-133 mode.
-  int numBScaleRegs =
-      ((static_cast<int>(N) / 8 - 1) / 4) + 1;
+  int numBScaleRegs = ((static_cast<int>(N) / 8 - 1) / 4) + 1;
   int numAScaleRegs = 1;
   numBScaleRegs = std::max(numBScaleRegs, 1);
   if (isWgmma133) {
@@ -566,7 +572,8 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
   // the 32-byte one, which reads fewer scale elements than the other two.
   auto isUnitLastChunk = [&](unsigned k) { return k % 3 == 2; };
   // Byte shift for packing scale element `i` of chunk `k`.  The half-way (fp8
-  // byte-id 3) chunk is offset by one byte so its first element lands in byte 1.
+  // byte-id 3) chunk is offset by one byte so its first element lands in
+  // byte 1.
   auto packShift = [&](unsigned k, unsigned i) {
     return chunks133.byteId[k] ? (i % 4 + 1) * 8 : i % 4 * 8;
   };
@@ -592,10 +599,9 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
       if (op.getUseC())
         useC = tb.and_(useC, adaptor.getUseC());
 
-
       // fp4 scalevec2x and 4x: k96 wgmma + k96 wgmma + k64 wgmma,
       //    byteid = threadid = 0 for all three wgmma
-      // fp8 scalevec1x: k48 wgmma + k48 wgmma + k32 wgmma, 
+      // fp8 scalevec1x: k48 wgmma + k48 wgmma + k32 wgmma,
       //    byteid = threadid = 0 for 1st and 3rd wgmma,
       //    byteid = 3 threadid = 0 for 2nd wgmma
       // The above repeats once per 128-byte unit of K.
@@ -607,8 +613,9 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
           Value aScaleData = tb.i32_val(0);
           for (unsigned i = 0; i < kChunk; ++i) {
             Value byteVal = tb.shl(
-                tb.zext(rewriter.getI32Type(),
-                        unpackedAScale[m * scaleSizeK + chunks133.scaleOff[k] + i]),
+                tb.zext(
+                    rewriter.getI32Type(),
+                    unpackedAScale[m * scaleSizeK + chunks133.scaleOff[k] + i]),
                 tb.i32_val(packShift(k, i)));
             aScaleData = tb.or_(aScaleData, byteVal);
             // Flush once the 4-byte register is full or the chunk runs out.
@@ -634,8 +641,8 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
               Value byteVal = tb.shl(
                   tb.zext(rewriter.getI32Type(),
                           unpackedBScale[n * numBScaleRegs / 2 * scaleSizeK +
-                                          r * scaleSizeK +
-                                          chunks133.scaleOff[k] + i]),
+                                         r * scaleSizeK +
+                                         chunks133.scaleOff[k] + i]),
                   tb.i32_val(packShift(k, i)));
               packed = tb.or_(packed, byteVal);
               // Emit when the 4-byte register fills up, or when the chunk runs
@@ -663,7 +670,8 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
               bScaleRegs.push_back(tb.i32_val(0));
           }
 
-          // --- Load operand A for this K-chunk from shared memory or registers ---
+          // --- Load operand A for this K-chunk from shared memory or registers
+          // ---
           Value a;
           if (aInShared) {
             // FP4 elements are 2-packed per byte, so divide offset by 2
@@ -678,9 +686,9 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
                    32 / aTensorTy.getElementTypeBitWidth());
 
             unsigned regASize = (instrMNK[0] * instrMNK[2]) / 32;
-            llvm::SmallVector<Value> regA = loadReg(
-                rewriter, loc, structA, (m * numRepK + k) * regASize, regASize,
-                startSequence);
+            llvm::SmallVector<Value> regA =
+                loadReg(rewriter, loc, structA, (m * numRepK + k) * regASize,
+                        regASize, startSequence);
             auto regATy = LLVM::LLVMStructType::getLiteral(
                 rewriter.getContext(),
                 SmallVector<Type>(regA.size(), regA[0].getType()));
@@ -696,14 +704,14 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
 
           // Issue WGMMAScaledOp, accumulating D across K-chunks
           unsigned bOffset = eltTypeA == triton::ppugpu::WGMMAEltType::e2m1
-                                ? runningOffset / 2
-                                : runningOffset;
+                                 ? runningOffset / 2
+                                 : runningOffset;
           auto b = bLoader.smemLoad(bOffset, n * mmaSizeN, rewriter, loc);
           Value mmaAcc = d;
           mmaAcc = triton::ppugpu::WGMMAScaledOp::create(
-              rewriter, loc, accTy, a, b, useC, mmaAcc, aScaleRegs,
-              aByteIdVal, aThreadIdVal, bScaleRegs, bByteIdVal, bThreadIdVal, M,
-              N, chunks133.mmaK[k], eltTypeC, eltTypeA, eltTypeB, layoutA, layoutB,
+              rewriter, loc, accTy, a, b, useC, mmaAcc, aScaleRegs, aByteIdVal,
+              aThreadIdVal, bScaleRegs, bByteIdVal, bThreadIdVal, M, N,
+              chunks133.mmaK[k], eltTypeC, eltTypeA, eltTypeB, layoutA, layoutB,
               scaleVec, eltTypeScale, true);
           d = mmaAcc;
           useC = tb.i1_val(1);
@@ -718,9 +726,9 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
           for (int i = 0; i < scaleVecMode; ++i) {
             Value byteVal =
                 tb.shl(tb.zext(rewriter.getI32Type(),
-                              unpackedAScale[m * scaleVecMode * numRepK +
+                               unpackedAScale[m * scaleVecMode * numRepK +
                                               k * scaleVecMode + i]),
-                      tb.i32_val(i * 8));
+                       tb.i32_val(i * 8));
             aScaleData = tb.or_(aScaleData, byteVal);
           }
 
@@ -731,10 +739,11 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
             for (int b = 0; b < scaleVecMode; ++b) {
               Value byteVal =
                   tb.shl(tb.zext(rewriter.getI32Type(),
-                                unpackedBScale[n * numBScaleRegs * numRepK * scaleVecMode +
-                                  r * numRepK * scaleVecMode +
+                                 unpackedBScale[n * numBScaleRegs * numRepK *
+                                                    scaleVecMode +
+                                                r * numRepK * scaleVecMode +
                                                 k * scaleVecMode + b]),
-                        tb.i32_val(b * 8));
+                         tb.i32_val(b * 8));
               packed = tb.or_(packed, byteVal);
             }
             bScaleRegs.push_back(packed);
@@ -748,7 +757,7 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
             auto aDotOpEnc =
                 cast<DotOperandEncodingAttr>(aTensorTy.getEncoding());
             assert(aDotOpEnc.getKWidth() ==
-                  32 / aTensorTy.getElementTypeBitWidth());
+                   32 / aTensorTy.getElementTypeBitWidth());
 
             unsigned regASize = (instrMNK[0] * instrMNK[2]) / 32;
             llvm::SmallVector<Value> regA =

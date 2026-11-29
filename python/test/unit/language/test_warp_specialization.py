@@ -14,8 +14,10 @@ if not is_hip() and torch.cuda.is_available() and torch.cuda.get_device_capabili
 else:
     cublas = None
 
+
 def is_ppu17():
     return is_ppu() and torch.cuda.get_device_capability()[0] == 9
+
 
 def is_hopper_or_blackwell():
     return is_hopper() or is_blackwell()

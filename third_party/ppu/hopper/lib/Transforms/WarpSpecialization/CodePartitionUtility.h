@@ -107,8 +107,6 @@ namespace ppu {
 bool enclosing(scf::IfOp ifOp, Operation *op);
 bool enclosing(scf::ForOp forOp, Operation *op);
 
-
-
 // Return number of AccumCnts for the given ctrlOp. Add a single
 // AccumCnt for all channels under opsWithBufferReuse and it will be the
 // last AccumCnt.

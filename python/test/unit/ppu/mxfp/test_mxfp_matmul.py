@@ -78,12 +78,14 @@ def block_scale_mxfp_matmul(  #
     c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
     tl.store(output_ptrs, accumulator, mask=c_mask)
 
+
 def fp8e8m0_to_float32(scale):
     scale = scale.view(torch.uint8)
     scale = scale.to(torch.int32)
     scale = scale << 23
     scale = scale.view(torch.float32)
     return scale
+
 
 @pytest.mark.parametrize("M, N, K", [(1024, 512, 256), (998, 111, 512), (63, 128, 512)])
 @pytest.mark.parametrize("BLOCK_M, BLOCK_N, BLOCK_K", [(128, 128, 128), (256, 128, 128), (128, 256, 128),
@@ -102,16 +104,14 @@ def test_blocked_scale_mxfp4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE
     VEC_SIZE = 32
     torch.manual_seed(42)
     packing_dim = 1
-    scale_type = "float8_e8m0fnu"
     a_mxfp4 = MXFP4Tensor(size=(M, K), device=device).random()
     a = a_mxfp4.to_packed_tensor(dim=packing_dim)
     b_mxfp4 = MXFP4Tensor(size=(N, K), device=device).random()
     b = b_mxfp4.to_packed_tensor(dim=packing_dim).T
-    b_ref = b_mxfp4.to(torch.float32).T
+    b_mxfp4.to(torch.float32).T
     a_size = (M, (K + VEC_SIZE - 1) // VEC_SIZE)
     b_size = (N, (K + VEC_SIZE - 1) // VEC_SIZE)
 
-    dtype_src_str = "float8e5"
     dtype_dst_str = "float32"
     ceildiv = lambda a, b: math.ceil(a / b)
     a_size = (ceildiv(M, 128), ceildiv(K, 128), 32, 4, 4)
@@ -126,10 +126,10 @@ def test_blocked_scale_mxfp4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE
     dtype_dst = getattr(torch, dtype_dst_str)
     output = torch.empty((M, N), dtype=dtype_dst, device=device)
     grid = (triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N), 1)
-    out = block_scale_mxfp_matmul[grid](a, b, output, a_scale, b_scale, M, N, K, a_scale.stride(0), a_scale.stride(1),
-                                        a_scale.stride(2), a_scale.stride(3), a.stride(0), a.stride(1), b.stride(0),
-                                        b.stride(1), output.stride(0), output.stride(1), BLOCK_M, BLOCK_N, BLOCK_K,
-                                        NUM_STAGES=NUM_STAGES, USE_2D_SCALE_LOAD=USE_2D_SCALE_LOAD)
+    block_scale_mxfp_matmul[grid](a, b, output, a_scale, b_scale, M, N, K, a_scale.stride(0), a_scale.stride(1),
+                                  a_scale.stride(2), a_scale.stride(3), a.stride(0), a.stride(1), b.stride(0),
+                                  b.stride(1), output.stride(0), output.stride(1), BLOCK_M, BLOCK_N, BLOCK_K,
+                                  NUM_STAGES=NUM_STAGES, USE_2D_SCALE_LOAD=USE_2D_SCALE_LOAD)
 
     def flatten_scale(scale):
         num_chunk_m, num_chunk_k, _, _, _ = scale.shape
@@ -153,8 +153,8 @@ def test_blocked_scale_mxfp4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE
 
 
 @triton.jit
-def block_scale_fp4_flat(a_ptr, b_ptr, c_ptr, as_ptr, bs_ptr, N: tl.constexpr, K: tl.constexpr,
-                         BLOCK_K: tl.constexpr, NUM_STAGES: tl.constexpr):
+def block_scale_fp4_flat(a_ptr, b_ptr, c_ptr, as_ptr, bs_ptr, N: tl.constexpr, K: tl.constexpr, BLOCK_K: tl.constexpr,
+                         NUM_STAGES: tl.constexpr):
     rows = tl.program_id(0) * 64 + tl.arange(0, 64)
     cols = tl.program_id(1) * 64 + tl.arange(0, 64)
     ks = tl.arange(0, BLOCK_K // 2)
@@ -195,9 +195,8 @@ def test_fp4_flat_scaled_fallback(BLOCK_K, NUM_STAGES, disable_wgmma, device, mo
     a_scale = torch.randint(125, 130, (M, K // 32), dtype=torch.uint8, device=device)
     b_scale = torch.randint(125, 130, (N, K // 32), dtype=torch.uint8, device=device)
     output = torch.empty((M, N), dtype=torch.float32, device=device)
-    kernel = block_scale_fp4_flat[(M // 64, N // 64)](
-        a, b, output, a_scale, b_scale, N, K, BLOCK_K, NUM_STAGES,
-        num_warps=4, num_stages=NUM_STAGES)
+    kernel = block_scale_fp4_flat[(M // 64, N // 64)](a, b, output, a_scale, b_scale, N, K, BLOCK_K, NUM_STAGES,
+                                                      num_warps=4, num_stages=NUM_STAGES)
 
     # Decode the packed values and apply each E8M0 scale to 32 K elements.
     a_ref = a_fp4.to(torch.float32) * fp8e8m0_to_float32(a_scale).repeat_interleave(32, dim=1)
@@ -223,9 +222,9 @@ def test_fp4_flat_scaled_fallback(BLOCK_K, NUM_STAGES, disable_wgmma, device, mo
 
 
 @triton.jit
-def block_scale_fp8_flat(a_ptr, b_ptr, c_ptr, as_ptr, bs_ptr, N: tl.constexpr, K: tl.constexpr,
-                         BLOCK_K: tl.constexpr, BLOCK_M: tl.constexpr, A_FORMAT: tl.constexpr,
-                         B_FORMAT: tl.constexpr, SCALE_MODE: tl.constexpr):
+def block_scale_fp8_flat(a_ptr, b_ptr, c_ptr, as_ptr, bs_ptr, N: tl.constexpr, K: tl.constexpr, BLOCK_K: tl.constexpr,
+                         BLOCK_M: tl.constexpr, A_FORMAT: tl.constexpr, B_FORMAT: tl.constexpr,
+                         SCALE_MODE: tl.constexpr):
     rows = tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)
     cols = tl.program_id(1) * 64 + tl.arange(0, 64)
     ks = tl.arange(0, BLOCK_K)
@@ -239,25 +238,22 @@ def block_scale_fp8_flat(a_ptr, b_ptr, c_ptr, as_ptr, bs_ptr, N: tl.constexpr, K
         b_scale = None
         if SCALE_MODE == "lhs" or SCALE_MODE == "both":
             sk = tl.arange(0, SCALE_K)
-            a_scale = tl.load(as_ptr + rows[:, None] * SCALE_STRIDE +
-                              k * (BLOCK_K // 32) + sk[None, :])
+            a_scale = tl.load(as_ptr + rows[:, None] * SCALE_STRIDE + k * (BLOCK_K // 32) + sk[None, :])
         if SCALE_MODE == "rhs" or SCALE_MODE == "both":
             sk = tl.arange(0, SCALE_K)
-            b_scale = tl.load(bs_ptr + cols[:, None] * SCALE_STRIDE +
-                              k * (BLOCK_K // 32) + sk[None, :])
+            b_scale = tl.load(bs_ptr + cols[:, None] * SCALE_STRIDE + k * (BLOCK_K // 32) + sk[None, :])
         acc = tl.dot_scaled(a, a_scale, A_FORMAT, b, b_scale, B_FORMAT, acc)
     tl.store(c_ptr + rows[:, None] * N + cols[None, :], acc)
 
 
 @pytest.mark.parametrize("a_format, b_format", [("e4m3", "e4m3"), ("e5m2", "e5m2")])
-@pytest.mark.parametrize("BLOCK_K, K, scale_mode", [(16, 16, "none"), (16, 128, "none"),
-                                                  (32, 128, "lhs"), (32, 128, "rhs"),
-                                                  (32, 128, "both"), (64, 128, "both")])
+@pytest.mark.parametrize("BLOCK_K, K, scale_mode", [(16, 16, "none"), (16, 128, "none"), (32, 128, "lhs"),
+                                                    (32, 128, "rhs"), (32, 128, "both"), (64, 128, "both")])
 @pytest.mark.parametrize("BLOCK_M", [32, 64])
 @pytest.mark.parametrize("data_pattern", ["random", "groups"])
 @pytest.mark.parametrize("disable_wgmma", [False, True])
-def test_fp8_scaled_fallback(a_format, b_format, BLOCK_K, K, scale_mode, BLOCK_M,
-                            data_pattern, disable_wgmma, device, monkeypatch):
+def test_fp8_scaled_fallback(a_format, b_format, BLOCK_K, K, scale_mode, BLOCK_M, data_pattern, disable_wgmma, device,
+                             monkeypatch):
     if is_ppu():
         if torch.cuda.get_device_capability() != (9, 0):
             pytest.skip("Requires PPU1.7")
@@ -286,9 +282,8 @@ def test_fp8_scaled_fallback(a_format, b_format, BLOCK_K, K, scale_mode, BLOCK_M
     a_scale = torch.randint(125, 130, (M, max(1, K // 32)), dtype=torch.uint8, device=device)
     b_scale = torch.randint(125, 130, (N, max(1, K // 32)), dtype=torch.uint8, device=device)
     output = torch.empty((M, N), dtype=torch.float32, device=device)
-    kernel = block_scale_fp8_flat[(M // BLOCK_M, N // 64)](
-        a, b, output, a_scale, b_scale, N, K, BLOCK_K, BLOCK_M, a_format, b_format, scale_mode,
-        num_warps=4, num_stages=3)
+    kernel = block_scale_fp8_flat[(M // BLOCK_M, N // 64)](a, b, output, a_scale, b_scale, N, K, BLOCK_K, BLOCK_M,
+                                                           a_format, b_format, scale_mode, num_warps=4, num_stages=3)
 
     a_ref = a.float()
     b_ref = b.float()
@@ -336,6 +331,5 @@ def test_fp8_small_k_rejects_nonempty_e8m0_scale(fp8_format, scale_mode, device)
     scale = torch.full((64, 1), 127, dtype=torch.uint8, device=device)
     output = torch.empty((64, 64), dtype=torch.float32, device=device)
     with pytest.raises(CompilationError, match=r"(?:lhs|rhs)_scale must be a tensor of shape \[64, 0\]"):
-        block_scale_fp8_flat[(1, 1)](
-            a, b, output, scale, scale, 64, 16, 16, 64,
-            fp8_format, fp8_format, scale_mode, num_warps=4)
+        block_scale_fp8_flat[(1, 1)](a, b, output, scale, scale, 64, 16, 16, 64, fp8_format, fp8_format, scale_mode,
+                                     num_warps=4)

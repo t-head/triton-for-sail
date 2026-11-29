@@ -142,18 +142,17 @@ LinearLayout getSM120DotScaledScaleLayout(MLIRContext *ctx,
                                           ArrayRef<unsigned> warpsPerCTA,
                                           CTAEncodingAttr ctaLayout);
 
-
 LinearLayout getPPUv17DotScaledScaleLayout(MLIRContext *ctx,
-                                          ArrayRef<int64_t> shape, int opIdx,
-                                          ArrayRef<unsigned> warpsPerCTA,
-                                          CTAEncodingAttr ctaLayout,
-                                          unsigned instrN = 16);
+                                           ArrayRef<int64_t> shape, int opIdx,
+                                           ArrayRef<unsigned> warpsPerCTA,
+                                           CTAEncodingAttr ctaLayout,
+                                           unsigned instrN = 16);
 
 LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
-                                          ArrayRef<int64_t> shape, int opIdx,
-                                          ArrayRef<unsigned> warpsPerCTA,
-                                          CTAEncodingAttr ctaLayout,
-                                          PPUMmaEncodingAttr mmaEnc);
+                                           ArrayRef<int64_t> shape, int opIdx,
+                                           ArrayRef<unsigned> warpsPerCTA,
+                                           CTAEncodingAttr ctaLayout,
+                                           PPUMmaEncodingAttr mmaEnc);
 
 // Create LinearLayout for nvidia mma tile.
 LinearLayout nvidiaMmaTile(MLIRContext *ctx, ArrayRef<unsigned> tileShape,

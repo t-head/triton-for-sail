@@ -43,7 +43,7 @@ namespace ttg = mlir::triton::gpu;
 namespace ttng = ::mlir::triton::nvidia_gpu;
 namespace ttnvws = ::mlir::triton::ppuws;
 namespace mlir {
-namespace ppu{
+namespace ppu {
 
 #define DEBUG_TYPE "tritongpu-warp-spec-lowering"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")

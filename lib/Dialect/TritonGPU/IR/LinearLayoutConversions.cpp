@@ -534,9 +534,9 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV1(DotOperandEncodingAttr dot,
 }
 
 LinearLayout chooseDotLdMatrixLayoutPPUMmaV2V3V4(DotOperandEncodingAttr dot,
-                                             ArrayRef<int64_t> shape,
-                                             bool needTrans,
-                                             int32_t elemBitWidth) {
+                                                 ArrayRef<int64_t> shape,
+                                                 bool needTrans,
+                                                 int32_t elemBitWidth) {
   auto ctx = dot.getContext();
   auto mma = cast<PPUMmaEncodingAttr>(dot.getParent());
   auto rank = shape.size();
@@ -574,7 +574,7 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV2V3V4(DotOperandEncodingAttr dot,
   //   row8  reg[2-3]   reg[6-7]
   if (needTrans) {
     assert(elemBitWidth <= 16 && "Only elements smaller than 16 bits are "
-                                  "supported in the transposed mode");
+                                 "supported in the transposed mode");
     if (opIdx == 0) {
       basesLane[3] = {0, 8 * 16 / elemBitWidth};
       basesLane[4] = {8, 0};
@@ -609,9 +609,9 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV2V3V4(DotOperandEncodingAttr dot,
 }
 
 LinearLayout chooseDotLdMatrixLayoutPPUMmaV3n8(DotOperandEncodingAttr dot,
-                                             ArrayRef<int64_t> shape,
-                                             bool needTrans,
-                                             int32_t elemBitWidth) {
+                                               ArrayRef<int64_t> shape,
+                                               bool needTrans,
+                                               int32_t elemBitWidth) {
   auto ctx = dot.getContext();
   auto mma = cast<PPUMmaEncodingAttr>(dot.getParent());
   auto rank = shape.size();
@@ -623,9 +623,9 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV3n8(DotOperandEncodingAttr dot,
   StringAttr kLane = S("lane");
   StringAttr kWarp = S("warp");
   StringAttr kInner = opIdx == 0 ? (needTrans ? S("dim0") : S("dim1"))
-                               : (needTrans ? S("dim1") : S("dim0"));
+                                 : (needTrans ? S("dim1") : S("dim0"));
   StringAttr kOuter = opIdx == 0 ? (needTrans ? S("dim1") : S("dim0"))
-                               : (needTrans ? S("dim0") : S("dim1"));
+                                 : (needTrans ? S("dim0") : S("dim1"));
 
   std::vector<std::vector<int>> basesReg;
   for (int i = 0; i < llvm::Log2_32(8 * 16 / elemBitWidth); ++i)
@@ -637,22 +637,22 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV3n8(DotOperandEncodingAttr dot,
     assert(elemBitWidth <= 16 && "unsupported transposed element width");
   if (opIdx == 0) {
     basesLane[3] = needTrans ? std::vector<int>{0, 8 * 16 / elemBitWidth}
-                            : std::vector<int>{8, 0};
+                             : std::vector<int>{8, 0};
     basesLane[4] = needTrans ? std::vector<int>{8, 0}
-                            : std::vector<int>{0, 8 * 16 / elemBitWidth};
+                             : std::vector<int>{0, 8 * 16 / elemBitWidth};
     bool kX2 = shape[kDim] > 8 * 16 / elemBitWidth;
     numTileCols = (8 * 16 / elemBitWidth) << static_cast<int>(kX2);
   } else {
     bool kX4 = shape[kDim] >= 32 * 16 / elemBitWidth;
     if (kX4) {
       basesLane[3] = needTrans ? std::vector<int>{8, 0}
-                              : std::vector<int>{0, 8 * 16 / elemBitWidth};
+                               : std::vector<int>{0, 8 * 16 / elemBitWidth};
       basesLane[4] = needTrans ? std::vector<int>{16, 0}
-                              : std::vector<int>{0, 16 * 16 / elemBitWidth};
+                               : std::vector<int>{0, 16 * 16 / elemBitWidth};
       numTileCols = 32 * 16 / elemBitWidth;
     } else {
       basesLane[3] = needTrans ? std::vector<int>{8, 0}
-                              : std::vector<int>{0, 8 * 16 / elemBitWidth};
+                               : std::vector<int>{0, 8 * 16 / elemBitWidth};
       basesLane[4] = {0, 0};
       numTileCols = 16 * 16 / elemBitWidth;
     }
@@ -799,21 +799,24 @@ LinearLayout choosePPULdMatrixLayout(Attribute enc, ArrayRef<int64_t> shape,
   auto mmaEnc = cast<PPUMmaEncodingAttr>(dot.getParent());
   if (mmaEnc.getVersionMajor() == 1) {
     auto instrShape = mmaEnc.getInstrShape();
-    bool useM8MMA = instrShape.size() >= 2 &&
-                    instrShape[instrShape.size() - 2] == 8;
+    bool useM8MMA =
+        instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
     if (useM8MMA) {
-      return chooseDotLdMatrixLayoutPPUMmaV1m8(dot, shape, needTrans, elemBitWidth,
-                                               Opb8bLdmatrix);
+      return chooseDotLdMatrixLayoutPPUMmaV1m8(dot, shape, needTrans,
+                                               elemBitWidth, Opb8bLdmatrix);
     }
     return chooseDotLdMatrixLayoutPPUMmaV1(dot, shape, needTrans, elemBitWidth,
                                            Opb8bLdmatrix);
-  } else if (mmaEnc.getVersionMajor() == 2 || mmaEnc.getVersionMajor() == 3 || mmaEnc.getVersionMajor() == 4) {
+  } else if (mmaEnc.getVersionMajor() == 2 || mmaEnc.getVersionMajor() == 3 ||
+             mmaEnc.getVersionMajor() == 4) {
     auto instrShape = mmaEnc.getInstrShape();
-    bool useN8MMA = mmaEnc.getVersionMajor() == 3 &&
-                   instrShape.size() >= 2 && instrShape.back() == 8;
+    bool useN8MMA = mmaEnc.getVersionMajor() == 3 && instrShape.size() >= 2 &&
+                    instrShape.back() == 8;
     if (useN8MMA)
-      return chooseDotLdMatrixLayoutPPUMmaV3n8(dot, shape, needTrans, elemBitWidth);
-    return chooseDotLdMatrixLayoutPPUMmaV2V3V4(dot, shape, needTrans, elemBitWidth);
+      return chooseDotLdMatrixLayoutPPUMmaV3n8(dot, shape, needTrans,
+                                               elemBitWidth);
+    return chooseDotLdMatrixLayoutPPUMmaV2V3V4(dot, shape, needTrans,
+                                               elemBitWidth);
   } else {
     assert(false && "Unsupported MMA version for ldmatrix");
   }
@@ -1397,14 +1400,14 @@ LinearLayout PPUMmaV2Tile(MLIRContext *ctx, ArrayRef<unsigned> tileShape,
   return ctaLayout;
 }
 
-LinearLayout
-PPUMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
+LinearLayout PPUMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
   auto ctx = getContext();
   int rank = shape.size();
   assert(rank == getRank());
 
   SmallVector<unsigned> tileShape;
-  if (getVersionMajor() == 1 || getVersionMajor() == 2 || getVersionMajor() == 3) {
+  if (getVersionMajor() == 1 || getVersionMajor() == 2 ||
+      getVersionMajor() == 3) {
     tileShape = SmallVector<unsigned>(getInstrShape());
   } else if (getVersionMajor() == 4) {
     auto instrShapeMNK = getInstrShape();
@@ -1418,7 +1421,8 @@ PPUMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
   LinearLayout ctaLayout = LinearLayout::empty();
   if (getVersionMajor() == 1) {
     auto vecSize = getVecSize();
-    ctaLayout = PPUMmaV1Tile(ctx, tileShape, kWidth, vecSize, order, getRepOrder());
+    ctaLayout =
+        PPUMmaV1Tile(ctx, tileShape, kWidth, vecSize, order, getRepOrder());
   } else {
     ctaLayout = PPUMmaV2Tile(ctx, tileShape, kWidth, order, getRepOrder());
   }
@@ -1458,7 +1462,7 @@ NvidiaMmaEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
 }
 
 LinearLayout PPUDotToLinearLayout(ArrayRef<int64_t> shape,
-                                     DotOperandEncodingAttr dot) {
+                                  DotOperandEncodingAttr dot) {
   int rank = shape.size();
   auto mma = cast<PPUMmaEncodingAttr>(dot.getParent());
   int kWidth = dot.getKWidth();
@@ -1471,15 +1475,17 @@ LinearLayout PPUDotToLinearLayout(ArrayRef<int64_t> shape,
     tileShape[rank - 2] = instrShape[rank - 2];
     tileShape[rank - 1] = kWidth * 8;
   } else {
-    assert(mma.getVersionMajor() == 1 || mma.getVersionMajor() == 2 || mma.getVersionMajor() == 3);
+    assert(mma.getVersionMajor() == 1 || mma.getVersionMajor() == 2 ||
+           mma.getVersionMajor() == 3);
     tileShape[rank - 2] = kWidth * 8;
     tileShape[rank - 1] = instrShape[rank - 1];
   }
   auto order = getOrderForDotOperand(dot.getOpIdx(), rank, /*kContig*/ true);
 
   LinearLayout ctaLayout = LinearLayout::empty();
-  if(mma.getVersionMajor() == 1) {
-    ctaLayout = PPUMmaV1Tile(ctx, tileShape, kWidth, 2, order, dot.getRepOrder());
+  if (mma.getVersionMajor() == 1) {
+    ctaLayout =
+        PPUMmaV1Tile(ctx, tileShape, kWidth, 2, order, dot.getRepOrder());
   } else {
     ctaLayout = PPUMmaV2Tile(ctx, tileShape, kWidth, order, dot.getRepOrder());
   }
@@ -1991,10 +1997,10 @@ LinearLayout getSM120DotScaledScaleLayout(MLIRContext *ctx,
 }
 
 LinearLayout getPPUv17DotScaledScaleLayout(MLIRContext *ctx,
-                                          ArrayRef<int64_t> shape, int opIdx,
-                                          ArrayRef<unsigned> warpsPerCTA,
-                                          CTAEncodingAttr ctaLayout,
-                                          unsigned instrN) {
+                                           ArrayRef<int64_t> shape, int opIdx,
+                                           ArrayRef<unsigned> warpsPerCTA,
+                                           CTAEncodingAttr ctaLayout,
+                                           unsigned instrN) {
   unsigned rank = shape.size();
   assert(rank >= 2 && "expected at least a 2D scale");
   assert(warpsPerCTA.size() == rank &&
@@ -2033,10 +2039,10 @@ LinearLayout getPPUv17DotScaledScaleLayout(MLIRContext *ctx,
 }
 
 LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
-                                          ArrayRef<int64_t> shape, int opIdx,
-                                          ArrayRef<unsigned> warpsPerCTA,
-                                          CTAEncodingAttr ctaLayout,
-                                          PPUMmaEncodingAttr mmaEnc) {
+                                           ArrayRef<int64_t> shape, int opIdx,
+                                           ArrayRef<unsigned> warpsPerCTA,
+                                           CTAEncodingAttr ctaLayout,
+                                           PPUMmaEncodingAttr mmaEnc) {
   ArrayRef<unsigned> mmaShape = mmaEnc.getInstrShape();
   const unsigned M = mmaShape[0];
   const unsigned N = mmaShape[1];
@@ -2088,9 +2094,9 @@ LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
     for (unsigned warpN = 1; warpN < warpsPerN; warpN *= 2)
       warpBase.push_back({0, 0});
 
-    LL = LinearLayout({{kRegister, registerBase}, {kLane, laneBase},
-                     {kWarp, warpBase}},
-                    {outDims[mnIdx], outDims[kIdx]});
+    LL = LinearLayout(
+        {{kRegister, registerBase}, {kLane, laneBase}, {kWarp, warpBase}},
+        {outDims[mnIdx], outDims[kIdx]});
   } else if (opIdx == 1) {
     assert(shape[mnIdx] % warpsPerN == 0 &&
            "scale-B N dimension must be divisible by N warps");
@@ -2102,16 +2108,13 @@ LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
       warpBase.push_back({0, 0});
     for (unsigned warpN = 1; warpN < warpsPerN; warpN *= 2)
       warpBase.push_back({static_cast<int32_t>(warpN * rowsPerNWarp), 0});
-  
-    LL = LinearLayout ({{kRegister, registerBase}, {kLane, laneBase},
-                     {kWarp, warpBase}},
-                    {outDims[mnIdx], outDims[kIdx]});
+
+    LL = LinearLayout(
+        {{kRegister, registerBase}, {kLane, laneBase}, {kWarp, warpBase}},
+        {outDims[mnIdx], outDims[kIdx]});
   }
   return combineCtaCgaWithShape(LL, ctaLayout, shape);
 }
-
-
-
 
 LinearLayout chooseScaledMfmaScaleLayout(MLIRContext *ctx, int dotOperandIdx,
                                          ArrayRef<int64_t> dotOperandShape,

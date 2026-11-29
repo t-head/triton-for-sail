@@ -634,7 +634,8 @@ bool canFoldIntoConversion(Operation *op, Attribute targetEncoding) {
     return !triton::gpu::isExpensiveCat(cast<triton::CatOp>(op),
                                         targetEncoding);
   if (auto convert = dyn_cast<triton::gpu::ConvertLayoutOp>(op)) {
-    if (mlir::isa<triton::gpu::NvidiaMmaEncodingAttr, triton::gpu::PPUMmaEncodingAttr>(targetEncoding)) {
+    if (mlir::isa<triton::gpu::NvidiaMmaEncodingAttr,
+                  triton::gpu::PPUMmaEncodingAttr>(targetEncoding)) {
       auto srcEncoding = convert.getSrc().getType().getEncoding();
       if (targetEncoding != srcEncoding)
         return false;
@@ -1628,7 +1629,8 @@ void replaceUsesAndPropagateType(
           builder, wait.getLoc(), operands, wait.getPendings());
       wait.replaceAllUsesWith(newWait.getResults());
       wait.erase();
-    } else if (auto wait = dyn_cast<ttpg::WarpGroupDotWaitOp>(operand->getOwner())) {
+    } else if (auto wait =
+                   dyn_cast<ttpg::WarpGroupDotWaitOp>(operand->getOwner())) {
       // Need to update the return type on the wait op as well
       builder.setInsertionPointAfter(wait);
       auto operands = llvm::to_vector(wait.getOperands());

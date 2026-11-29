@@ -148,8 +148,7 @@ struct WaitBarrierOpConversion
     : public ConvertOpToLLVMPattern<triton::nvidia_gpu::WaitBarrierOp> {
   const ppu::TargetInfo *targetInfo;
   WaitBarrierOpConversion(LLVMTypeConverter &typeConverter,
-                          PatternBenefit benefit,
-                          ppu::TargetInfo &targetInfo)
+                          PatternBenefit benefit, ppu::TargetInfo &targetInfo)
       : ConvertOpToLLVMPattern(typeConverter, benefit),
         targetInfo(&targetInfo) {}
 

@@ -2,6 +2,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Support/LLVM.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -14,7 +15,6 @@
 #include "triton/Dialect/TritonGPU/Transforms/Schedule.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
@@ -50,8 +50,7 @@ static bool rsDotNeedsWait(Operation *dot, scf::ForOp forOp) {
     return false;
   }
   if (auto cvt = dyn_cast<ttg::ConvertLayoutOp>(a.getDefiningOp())) {
-    return !isa<ttg::PPUMmaEncodingAttr>(
-        cvt.getSrc().getType().getEncoding());
+    return !isa<ttg::PPUMmaEncodingAttr>(cvt.getSrc().getType().getEncoding());
   }
   return true;
 }
@@ -234,8 +233,8 @@ static void threadValuesThroughWait(ttpg::WarpGroupDotWaitOp wait,
 
 // Split the LHS of a RSWGMMADot operation into multiple
 // tensors of size MxnewK via SplitOps
-static SmallVector<Value> splitLhs(OpBuilder &builder,
-                            TypedValue<RankedTensorType> lhs, int64_t newK) {
+static SmallVector<Value>
+splitLhs(OpBuilder &builder, TypedValue<RankedTensorType> lhs, int64_t newK) {
   auto loc = lhs.getLoc();
   auto type = lhs.getType();
   auto rank = type.getRank();
@@ -283,8 +282,8 @@ static SmallVector<Value> splitLhs(OpBuilder &builder,
 
 // Split the RHS of a RSWGMMADot operation into multiple multiple
 // tensors of size newKxN via MemDescSubslice
-static SmallVector<Value> splitRhs(OpBuilder &builder,
-                            TypedValue<ttg::MemDescType> rhs, int64_t newK) {
+static SmallVector<Value>
+splitRhs(OpBuilder &builder, TypedValue<ttg::MemDescType> rhs, int64_t newK) {
   auto loc = rhs.getLoc();
   auto type = rhs.getType();
   auto rank = type.getRank();
@@ -686,9 +685,9 @@ void triton::asyncLaunchDotsPPU(scf::ForOp forOp) {
       properlyAsyncDots[dotOp] = *iterArgIdx;
     } else {
       builder.setInsertionPointAfter(dotOp);
-      auto wait = ttpg::WarpGroupDotWaitOp::create(
-          builder, dotOp.getLoc(), ArrayRef<Value>{},
-          /*pendings=*/0);
+      auto wait = ttpg::WarpGroupDotWaitOp::create(builder, dotOp.getLoc(),
+                                                   ArrayRef<Value>{},
+                                                   /*pendings=*/0);
       SmallVector<Value> waitOperands = {dotOp.getResult()};
       threadValuesThroughWait(wait, waitOperands);
     }
