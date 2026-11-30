@@ -307,6 +307,37 @@ def update_symlink(link_path, source_path):
     link_path.symlink_to(source_path.absolute(), target_is_directory=True)
 
 
+def get_ir_formatter_package():
+    info_path = Path(get_base_dir()) / "cmake" / "sail-ir-formatter-info.json"
+    info = json.loads(info_path.read_text())
+    filename = f"sail-irformatter-{info['commit'][:8]}-linux-x64-{info['build_number']}.tar.gz"
+    url = get_dependency_url(f"https://download.t-head.cn/artifactory/generic-tools/triton/deps/sail-ir-formatter/{filename}",
+                             f"sail-ir-formatter/{filename}")
+    return Package("irformatter", filename.removesuffix(".tar.gz"), url, "", "", "", sha256sum=info["sha256sum"]["linux-x64"])
+
+
+def download_and_copy_ir_formatter():
+    if os.environ.get("TRITON_IR_FORMATTER_PATH"):
+        source = Path(os.environ["TRITON_IR_FORMATTER_PATH"])
+    else:
+        if platform.system() != "Linux" or platform.machine() != "x86_64":
+            print("Skipping IR formatter: no prebuilt artifact for this platform")
+            return
+        if is_offline_build():
+            raise RuntimeError("Requested an offline build but TRITON_IR_FORMATTER_PATH is not set")
+        package = get_ir_formatter_package()
+        package_dir = Path(get_triton_cache_path()) / package.package / package.name
+        source = package_dir / "bin" / "sail-irformatter"
+        # Artifacts are immutable; changes require a new commit/build number.
+        if not source.is_file():
+            get_thirdparty_packages([package])
+    if not source.is_file() or not os.access(source, os.X_OK):
+        raise RuntimeError(f"IR formatter is missing or not executable: {source}")
+    destination = Path(get_base_dir()) / "third_party" / "ppu" / "backend" / "bin" / "sail-irformatter"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(source, destination)
+
+
 def get_thirdparty_packages(packages: list):
     triton_cache_path = get_triton_cache_path()
     thirdparty_cmake_args = []
@@ -409,33 +440,6 @@ def download_and_copy(name, src_func, dst_path, variable, version, url_func):
         shutil.copy(src_path, dst_path)
 
 
-def get_llvm_irformatter():
-    '''
-    Get irformatter
-    '''
-    binary = "llvm-irformatter"
-    paths = [os.environ.get("TRITON_IR_FORMATTER_PATH", "")]
-    if ppu_sdk := os.environ.get("PPU_SDK"):
-        paths.append(os.path.join(ppu_sdk, "bin", binary))
-    for path in paths:
-        if os.path.isfile(path):
-            return path
-    raise RuntimeError("Cannot find IR Formatter")
-
-
-def copy_llvm_irformatter():
-    binary = "llvm-irformatter"
-    src_path = get_llvm_irformatter()
-    base_dir = os.path.dirname(__file__)
-    dst_path = os.path.join(base_dir, "third_party", "ppu", "backend", f'bin/{binary}')  # final binary path
-    os.makedirs(os.path.split(dst_path)[0], exist_ok=True)
-    print(f'copy {src_path} to {dst_path} ...')
-    if os.path.isdir(src_path):
-        shutil.copytree(src_path, dst_path, dirs_exist_ok=True)
-    else:
-        shutil.copy(src_path, dst_path)
-
-
 # ---- cmake extension ----
 
 
@@ -478,9 +482,6 @@ class CMakeBuild(build_ext):
         download_and_copy_dependencies()
 
         # copy ppu toolchain dependencies
-        if os.environ.get("TRITON_IR_FORMATTER_PATH") or os.environ.get("PPU_SDK"):
-            copy_llvm_irformatter()
-
         try:
             out = subprocess.check_output(["cmake", "--version"])
         except OSError:
@@ -618,6 +619,7 @@ class CMakeBuild(build_ext):
 
 
 def download_and_copy_dependencies():
+    download_and_copy_ir_formatter()
     nvidia_version_path = os.path.join(get_base_dir(), "cmake", "nvidia-toolchain-version.json")
     with open(nvidia_version_path, "r") as nvidia_version_file:
         # parse this json file to get the version of the nvidia toolchain
@@ -918,6 +920,9 @@ setup(
     packages=list(get_packages()),
     package_dir=dict(get_package_dirs()),
     entry_points=get_entry_points(),
+    package_data={
+        "triton.backends.ppu": ["bin/sail-irformatter"],
+    },
     include_package_data=True,
     ext_modules=[CMakeExtension("triton", "triton/_C/")],
     cmdclass={
