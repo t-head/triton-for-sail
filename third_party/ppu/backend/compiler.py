@@ -53,11 +53,10 @@ def min_dot_size(target: GPUTarget):
 
 
 def get_irformatter():
-    binary = "llvm-irformatter"
+    binary = "sail-irformatter"
     paths = [
         os.environ.get("TRITON_IR_FORMATTER_PATH", ""),
-        os.path.join(os.path.dirname(__file__), "bin", binary),
-        os.path.join(os.environ.get("PPU_SDK"), "bin", binary)
+        os.path.join(os.path.dirname(__file__), "bin", binary)
     ]
     for bin in paths:
         if os.path.exists(bin) and os.path.isfile(bin):
@@ -595,4 +594,4 @@ please share the reproducer above with Triton project.
     @functools.lru_cache()
     def hash(self):
         version = get_ppu_llc_version()
-        return f'{version}-{self.target.arch}'
+        return f'{version}-{file_hash(get_irformatter())}-{self.target.arch}'
