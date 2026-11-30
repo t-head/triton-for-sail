@@ -56,6 +56,7 @@ class BuildHelperArgs:
     cupti_include_path: Optional[str]
     cupti_lib_path: Optional[str]
     cupti_lib_blackwell_path: Optional[str]
+    ir_formatter_path: Optional[str]
 
     @cached_property
     def archives_path(self):
@@ -280,7 +281,7 @@ def _validate_sha256(archive_path, url, expected_sha256):
     actual_sha256 = digest.hexdigest()
     if actual_sha256 == expected_sha256:
         return
-    message = (f"LLVM download from {url} failed checksum validation. "
+    message = (f"Dependency download from {url} failed checksum validation. "
                f"Expected SHA256 {expected_sha256}, got {actual_sha256}.")
     if check_env_flag("TRITON_UNSAFE_DISABLE_SHA_CHECK"):
         print(f"WARNING: {message}", file=sys.stderr)
@@ -380,6 +381,42 @@ def get_json_archive():
 
 def get_json_package_info():
     return Package("json", "", get_json_archive().url, "JSON_INCLUDE_DIR", "", "JSON_SYSPATH")
+
+
+def get_ir_formatter_archive():
+    info_path = Path(get_base_dir()) / "cmake" / "sail-ir-formatter-info.json"
+    info = json.loads(info_path.read_text())
+    filename = f"sail-irformatter-{info['commit'][:8]}-linux-x64-{info['build_number']}.tar.gz"
+    relative_path = f"sail-ir-formatter/{filename}"
+    return DependencyArchive(
+        f"https://download.t-head.cn/artifactory/generic-tools/triton/deps/{relative_path}",
+        relative_path,
+        info["sha256sum"]["linux-x64"],
+    )
+
+
+def download_and_copy_ir_formatter(helper_args: BuildHelperArgs):
+    if helper_args.ir_formatter_path is not None:
+        source = Path(helper_args.ir_formatter_path)
+    else:
+        if platform.system() != "Linux" or platform.machine() != "x86_64":
+            print("Skipping IR formatter: no prebuilt artifact for this platform")
+            return
+        if helper_args.offline_build:
+            raise RuntimeError("Requested an offline build but TRITON_IR_FORMATTER_PATH is not set")
+        archive = get_ir_formatter_archive()
+        package_root = Path(helper_args.cache_path) / "irformatter"
+        name = archive.filename.removesuffix(".tar.gz")
+        package_dir = package_root / name
+        source = package_dir / "bin" / "sail-irformatter"
+        # Artifacts are immutable; changes require a new commit/build number.
+        if not source.is_file():
+            _download_and_extract(archive.url, str(package_root), name, helper_args.archives_path, archive.sha256sum)
+    if not source.is_file() or not os.access(source, os.X_OK):
+        raise RuntimeError(f"IR formatter is missing or not executable: {source}")
+    destination = Path(get_base_dir()) / "third_party" / "ppu" / "backend" / "bin" / "sail-irformatter"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(source, destination)
 
 
 def get_llvm_archive(system_suffix, llvm_info=None):
@@ -828,6 +865,7 @@ def get_nvidia_toolchain_packages():
 
 def download_and_copy_dependencies(helper_args: BuildHelperArgs):
     download_and_copy_amd_codegen(helper_args)
+    download_and_copy_ir_formatter(helper_args)
 
     for package in get_nvidia_toolchain_packages():
         download_and_copy(
@@ -849,6 +887,7 @@ def add_common_args(parser: argparse.ArgumentParser):
     parser.add_argument("--llvm-syspath", default="", help="Path override for LLVM_SYSPATH")
     parser.add_argument("--json-syspath", default="", help="Path override for JSON_SYSPATH")
     parser.add_argument("--triton-amd-codegen-path", default="", help="Path override for TRITON_AMD_CODEGEN_PATH")
+    parser.add_argument("--triton-ir-formatter-path", default="", help="Path override for TRITON_IR_FORMATTER_PATH")
     parser.add_argument("--triton-ptxas-path", default="", help="Path override for TRITON_PTXAS_PATH")
     parser.add_argument(
         "--triton-ptxas-blackwell-path",
@@ -886,6 +925,7 @@ def normalize_parsed_args(parsed_args) -> BuildHelperArgs:
         cupti_include_path=_normalize_optional_path(parsed_args.triton_cupti_include_path),
         cupti_lib_path=_normalize_optional_path(parsed_args.triton_cupti_lib_path),
         cupti_lib_blackwell_path=_normalize_optional_path(parsed_args.triton_cupti_lib_blackwell_path),
+        ir_formatter_path=_normalize_optional_path(parsed_args.triton_ir_formatter_path),
     )
 
 

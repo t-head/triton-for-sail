@@ -35,6 +35,7 @@ set(TRITON_LLVM_SYSTEM_SUFFIX "" CACHE STRING "Path to LLVM system suffix")
 set(LLVM_SYSPATH "" CACHE PATH "Path to system LLVM installation")
 set(JSON_SYSPATH "" CACHE PATH "Path to system nlohmann/json headers")
 set(TRITON_AMD_CODEGEN_PATH "" CACHE FILEPATH "Path override for AMD code-generation library")
+set(TRITON_IR_FORMATTER_PATH "" CACHE FILEPATH "Path override for IR formatter")
 set(TRITON_PTXAS_PATH "" CACHE FILEPATH "Path override for ptxas")
 set(TRITON_PTXAS_BLACKWELL_PATH "" CACHE FILEPATH "Path override for ptxas-blackwell")
 set(TRITON_CUOBJDUMP_PATH "" CACHE FILEPATH "Path override for cuobjdump")
@@ -61,6 +62,9 @@ if(NOT "${LLVM_SYSPATH}" STREQUAL "")
 endif()
 if(NOT "${JSON_SYSPATH}" STREQUAL "")
   list(APPEND TRITON_BUILD_HELPER_COMMON_ARGS --json-syspath "${JSON_SYSPATH}")
+endif()
+if(NOT "${TRITON_IR_FORMATTER_PATH}" STREQUAL "")
+  list(APPEND TRITON_BUILD_HELPER_COMMON_ARGS --triton-ir-formatter-path "${TRITON_IR_FORMATTER_PATH}")
 endif()
 if(NOT "${TRITON_AMD_CODEGEN_PATH}" STREQUAL "")
   list(APPEND TRITON_BUILD_HELPER_COMMON_ARGS --triton-amd-codegen-path "${TRITON_AMD_CODEGEN_PATH}")
@@ -124,6 +128,7 @@ set_property(
     "${CMAKE_CURRENT_SOURCE_DIR}/python/build_helpers.py"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/llvm-info.json"
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/json-version.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/sail-ir-formatter-info.json"
 )
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(TRITON_THIRD_PARTY_CMAKE_VARS_FILE "${CMAKE_CURRENT_BINARY_DIR}/triton-third-party-vars.cmake")

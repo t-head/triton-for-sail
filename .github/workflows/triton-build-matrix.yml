@@ -13,7 +13,6 @@ name: Triton Wheel Build On Sail
 #
 # Compile recipe follows tmake.build / .aoneci/script/build.sh:
 #   source /usr/local/PPU_SDK/envsetup.sh
-#   export TRITON_IR_FORMATTER_PATH=/usr/local/PPU_SDK/bin/llvm-irformatter
 #   python setup.py bdist_wheel && pip install dist/triton*.whl
 # plus the hardening from integration-tests-ppu.yml (bundled-triton purge,
 # NAS LLVM dep-cache pre-seeding, MAX_JOBS=16).
@@ -318,9 +317,7 @@ jobs:
             fi
             # PPU SDK is pre-installed in the docker image
             source /usr/local/PPU_SDK/envsetup.sh
-            export TRITON_IR_FORMATTER_PATH=/usr/local/PPU_SDK/bin/llvm-irformatter
             echo "[INFO] PPU_SDK=$PPU_SDK"
-            echo "[INFO] TRITON_IR_FORMATTER_PATH=$TRITON_IR_FORMATTER_PATH"
 
             # ── Uninstall any image-bundled triton before building from source ──
             echo "[INFO] triton-related packages before uninstall:"; pip list 2>/dev/null | grep -i triton || true

@@ -118,8 +118,6 @@ jobs:
         pip uninstall -y triton pytorch-triton triton-nightly || true
         # Build deps come from the repository requirements (nanobind, cmake, ninja).
         pip install -r python/requirements.txt
-        # setup.py copies the PPU IR formatter into the wheel; resolve it from the SDK.
-        export TRITON_IR_FORMATTER_PATH="$PPU_SDK/bin/llvm-irformatter"
         # Keep the CI-proven parallelism; higher values OOM while linking LLVM.
         export MAX_JOBS=16
         # Knobs from the internal build recipe; older refs still read them.
