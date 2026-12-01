@@ -43,7 +43,6 @@ using namespace mlir::triton::gpu;
 using mlir::LLVM::PPU::lowerLdStMatrix;
 
 constexpr int kPtrBitWidth = 64;
-
 struct ConvertLayoutOpSwizzlingConversion
     : public ConvertOpToLLVMPattern<triton::gpu::ConvertLayoutOp> {
   const ppu::TargetInfo &targetInfo;
@@ -298,9 +297,10 @@ struct ConvertLayoutOpConversion
 public:
   ConvertLayoutOpConversion(const LLVMTypeConverter &typeConverter,
                             const ppu::TargetInfo &targetInfo,
+                            bool isFpSanInstrumented,
                             PatternBenefit benefit = 1)
-      : ConvertOpToLLVMPattern(typeConverter, benefit), targetInfo(targetInfo) {
-  }
+      : ConvertOpToLLVMPattern(typeConverter, benefit), targetInfo(targetInfo),
+        isFpSanInstrumented(isFpSanInstrumented) {}
 
   LogicalResult
   matchAndRewrite(triton::gpu::ConvertLayoutOp op, OpAdaptor adaptor,
@@ -312,12 +312,6 @@ public:
 
     if (isa<PPUMmaEncodingAttr>(srcLayout) &&
         isa<DotOperandEncodingAttr>(dstLayout)) {
-      // lowerMmaToDotOperand applies an fp16/bf16 transformation matrix, which
-      // only preserves f16/bf16 values; FpSan integer payloads must use
-      // shared-memory conversion.
-      Type srcElemTy = srcTy.getElementType();
-      if (!(srcElemTy.isF16() || srcElemTy.isBF16()))
-        return failure();
       return lowerMmaToDotOperand(op, adaptor, rewriter);
     }
     return failure();
@@ -453,6 +447,12 @@ private:
     auto srcTy = op.getSrc().getType();
     auto dstTy = op.getType();
     if (mlir::LLVM::PPU::matchMmaV1AndDotOperandLayout(srcTy, dstTy)) {
+      // The isChained shortcut forwards registers unchanged, without float
+      // arithmetic, so it preserves FpSan integer payloads. The transformation
+      // matrix below does not, so fall back when instrumented.
+      auto dotEnc = cast<DotOperandEncodingAttr>(dstTy.getEncoding());
+      if (isFpSanInstrumented && !dotEnc.getIsChained())
+        return failure();
       convertMmaV1ToDotOperand(op, adaptor, rewriter);
       return success();
     }
@@ -461,17 +461,21 @@ private:
 
 private:
   const ppu::TargetInfo &targetInfo;
+  bool isFpSanInstrumented;
 };
 
 } // namespace
 
 void mlir::triton::ppu::populateConvertLayoutOpToLLVMPatterns(
     LLVMTypeConverter &typeConverter, const TargetInfo &targetInfo,
-    RewritePatternSet &patterns, PatternBenefit benefit) {
+    RewritePatternSet &patterns, PatternBenefit benefit,
+    bool isFpSanInstrumented) {
   // Give this convertLayoutOpConversion a higher benefit as it only matches
   // optimized or cross CTA cases
-  patterns.add<ConvertLayoutOpConversion, ConvertLayoutOpSwizzlingConversion>(
-      typeConverter, targetInfo, benefit.getBenefit() + 1);
+  patterns.add<ConvertLayoutOpConversion>(
+      typeConverter, targetInfo, isFpSanInstrumented, benefit.getBenefit() + 1);
+  patterns.add<ConvertLayoutOpSwizzlingConversion>(typeConverter, targetInfo,
+                                                   benefit.getBenefit() + 1);
   mlir::triton::populateConvertLayoutOpToLLVMPatterns(typeConverter, targetInfo,
                                                       patterns, benefit);
 }

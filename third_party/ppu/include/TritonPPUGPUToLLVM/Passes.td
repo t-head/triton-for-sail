@@ -47,6 +47,9 @@ def ConvertTritonGPUToLLVMPPU : Pass<"convert-triton-gpu-to-llvm-ppu", "mlir::Mo
         Option<"computeCapability", "compute-capability",
                "int32_t", /*default*/"80",
                "device compute capability">,
+        Option<"isFpSanInstrumented", "fpsan-instrumented",
+               "bool", /*default*/"false",
+               "whether FpSan instrumentation is enabled">,
     ];
 }
 

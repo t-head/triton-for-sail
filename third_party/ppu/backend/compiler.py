@@ -397,7 +397,7 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_allocate_global_scratch_memory(pm)
         # instrumentation point here so we can override IRs above (e.g., ttir and ttgir)
         instrument(pm, point="ttgpuir-to-llvmir", context=mod.context)
-        ppu.passes.ttgpuir.add_to_llvmir(pm, capability)
+        ppu.passes.ttgpuir.add_to_llvmir(pm, capability, is_enabled(options, "fpsan"))
         ppu.passes.ttgpuir.add_convert_libdevice_func_to_ppu(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)

@@ -2049,6 +2049,7 @@ def test_dot_fma(device, type_a, type_b, acc_type, m, n, k, fresh_knobs):
     ttgir = compiled.asm["ttgir"]
     assert "ttng.tc_gen5_mma" not in ttgir
     assert "ttng.warp_group_dot" not in ttgir
+    assert "ppu.mma.sync" not in compiled.asm["llir"]
 
     _assert_payload_equal(out, exp_bits)
 
@@ -3594,25 +3595,41 @@ def test_ppu_mma_scaled(device, m, n, k, fresh_knobs):
 
 
 @pytest.mark.skipif(not is_ppu_0010(), reason="Requires PPU0010 (mma_v1 ChainedDot MMA->DotOperand conversion)")
-@pytest.mark.parametrize("type_a", ["f16", "bf16"])
+@pytest.mark.parametrize(("type_a", "instrumentation_mode"), [
+    ("f16", "fpsan"),
+    ("bf16", "fpsan"),
+    ("i8", "fpsan"),
+    pytest.param("i8", "", id="i8-no-fpsan"),
+])
 @pytest.mark.parametrize("num_warps", [1, 4])
-def test_ppu_mma_chained(device, type_a, num_warps, fresh_knobs):
+def test_ppu_mma_chained(device, type_a, instrumentation_mode, num_warps, fresh_knobs):
     _require_cuda_backend(device)
 
-    fresh_knobs.compilation.instrumentation_mode = "fpsan"
+    fresh_knobs.compilation.instrumentation_mode = instrumentation_mode
 
     M, N, K = 128, 64, 64
 
     @gluon.jit
-    def kernel(a1_ptr, b1_ptr, c1_ptr, b2_ptr, c2_ptr, out_ptr, M: gl.constexpr, N: gl.constexpr, K: gl.constexpr,
-               NUM_WARPS: gl.constexpr, THREADS_PER_WARP: gl.constexpr):
+    def kernel(a1_ptr, b1_ptr, c1_ptr, b2_ptr, c2_ptr, out_ptr, f_ptr, fb_ptr, fc_ptr, fout_ptr, M: gl.constexpr,
+               N: gl.constexpr, K: gl.constexpr, NUM_WARPS: gl.constexpr, THREADS_PER_WARP: gl.constexpr,
+               TYPE_A: gl.constexpr, FPSAN: gl.constexpr):
         blocked: gl.constexpr = gl.BlockedLayout([1, 1], [THREADS_PER_WARP, 1], [NUM_WARPS, 1], [1, 0])
         mma_layout: gl.constexpr = gl.ppu.PPUMMADistributedLayout(version=[1, 0], warps_per_cta=[NUM_WARPS, 1],
                                                                   instr_shape=[16, 16])
+        smem_layout: gl.constexpr = gl.SwizzledSharedLayout(1, 1, 1, [1, 0])
         offs_m = gl.arange(0, M, layout=gl.SliceLayout(1, blocked))[:, None]
         offs_n = gl.arange(0, N, layout=gl.SliceLayout(0, blocked))[None, :]
         offs_k_a = gl.arange(0, K, layout=gl.SliceLayout(0, blocked))[None, :]
         offs_k_b = gl.arange(0, K, layout=gl.SliceLayout(1, blocked))[:, None]
+        if TYPE_A == "i8" and FPSAN:
+            # Keep FpSan instrumentation while the integer dots remain intact.
+            f_raw = gl.load(f_ptr + offs_m * K + offs_k_a)
+            fb = gl.convert_layout(f_raw, gl.DotOperandLayout(parent=mma_layout, operand_index=0, k_width=2))
+            fb1 = gl.convert_layout(gl.load(fb_ptr + offs_k_b * N + offs_n),
+                                    gl.DotOperandLayout(parent=mma_layout, operand_index=1, k_width=2))
+            fc = gl.convert_layout(gl.load(fc_ptr + offs_m * N + offs_n), mma_layout)
+            facc = gl.ppu.ppu0010.mma_v1(fb, fb1, fc)
+            gl.store(fout_ptr + offs_m * N + offs_n, gl.convert_layout(facc, blocked))
         a1_raw = gl.load(a1_ptr + offs_m * K + offs_k_a)
         b1_raw = gl.load(b1_ptr + offs_k_b * N + offs_n)
         k_width: gl.constexpr = max(
@@ -3623,31 +3640,155 @@ def test_ppu_mma_chained(device, type_a, num_warps, fresh_knobs):
         acc1 = gl.ppu.ppu0010.mma_v1(a1, b1, c1)
         acc1 = acc1.to(a1_raw.type.element_ty)
         a2 = gl.convert_layout(acc1, gl.DotOperandLayout(parent=mma_layout, operand_index=0, k_width=k_width))
-        b2 = gl.convert_layout(gl.load(b2_ptr + offs_k_b * N + offs_n),
-                               gl.DotOperandLayout(parent=mma_layout, operand_index=1, k_width=k_width))
+        if TYPE_A == "i8":
+            # B loaded from shared memory triggers MarkChainedDot on the i8 convert.
+            b2_raw = gl.load(b2_ptr + offs_k_b * N + offs_n)
+            smem_b = gl.allocate_shared_memory(b2_raw.type.element_ty, [K, N], smem_layout)
+            smem_b.store(gl.convert_layout(b2_raw, blocked))
+            b2 = smem_b.load(gl.DotOperandLayout(parent=mma_layout, operand_index=1, k_width=k_width))
+        else:
+            b2 = gl.convert_layout(gl.load(b2_ptr + offs_k_b * N + offs_n),
+                                   gl.DotOperandLayout(parent=mma_layout, operand_index=1, k_width=k_width))
         c2 = gl.convert_layout(gl.load(c2_ptr + offs_m * N + offs_n), mma_layout)
         acc2 = gl.ppu.ppu0010.mma_v1(a2, b2, c2)
         gl.store(out_ptr + offs_m * N + offs_n, gl.convert_layout(acc2, blocked))
 
     rs = np.random.RandomState(0)
-    a1_bits = _random_float_bits(rs, (M, K), type_a)
-    b1_bits = _random_float_bits(rs, (K, N), type_a)
-    c1_bits = _random_float_bits(rs, (M, N), "f32")
-    b2_bits = _random_float_bits(rs, (K, N), type_a)
-    c2_bits = _random_float_bits(rs, (M, N), "f32")
+    if type_a == "i8":
+        a1 = rs.randint(-128, 128, (M, K)).astype(np.int8)
+        b1 = rs.randint(-128, 128, (K, N)).astype(np.int8)
+        c1 = rs.randint(-100000, 100000, (M, N)).astype(np.int32)
+        b2 = rs.randint(-128, 128, (K, N)).astype(np.int8)
+        c2 = rs.randint(-100000, 100000, (M, N)).astype(np.int32)
+        acc1 = a1.astype(np.int32) @ b1.astype(np.int32) + c1
+        exp = acc1.astype(np.int8).astype(np.int32) @ b2.astype(np.int32) + c2
+        out = torch.empty((M, N), device="cuda", dtype=torch.int32)
+        a1w, b1w, c1w, b2w, c2w = (torch.tensor(t, device="cuda") for t in (a1, b1, c1, b2, c2))
+        outw = out
+    else:
+        a1_bits = _random_float_bits(rs, (M, K), type_a)
+        b1_bits = _random_float_bits(rs, (K, N), type_a)
+        c1_bits = _random_float_bits(rs, (M, N), "f32")
+        b2_bits = _random_float_bits(rs, (K, N), type_a)
+        c2_bits = _random_float_bits(rs, (M, N), "f32")
+        acc1_bits = _mm_payload_bits(a1_bits, b1_bits, c1_bits, type_a, type_a, "f32")
+        acc1_cast = _cast_float_bits(acc1_bits, "f32", type_a)
+        exp = _mm_payload_bits(acc1_cast, b2_bits, c2_bits, type_a, type_a, "f32")
+        _, a1w = _as_float_bits_tensor(a1_bits, type_a)
+        _, b1w = _as_float_bits_tensor(b1_bits, type_a)
+        _, c1w = _as_float_bits_tensor(c1_bits, "f32")
+        _, b2w = _as_float_bits_tensor(b2_bits, type_a)
+        _, c2w = _as_float_bits_tensor(c2_bits, "f32")
+        out, outw = _as_float_bits_tensor(np.empty((M, N), dtype=_float_dtype_info("f32")[2]), "f32")
 
-    acc1_bits = _mm_payload_bits(a1_bits, b1_bits, c1_bits, type_a, type_a, "f32")
-    acc1_cast = _cast_float_bits(acc1_bits, "f32", type_a)
-    exp_bits = _mm_payload_bits(acc1_cast, b2_bits, c2_bits, type_a, type_a, "f32")
+    f_bits = _random_float_bits(rs, (M, K), "f16")
+    fb_bits = _random_float_bits(rs, (K, N), "f16")
+    fc_bits = _random_float_bits(rs, (M, N), "f32")
+    exp_f_bits = _mm_payload_bits(f_bits, fb_bits, fc_bits, "f16", "f16", "f32")
+    _, fw = _as_float_bits_tensor(f_bits, "f16")
+    _, fbw = _as_float_bits_tensor(fb_bits, "f16")
+    _, fcw = _as_float_bits_tensor(fc_bits, "f32")
+    fout, foutw = _as_float_bits_tensor(np.empty((M, N), dtype=_float_dtype_info("f32")[2]), "f32")
 
-    _, a1w = _as_float_bits_tensor(a1_bits, type_a)
-    _, b1w = _as_float_bits_tensor(b1_bits, type_a)
-    _, c1w = _as_float_bits_tensor(c1_bits, "f32")
-    _, b2w = _as_float_bits_tensor(b2_bits, type_a)
-    _, c2w = _as_float_bits_tensor(c2_bits, "f32")
-    out, outw = _as_float_bits_tensor(np.empty((M, N), dtype=_float_dtype_info("f32")[2]), "f32")
-
-    kernel[(1, )](a1w, b1w, c1w, b2w, c2w, outw, M=M, N=N, K=K, NUM_WARPS=num_warps, THREADS_PER_WARP=THREADS_PER_WARP,
+    kernel[(1, )](a1w, b1w, c1w, b2w, c2w, outw, fw, fbw, fcw, foutw, M=M, N=N, K=K, NUM_WARPS=num_warps,
+                  THREADS_PER_WARP=THREADS_PER_WARP, TYPE_A=type_a, FPSAN=instrumentation_mode == "fpsan",
                   num_warps=num_warps)
 
-    _assert_payload_equal(out, exp_bits)
+    if type_a == "i8":
+        if instrumentation_mode == "fpsan":
+            _assert_payload_equal(fout, exp_f_bits)
+        assert torch.equal(out, torch.tensor(exp, device="cuda", dtype=torch.int32))
+    else:
+        _assert_payload_equal(out, exp)
+
+
+@pytest.mark.skipif(not is_ppu_0010(), reason="Requires PPU0010 MMA-to-dot conversion")
+@pytest.mark.parametrize("type_a", ["f16", "bf16"])
+@pytest.mark.parametrize("unembed_inputs", [False, True])
+@pytest.mark.parametrize("num_warps", [1, 4])
+def test_ppu_mma_convert_payload(device, type_a, unembed_inputs, num_warps, fresh_knobs):
+    _require_cuda_backend(device)
+    fresh_knobs.compilation.instrumentation_mode = "fpsan"
+    M, N, K = 128, 64, 64
+
+    @gluon.jit
+    def kernel(a_ptr, b_ptr, c_ptr, out_ptr, M: gl.constexpr, N: gl.constexpr, K: gl.constexpr, NUM_WARPS: gl.constexpr,
+               THREADS_PER_WARP: gl.constexpr, DTYPE: gl.constexpr, UNEMBED: gl.constexpr):
+        blocked: gl.constexpr = gl.BlockedLayout([1, 1], [THREADS_PER_WARP, 1], [NUM_WARPS, 1], [1, 0])
+        mma: gl.constexpr = gl.ppu.PPUMMADistributedLayout(version=[1, 0], warps_per_cta=[NUM_WARPS, 1],
+                                                           instr_shape=[16, 16], vec_size=1)
+        m = gl.arange(0, M, layout=gl.SliceLayout(1, blocked))[:, None]
+        n = gl.arange(0, N, layout=gl.SliceLayout(0, blocked))[None, :]
+        ka = gl.arange(0, K, layout=gl.SliceLayout(0, blocked))[None, :]
+        kb = gl.arange(0, K, layout=gl.SliceLayout(1, blocked))[:, None]
+        a = gl.load(gl.convert_layout(a_ptr + m * K + ka, mma))
+        b = gl.load(b_ptr + kb * N + n)
+        c = gl.load(c_ptr + m * N + n)
+        if UNEMBED:
+            a = gl.fpsan.unembed(a, DTYPE)
+            b = gl.fpsan.unembed(b, DTYPE)
+            c = gl.fpsan.unembed(c, gl.float32)
+        a = gl.convert_layout(a, gl.DotOperandLayout(parent=mma, operand_index=0, k_width=2))
+        b = gl.convert_layout(b, gl.DotOperandLayout(parent=mma, operand_index=1, k_width=2))
+        c = gl.convert_layout(c, mma)
+        out = gl.ppu.ppu0010.mma_v1(a, b, c)
+        gl.store(out_ptr + m * N + n, gl.convert_layout(out, blocked))
+
+    rs = np.random.RandomState(0)
+    a_bits = _random_float_bits(rs, (M, K), type_a)
+    b_bits = _random_float_bits(rs, (K, N), type_a)
+    c_bits = _random_float_bits(rs, (M, N), "f32")
+    expected = _mm_payload_bits(a_bits, b_bits, c_bits, type_a, type_a, "f32")
+    inputs = []
+    for bits, dtype in [(a_bits, type_a), (b_bits, type_a), (c_bits, "f32")]:
+        if unembed_inputs:
+            bytewidth = _float_dtype_info(dtype)[0] // 8
+            payload = _mix_float_bits(bits, dtype).astype(f"u{bytewidth}").view(f"i{bytewidth}")
+            inputs.append(torch.tensor(payload, device="cuda"))
+        else:
+            inputs.append(_as_float_bits_tensor(bits, dtype)[1])
+    out, outw = _as_float_bits_tensor(np.empty((M, N), dtype=np.int32), "f32")
+    compiled = kernel[(1, )](*inputs, outw, M=M, N=N, K=K, NUM_WARPS=num_warps, THREADS_PER_WARP=THREADS_PER_WARP,
+                             DTYPE=gl.float16 if type_a == "f16" else gl.bfloat16, UNEMBED=unembed_inputs,
+                             num_warps=num_warps)
+    assert "ppu.mma.sync" not in compiled.asm["llir"]
+    if unembed_inputs:
+        assert "experimental_fpsan_embed" not in compiled.asm["ttgir"]
+        assert "experimental_fpsan_unembed" in compiled.asm["ttgir"]
+    _assert_payload_equal(out, expected)
+
+
+@pytest.mark.skipif(not is_ppu_0010(), reason="Requires PPU0010 MMA-to-dot conversion")
+@pytest.mark.parametrize("type_a", ["f16", "bf16"])
+@pytest.mark.parametrize("num_warps", [1, 4])
+def test_ppu_mma_convert_payload_marker_free(device, type_a, num_warps, fresh_knobs):
+    # unembed -> convert_layout -> embed canonicalizes to a pure integer layout
+    # conversion with no FpSan markers left. The lowering must still avoid the
+    # fp16/bf16 transformation matrix, which corrupts integer payloads.
+    _require_cuda_backend(device)
+    fresh_knobs.compilation.instrumentation_mode = "fpsan"
+    M, K = 128, 64
+
+    @gluon.jit
+    def kernel(x_ptr, y_ptr, M: gl.constexpr, K: gl.constexpr, NUM_WARPS: gl.constexpr, DTYPE: gl.constexpr):
+        blocked: gl.constexpr = gl.BlockedLayout([1, 1], [32, 1], [NUM_WARPS, 1], [1, 0])
+        mma: gl.constexpr = gl.ppu.PPUMMADistributedLayout(version=[1, 0], warps_per_cta=[NUM_WARPS, 1],
+                                                           instr_shape=[16, 16], vec_size=1)
+        dot: gl.constexpr = gl.DotOperandLayout(parent=mma, operand_index=0, k_width=2)
+        m = gl.arange(0, M, layout=gl.SliceLayout(1, blocked))[:, None]
+        k = gl.arange(0, K, layout=gl.SliceLayout(0, blocked))[None, :]
+        offs = m * K + k
+        x = gl.load(gl.convert_layout(x_ptr + offs, mma))
+        x = gl.fpsan.unembed(x, DTYPE)
+        y = gl.convert_layout(x, dot)
+        y = gl.fpsan.embed(y)
+        gl.store(gl.convert_layout(y_ptr + offs, dot), y)
+
+    x = torch.arange(-4096, 4096, dtype=torch.int16, device="cuda").reshape(M, K)
+    y = torch.empty_like(x)
+    compiled = kernel[(1, )](x, y, M=M, K=K, NUM_WARPS=num_warps, DTYPE=gl.float16 if type_a == "f16" else gl.bfloat16,
+                             num_warps=num_warps)
+    assert "experimental_fpsan_embed" not in compiled.asm["ttgir"]
+    assert "experimental_fpsan_unembed" not in compiled.asm["ttgir"]
+    assert "ppu.mma.sync" not in compiled.asm["llir"]
+    torch.testing.assert_close(x, y, rtol=0, atol=0)

@@ -35,7 +35,8 @@ namespace ppu {
 void populateConvertLayoutOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                            const TargetInfo &targetInfo,
                                            RewritePatternSet &patterns,
-                                           PatternBenefit benefit);
+                                           PatternBenefit benefit,
+                                           bool isFpSanInstrumented);
 
 void populateMemoryOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                     const TargetInfo &targetInfo,
