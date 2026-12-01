@@ -747,6 +747,7 @@ class JITFunction(JITCallable, KernelInterface[T]):
         # specialization is list[tuple[str, Any]], where first element of tuple is
         # the type and the second parameter is the 'specialization' value.
         bound_args, specialization, options = binder(*args, **kwargs)
+        options = backend.get_cache_key_options(options)
 
         # add a cache field to the kernel specializations for kernel specific
         # pass pipelines
@@ -759,6 +760,7 @@ class JITFunction(JITCallable, KernelInterface[T]):
 
         # Kernel is not cached; we have to compile.
         if kernel is None:
+            kwargs.update(options)
             if self.ppu_hint in ('fwd', 'bwd'):
                 kwargs['ppu_hint'] = self.ppu_hint
             options, signature, constexprs, attrs = self._pack_args(backend, kwargs, bound_args, specialization,

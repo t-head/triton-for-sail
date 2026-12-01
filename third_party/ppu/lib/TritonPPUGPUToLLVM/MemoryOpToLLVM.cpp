@@ -191,6 +191,10 @@ lowerPPULdMatrixSwzl(Location loc, RankedTensorType tensorTy,
   auto shape = tensorTy.getShape();
   // Restrict the initial path to the full-panel geometry validated on PPU0015.
   int panelCols = *swizzledBytes * 8 / bitwidth;
+  // Fixed bulk strides require a panel-wide physical row, including sliced roots.
+  if (isa<SwizzledSharedEncodingAttr>(memDescType.getEncoding()) &&
+      memDescType.getAllocShape().back() != panelCols)
+    return std::nullopt;
   if (shape.size() != 2 || shape[0] < 32 || shape[0] % 16 != 0 ||
       shape[1] < panelCols || shape[1] % (2 * rowElements) != 0 ||
       (transpose && dotEnc.getOpIdx() == 1 && shape[1] > 64) ||

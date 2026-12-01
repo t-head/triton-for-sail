@@ -37,6 +37,9 @@ class BaseBackend(metaclass=ABCMeta):
         """Returns a unique identifier for this backend"""
         raise NotImplementedError
 
+    def get_cache_key_options(self, options: dict) -> dict:
+        return options
+
     @abstractmethod
     def parse_options(self, options: dict) -> object:
         """

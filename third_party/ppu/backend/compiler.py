@@ -226,7 +226,16 @@ class PPUBackend(BaseBackend):
         super().__init__(target)
         self.binary_ext = "hgbin"
 
+    def get_cache_key_options(self, opts):
+        args = dict(opts)
+        args["arch"] = args.get("arch") or knobs.runtime.override_arch or f"sm{self.target.arch}"
+        if args.get("enable_tix_ldmatrix_swzl") is None:
+            requested = knobs.ppu.enable_tix_ldmatrix_swzl
+            args["enable_tix_ldmatrix_swzl"] = self._parse_arch(args["arch"]) == 89 if requested is None else requested
+        return args
+
     def parse_options(self, opts) -> Any:
+        opts = self.get_cache_key_options(opts)
         # Enable debug mode for ConSan, so device-side assertions are not optimized out
         if "instrumentation_mode" in opts and opts["instrumentation_mode"] == "consan":
             opts["debug"] = True

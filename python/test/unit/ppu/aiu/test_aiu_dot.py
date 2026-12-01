@@ -401,6 +401,69 @@ def _run_aiu_route(a, b, num_warps, block_k=None, num_stages=1, enable_tix=False
     return c, compiled.asm['llir']
 
 
+def test_aiu_default_bulk_mixed_wide_panel(monkeypatch):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('default bulk reader requires PPU0015')
+    monkeypatch.delenv('TRITON_PPU_ENABLE_TIX_LDMATRIX_SWZL', raising=False)
+    m = n = 128
+    k = 256
+    a = torch.arange(m * k, device='cuda', dtype=torch.int32).remainder(5).sub(2).half().reshape(m, k)
+    b = torch.arange(k * n, device='cuda', dtype=torch.int32).remainder(5).sub(2).half().reshape(k, n)
+    c = torch.empty((m, n), device='cuda', dtype=torch.float16)
+    compiled = matmul_kernel_aiu_mixed_load[(4, 1, 1)](
+        a, b, c, *a.stride(), *b.stride(), *c.stride(), m, n, k, 64, 64, 128,
+        num_warps=1, num_stages=2)
+    torch.cuda.synchronize()
+    reference = torch.matmul(a.cpu().int(), b.cpu().int()).half()
+    assert torch.equal(c.cpu(), reference)
+    assert compiled.metadata.enable_tix_ldmatrix_swzl is True
+    assert 'ppu.ldmatrix.sync.aligned' in compiled.asm['llir']
+    assert 'ppu.ldmatrix.swzl.sync.bulk.tensor' in compiled.asm['llir']
+
+
+@pytest.mark.parametrize('size,num_warps', [(32, 1), (64, 4)])
+def test_aiu_default_bulk_environment_cache(monkeypatch, size, num_warps):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('default bulk reader requires PPU0015')
+    monkeypatch.delenv('TRITON_PPU_ENABLE_TIX_LDMATRIX_SWZL', raising=False)
+    values = torch.arange(size * size, device='cuda', dtype=torch.int32).remainder(5) - 2
+    a = values.half().reshape(size, size)
+    b = values.flip(0).half().reshape(size, size)
+    c = torch.empty_like(a)
+    reference = torch.matmul(a.cpu().int(), b.cpu().int()).half()
+
+    def launch(**options):
+        c.fill_(float('nan'))
+        compiled = matmul_kernel_aiu[(1, 1, 1)](
+            a, b, c, *a.stride(), *b.stride(), *c.stride(), size, size, size, size, size, size,
+            num_warps=num_warps, num_stages=1, **options)
+        torch.cuda.synchronize()
+        assert torch.equal(c.cpu(), reference)
+        return compiled
+
+    default = launch()
+    assert default.metadata.enable_tix_ldmatrix_swzl is True
+    assert default.metadata.swzl_bulk_reader == 0
+    assert 'ldmatrix.swzl.sync.bulk.tensor' in default.asm['llir']
+    explicit = launch(enable_tix_ldmatrix_swzl=True, swzl_bulk_reader=0)
+    assert explicit.asm['hgbin'] == default.asm['hgbin']
+    assert explicit.asm['ttgir'] == default.asm['ttgir']
+
+    monkeypatch.setenv('TRITON_PPU_ENABLE_TIX_LDMATRIX_SWZL', '0')
+    ordinary = launch()
+    assert ordinary.metadata.enable_tix_ldmatrix_swzl is False
+    assert 'ppu.ldmatrix.sync.aligned' in ordinary.asm['llir']
+    assert 'ldmatrix.swzl.sync.bulk.tensor' not in ordinary.asm['llir']
+    assert ordinary.asm['ttgir'] == default.asm['ttgir']
+    writer_ops = lambda compiled: sorted(re.findall(r'ppu\.cp\.async\.aiu[.a-zA-Z0-9_]+', compiled.asm['llir']))
+    assert writer_ops(ordinary) == writer_ops(default)
+    monkeypatch.setenv('TRITON_PPU_ENABLE_TIX_LDMATRIX_SWZL', '1')
+    restored = launch()
+    assert restored is default
+    forced_ordinary = launch(enable_tix_ldmatrix_swzl=False)
+    assert forced_ordinary.asm['hgbin'] == ordinary.asm['hgbin']
+
+
 @pytest.mark.parametrize('size,num_warps', [
     (16, 1),
     (32, 1),
