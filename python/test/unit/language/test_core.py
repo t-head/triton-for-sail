@@ -442,6 +442,75 @@ def test_bin_op(dtype_x, dtype_y, op, num_ctas, device):
             test_broadcast=(op != "%"), x_low=x_low, x_high=x_high, filter_y=filter_y, test_scalar=not skip_scalar_test)
 
 
+@pytest.mark.skipif(not is_ppu(), reason="Requires PPU")
+def test_masked_srem_expansion(device):
+
+    # The rotate/dot layout makes SLP widen partial remainder vectors with llvm.masked.srem.
+    @triton.jit
+    def kernel(x_ptr, w_ptr, lam_ptr, out_ptr, n, M: tl.constexpr, BR: tl.constexpr):
+        o_t = tl.arange(0, BR)
+        o_m = tl.arange(0, M)
+        mask_t = o_t < n
+        x = tl.load(x_ptr + o_t[:, None] * M + o_m[None, :], mask=mask_t[:, None], other=0.0).to(tl.float32)
+        lam = tl.load(lam_ptr + o_t, mask=mask_t, other=0.0)
+        period: tl.constexpr = M - 1
+        o_even = 2 * tl.arange(0, M // 2)
+        pair_i = (o_even // 2).to(tl.int32)
+        whole = tl.floor(lam[:, None])
+        fraction = lam[:, None] - whole
+        whole_mod = whole.to(tl.int32) % period
+        whole_mod = tl.where(whole_mod < 0, whole_mod + period, whole_mod)
+        coordinate = ((whole_mod * pair_i[None, :]) % period).to(tl.float32)
+        coordinate += fraction * pair_i[None, :].to(tl.float32)
+        coordinate = tl.where(coordinate > period * 0.5, coordinate - period, coordinate)
+        angle = coordinate * (6.283185307179586 / period)
+        c = tl.cos(angle)
+        s = tl.sin(angle)
+        x_even, x_odd = tl.split(tl.reshape(x, (BR, M // 2, 2)))
+        z = tl.reshape(tl.join(c * x_even - s * x_odd, s * x_even + c * x_odd), (BR, M))
+        z = tl.where(mask_t[:, None], z, 0.0)
+        w = tl.load(w_ptr + o_m[:, None] * M + o_m[None, :])
+        u = tl.dot(z.to(tl.float16), tl.trans(w))
+        u_even, u_odd = tl.split(tl.reshape(u, (BR, M // 2, 2)))
+        y = tl.reshape(tl.join(c * u_even + s * u_odd, -s * u_even + c * u_odd), (BR, M))
+        tl.store(out_ptr + o_t[:, None] * M + o_m[None, :], y, mask=mask_t[:, None])
+
+    M, BR, n = 128, 16, 12
+    torch.manual_seed(0)
+    x = torch.randn((BR, M), device=device, dtype=torch.float16)
+    w = torch.randn((M, M), device=device, dtype=torch.float16) * 0.01
+    lam = torch.linspace(-3.5, 4.5, BR, device=device, dtype=torch.float32)
+    out = torch.empty((BR, M), device=device, dtype=torch.float32)
+    compiled = kernel[(1, )](x, w, lam, out, n, M=M, BR=BR, num_warps=2)
+    assert re.search(r"\bcall\b[^\n]*@llvm\.masked\.[su](?:div|rem)\.", compiled.asm["llir"]) is None
+
+    x_ref = x.cpu().numpy().astype(np.float32)
+    x_ref[n:] = 0
+    lam_ref = lam.cpu().numpy().copy()
+    lam_ref[n:] = 0
+    period = M - 1
+    pair_i = np.arange(M // 2, dtype=np.int32)
+    whole = np.floor(lam_ref[:, None])
+    fraction = lam_ref[:, None] - whole
+    whole_mod = np.fmod(whole.astype(np.int32), period)
+    whole_mod = np.where(whole_mod < 0, whole_mod + period, whole_mod)
+    coordinate = np.fmod(whole_mod * pair_i[None, :], period).astype(np.float32)
+    coordinate += fraction * pair_i[None, :].astype(np.float32)
+    coordinate = np.where(coordinate > period * 0.5, coordinate - period, coordinate)
+    angle = coordinate * np.float32(6.283185307179586 / period)
+    c = np.cos(angle)
+    s = np.sin(angle)
+    x_pairs = x_ref.reshape(BR, M // 2, 2)
+    x_even, x_odd = x_pairs[..., 0], x_pairs[..., 1]
+    z = np.stack((c * x_even - s * x_odd, s * x_even + c * x_odd), axis=-1).reshape(BR, M)
+    z[n:] = 0
+    u = z.astype(np.float16).astype(np.float32) @ w.cpu().numpy().astype(np.float32).T
+    u_pairs = u.reshape(BR, M // 2, 2)
+    u_even, u_odd = u_pairs[..., 0], u_pairs[..., 1]
+    expected = np.stack((c * u_even + s * u_odd, -s * u_even + c * u_odd), axis=-1).reshape(BR, M)
+    np.testing.assert_allclose(out.cpu().numpy()[:n], expected[:n], rtol=1e-3, atol=1e-3)
+
+
 def test_bfloat16_mul_rounds_to_nearest_even(device):
     # A bf16 multiply has to round to nearest even. Hardware multiply-accumulate
     # instructions that write a bf16 result may truncate instead, which is off by
