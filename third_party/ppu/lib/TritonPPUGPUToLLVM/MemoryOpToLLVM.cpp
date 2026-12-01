@@ -735,18 +735,10 @@ public:
         LLVM::PPU::getStrides(smemObj, srcTy, loc, rewriter).size(),
         b.i32_val(0)};
 
-    auto plan = PPUAIUPlan::fromLegacy(srcTy, lookupNumWarps(op));
-    if (!plan)
-      return op.emitError()
-             << "invalid AIU plan: " << llvm::toString(plan.takeError());
-    auto layout = plan->toSharedPhysicalLayout(*op.getContext());
-    if (!layout)
-      return op.emitError() << "invalid AIU physical layout: "
-                            << llvm::toString(layout.takeError());
     DenseMap<unsigned, Value> sharedPtrs;
     sharedPtrs = LLVM::PPU::getAIUSwizzledSharedPtrs(
         loc, targetInfo, outVec, dstTy, srcTy, srcSharedLayout, elemTy, smemObj,
-        rewriter, offsetVals, &*layout);
+        rewriter, offsetVals);
 
     assert(outElems % minVec == 0 && "Unexpected number of elements");
     unsigned numVecs = outElems / minVec;

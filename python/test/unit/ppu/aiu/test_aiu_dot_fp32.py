@@ -129,6 +129,8 @@ def test_aiu_matmul_fp32(monkeypatch, num_stages, M, N, K, BLOCK_M, BLOCK_N, BLO
 
 @pytest.mark.parametrize('swzl_bulk_reader', [0, 1, 2, 3, 4, 5, 6])
 def test_aiu_fp32_swzl_bulk_reader(swzl_bulk_reader):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('bulk SWZL reader requires PPU0015')
     matmul_kernel_aiu_fp32.device_caches.clear()
     m = n = k = 64
     a = torch.arange(m * k, device='cuda', dtype=torch.int32).remainder(5).sub(2).float().reshape(m, k)

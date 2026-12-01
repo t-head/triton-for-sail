@@ -133,6 +133,8 @@ def matmul_kernel_aiu_fp32_transpose(A_ptr, B_ptr, C_ptr, M, N, K, stride_am, st
 
 @pytest.mark.parametrize('swzl_bulk_reader', [0, 1, 2, 3, 4, 5, 6])
 def test_aiu_fp32_transpose_swzl_bulk_reader(swzl_bulk_reader):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('bulk SWZL reader requires PPU0015')
     matmul_kernel_aiu_fp32_transpose.device_caches.clear()
     m = n = k = 64
     a = torch.arange(k * m, device='cuda', dtype=torch.int32).remainder(5).sub(2).float().reshape(k, m)

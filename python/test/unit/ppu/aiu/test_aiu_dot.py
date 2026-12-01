@@ -483,7 +483,8 @@ def test_aiu_ldmatrix_ordinary_exact(size, num_warps):
     assert 'ppu.ldmatrix.sync.aligned' in ordinary_llir
     assert 'ldmatrix.swzl.sync.bulk.tensor' not in ordinary_llir
     ordinary_global = next(line for line in ordinary_llir.splitlines() if '@global_smem =' in line)
-    assert 'align 128' in ordinary_global
+    alignment = 128 if torch.cuda.get_device_capability() == (8, 9) else 16
+    assert f'align {alignment}' in ordinary_global
     assert torch.equal(ordinary_c.cpu(), reference)
     assert torch.equal(final_c, ordinary_c)
     assert final_llir == ordinary_llir
@@ -492,6 +493,8 @@ def test_aiu_ldmatrix_ordinary_exact(size, num_warps):
 @pytest.mark.parametrize('size,num_warps', [(32, 1), (64, 4)])
 @pytest.mark.parametrize('swzl_bulk_reader', [0, 1, 2, 3, 4, 5, 6])
 def test_aiu_standard_tix_exact(size, num_warps, swzl_bulk_reader):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('bulk SWZL reader requires PPU0015')
     values = torch.arange(size * size, device='cuda', dtype=torch.int32).remainder(5) - 2
     a = values.to(torch.float16).reshape(size, size)
     b = values.flip(0).to(torch.float16).reshape(size, size)
@@ -509,6 +512,8 @@ def test_aiu_standard_tix_exact(size, num_warps, swzl_bulk_reader):
 
 @pytest.mark.parametrize('swzl_bulk_reader', [0, 1, 2, 3, 4, 5, 6])
 def test_aiu_factor2_tix_exact(swzl_bulk_reader):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('bulk SWZL reader requires PPU0015')
     size = 16
     values = torch.arange(size * size, device='cuda', dtype=torch.int32).remainder(5) - 2
     a = values.to(torch.float16).reshape(size, size)
@@ -524,6 +529,8 @@ def test_aiu_factor2_tix_exact(swzl_bulk_reader):
 
 @pytest.mark.parametrize('swzl_bulk_reader', [0, 1, 2, 3, 4, 5, 6])
 def test_aiu_multichannel_tix_exact(swzl_bulk_reader):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('bulk SWZL reader requires PPU0015')
     a = torch.arange(64 * 128, device='cuda', dtype=torch.int32).remainder(5).sub(2).half().reshape(64, 128)
     b = torch.arange(128 * 64, device='cuda', dtype=torch.int32).remainder(5).sub(2).flip(0).half().reshape(128, 64)
     reference = torch.matmul(a.cpu().to(torch.int32), b.cpu().to(torch.int32)).to(torch.float16)
@@ -536,6 +543,8 @@ def test_aiu_multichannel_tix_exact(swzl_bulk_reader):
 
 
 def test_aiu_swzl_packet_decomposition_and_reuse():
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('bulk SWZL reader requires PPU0015')
     a = torch.arange(64 * 128, device='cuda', dtype=torch.int32).remainder(5).sub(2).half().reshape(64, 128)
     b = torch.arange(128 * 64, device='cuda', dtype=torch.int32).remainder(5).sub(2).flip(0).half().reshape(128, 64)
     reference = torch.matmul(a.cpu().to(torch.int32), b.cpu().to(torch.int32)).to(torch.float16)
@@ -575,6 +584,8 @@ def test_aiu_ldmatrix_ordinary_pipeline(size, num_warps, block_k, num_stages):
 
 @pytest.mark.parametrize('swzl_bulk_reader', [0, 1, 2, 3, 4, 5, 6])
 def test_aiu_tix_pipeline_forces_outer_first(swzl_bulk_reader):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('bulk SWZL reader requires PPU0015')
     size = 64
     values = torch.arange(size * size, device='cuda', dtype=torch.int32).remainder(5) - 2
     a = values.to(torch.float16).reshape(size, size)
