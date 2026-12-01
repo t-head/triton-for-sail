@@ -18,9 +18,9 @@ def enable_diagnostics_context(value):
 
 
 def test_mma_remark(capfd, fresh_triton_cache):
-    if is_hip():
-        pytest.skip("CUDA specific test")
-    if is_cuda() or is_ppu():
+    if is_hip() or is_ppu():
+        pytest.skip("NVIDIA CUDA specific test")
+    if is_cuda():
         capability = torch.cuda.get_device_capability()
         if capability[0] != 9:
             pytest.skip("Requires sm = 90 to run")
