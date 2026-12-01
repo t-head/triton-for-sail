@@ -11,7 +11,6 @@ from triton.backends.ppu import compiler as ppu_compiler
 from triton.backends.ppu.compiler import HGGCOptions, PPUBackend
 from triton.runtime.jit import JITFunction, KernelParam, compute_cache_key, create_function_from_signature
 
-
 READER_ENV = "TRITON_PPU_ENABLE_TIX_LDMATRIX_SWZL"
 READER_OPTION = "enable_tix_ldmatrix_swzl"
 
@@ -108,7 +107,7 @@ def test_explicit_reader_boolean_wins_over_environment(capability, env_value, ex
     (80, None, "sm89", "sm89", True),
 ])
 def test_reader_default_uses_resolved_architecture(capability, override_arch, explicit_arch, expected_arch, expected,
-                                                 reader_knobs, make_backend):
+                                                   reader_knobs, make_backend):
     reader_knobs.runtime.override_arch = override_arch
     backend = make_backend(capability)
     raw = {"arch": explicit_arch, READER_OPTION: None}
@@ -239,8 +238,9 @@ def test_decorator_hint_keeps_precedence_over_launch_options(launch_hint, monkey
 
     jit_module = importlib.import_module('triton.runtime.jit')
     backend, binder, params = cpu_binder
-    monkeypatch.setattr(jit_module, 'driver', SimpleNamespace(active=SimpleNamespace(
-        get_current_device=lambda: 0, get_current_stream=lambda device: 0)))
+    monkeypatch.setattr(
+        jit_module, 'driver',
+        SimpleNamespace(active=SimpleNamespace(get_current_device=lambda: 0, get_current_stream=lambda device: 0)))
     captured = {}
 
     def capture_compile(key, signature, device, constexprs, options, attrs, warmup):
@@ -248,10 +248,10 @@ def test_decorator_hint_keeps_precedence_over_launch_options(launch_hint, monkey
         return None
 
     kernel = SimpleNamespace(debug=False, pre_run_hooks=[],
-                             device_caches={0: ({}, {}, backend.target, backend, binder)},
-                             ppu_hint='fwd', params=params, _do_compile=capture_compile)
+                             device_caches={0: ({}, {}, backend.target, backend, binder)}, ppu_hint='fwd',
+                             params=params, _do_compile=capture_compile)
     kernel._pack_args = MethodType(JITFunction._pack_args, kernel)
-    assert JITFunction.run(kernel, 16, grid=(1,), warmup=True, ppu_hint=launch_hint) is None
+    assert JITFunction.run(kernel, 16, grid=(1, ), warmup=True, ppu_hint=launch_hint) is None
     assert captured['hint'] == 'fwd'
 
 
@@ -261,10 +261,12 @@ def test_jit_run_packs_the_reader_boolean_used_for_its_cache_key(initial, later,
 
     jit_module = importlib.import_module("triton.runtime.jit")
     backend, binder, params = cpu_binder
-    monkeypatch.setattr(jit_module, "driver", SimpleNamespace(active=SimpleNamespace(
-        get_current_device=lambda: 0,
-        get_current_stream=lambda device: 0,
-    )))
+    monkeypatch.setattr(
+        jit_module, "driver",
+        SimpleNamespace(active=SimpleNamespace(
+            get_current_device=lambda: 0,
+            get_current_stream=lambda device: 0,
+        )))
     captured = {}
 
     def cache_key_then_change_environment(cache, specialization, options):
@@ -292,7 +294,7 @@ def test_jit_run_packs_the_reader_boolean_used_for_its_cache_key(initial, later,
     )
     kernel._pack_args = MethodType(JITFunction._pack_args, kernel)
     monkeypatch.setenv(READER_ENV, initial)
-    assert JITFunction.run(kernel, 16, grid=(1,), warmup=True, swzl_bulk_reader=6) is None
+    assert JITFunction.run(kernel, 16, grid=(1, ), warmup=True, swzl_bulk_reader=6) is None
     assert captured["cache_options"][READER_OPTION] is expected
     assert captured["parsed_options"].enable_tix_ldmatrix_swzl is expected
     assert captured["parsed_options"].swzl_bulk_reader == 6

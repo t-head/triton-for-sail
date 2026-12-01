@@ -410,9 +410,8 @@ def test_aiu_default_bulk_mixed_wide_panel(monkeypatch):
     a = torch.arange(m * k, device='cuda', dtype=torch.int32).remainder(5).sub(2).half().reshape(m, k)
     b = torch.arange(k * n, device='cuda', dtype=torch.int32).remainder(5).sub(2).half().reshape(k, n)
     c = torch.empty((m, n), device='cuda', dtype=torch.float16)
-    compiled = matmul_kernel_aiu_mixed_load[(4, 1, 1)](
-        a, b, c, *a.stride(), *b.stride(), *c.stride(), m, n, k, 64, 64, 128,
-        num_warps=1, num_stages=2)
+    compiled = matmul_kernel_aiu_mixed_load[(4, 1, 1)](a, b, c, *a.stride(), *b.stride(), *c.stride(), m, n, k, 64, 64,
+                                                       128, num_warps=1, num_stages=2)
     torch.cuda.synchronize()
     reference = torch.matmul(a.cpu().int(), b.cpu().int()).half()
     assert torch.equal(c.cpu(), reference)
@@ -434,9 +433,8 @@ def test_aiu_default_bulk_environment_cache(monkeypatch, size, num_warps):
 
     def launch(**options):
         c.fill_(float('nan'))
-        compiled = matmul_kernel_aiu[(1, 1, 1)](
-            a, b, c, *a.stride(), *b.stride(), *c.stride(), size, size, size, size, size, size,
-            num_warps=num_warps, num_stages=1, **options)
+        compiled = matmul_kernel_aiu[(1, 1, 1)](a, b, c, *a.stride(), *b.stride(), *c.stride(), size, size, size, size,
+                                                size, size, num_warps=num_warps, num_stages=1, **options)
         torch.cuda.synchronize()
         assert torch.equal(c.cpu(), reference)
         return compiled
