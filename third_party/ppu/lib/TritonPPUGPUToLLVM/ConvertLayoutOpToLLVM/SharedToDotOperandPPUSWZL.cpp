@@ -26,6 +26,7 @@
 #include "Utility.h"
 #include "mlir/Support/LLVM.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "llvm/ADT/DenseMap.h"
 
 using namespace mlir;
 
@@ -34,9 +35,10 @@ using ::mlir::LLVM::delinearize;
 using ::mlir::triton::gpu::DotOperandEncodingAttr;
 using ::mlir::triton::gpu::getShapePerCTA;
 using ::mlir::triton::gpu::MemDescType;
-using ::mlir::triton::gpu::PPUAIUSharedEncodingAttr;
+using ::mlir::triton::gpu::SharedLinearEncodingAttr;
+using ::mlir::triton::gpu::SharedPhysicalLayout;
 
-namespace SharedToDotOperandPPUAIUV2 {
+namespace SharedToDotOperandPPUSWZL {
 
 std::tuple<Value, Value, Value, Value>
 loadX4(ConversionPatternRewriter &rewriter, Location loc, Value smemBase,
@@ -138,19 +140,25 @@ std::function<void(int, int, int)> getLoadMatrixFn(
     SmallVector<int> instrShape, SmallVector<int> matShape,
     SmallVector<Value> multiDimWarpId, Value lane, ValueTable &vals, bool isA,
     const LLVMTypeConverter *typeConverter, ConversionPatternRewriter &rewriter,
-    Location loc, ArrayRef<unsigned> aiuLoad) {
+    Location loc, bool decomposePackets, bool reuseGlobalOffsets) {
   auto shapePerCTA = getShapePerCTA(descTy);
   Type eltTy = descTy.getElementType();
   // We assumes that the input operand of Dot should be from shared layout.
   // TODO(Superjomn) Consider other layouts if needed later.
-  auto sharedLayout =
-      mlir::cast<PPUAIUSharedEncodingAttr>(descTy.getEncoding());
+  auto warpsPerCTA = mmaLayout.getWarpsPerCTA();
+  auto expectedLayout = SharedPhysicalLayout::fromSharedEncoding(descTy);
+  if (!expectedLayout)
+    llvm::report_fatal_error(
+        llvm::Twine(llvm::toString(expectedLayout.takeError())));
+  auto layout = std::make_shared<SharedPhysicalLayout>(*expectedLayout);
   const int elemBytes = descTy.getElementTypeBitWidth() / 8;
-  auto order = sharedLayout.getOrder();
+  auto order = mlir::triton::gpu::getOrder(descTy);
 
   int nPerWarp =
       std::max<int>(shapePerCTA[2] / mmaLayout.getWarpsPerCTA()[2], 16);
 
+  auto globalWCache = std::make_shared<DenseMap<unsigned, Value>>();
+  auto globalCCache = std::make_shared<DenseMap<unsigned, Value>>();
   // (a, b) is the coordinate.
   auto load = [=, &rewriter, &vals](int batch, int a, int b) {
     auto builder = TritonLLVMOpBuilder(loc, rewriter);
@@ -168,17 +176,7 @@ std::function<void(int, int, int)> getLoadMatrixFn(
     if (!isA)
       warpOff = warpNOff;
 
-    unsigned cubeC = aiuLoad[0];
-    unsigned cubeW = aiuLoad[1];
-    unsigned aiuWarpCopyC = aiuLoad[2];
-    unsigned aiuWarpCopyW = aiuLoad[3];
-    unsigned swizzledBytes = aiuLoad[4];
-    unsigned swizzledElems = swizzledBytes / elemBytes;
-    unsigned aiuFactor = swizzledElems / cubeC;
-
-    unsigned cubeElems = cubeC * cubeW;
-    unsigned cubeElemsPerCopy = cubeElems * aiuWarpCopyC * aiuWarpCopyW;
-    unsigned cubeCElemsPerCopy = cubeC * aiuWarpCopyC;
+    unsigned swizzledBytes = layout->swizzledBytes;
     unsigned replicaMN = a >> 1;
     unsigned replicaK = b >> 1;
     unsigned replicaMNElements = shapePerWarpM * warpsPerTile;
@@ -186,129 +184,88 @@ std::function<void(int, int, int)> getLoadMatrixFn(
     unsigned replicaMNOff = replicaMNElements * replicaMN;
     unsigned replicaKOff = replicaKElements * replicaK;
 
-    Value cube_w = builder.i32_val(cubeW);
-    Value warp_c = builder.i32_val(aiuWarpCopyC);
-
     auto smemObjOffsets = smemObj.getOffsets();
     Value smemBase = smemObj.getBase();
 
     auto needTrans = kOrder != order[0];
+    bool usePacketDecomposition = decomposePackets && isA && eltTy.isF16() &&
+                                  !needTrans && layout->swizzledBytes == 128;
     if (elemBytes == 1) {
       assert(!needTrans && "needTrans should be false for fp8 aiu");
     }
-    if (!needTrans) {
-      // In order to support prefetch, we update sememBase by smemObjOffsets
-      Value smemObjOffInnerCube =
-          builder.urem(smemObjOffsets[kOrder], builder.i32_val(swizzledElems));
-      Value smemObjOffInterCube = builder.mul(
-          builder.udiv(smemObjOffsets[kOrder], builder.i32_val(swizzledElems)),
-          builder.mul(cube_w, builder.i32_val(swizzledElems)));
-      Value smemObjOff = builder.add(smemObjOffInterCube, smemObjOffInnerCube);
-      smemBase = builder.gep(smemObj.getBase().getType(),
-                             smemObj.getBaseElemType(), smemBase, smemObjOff);
-
-      // w/x offset of the origin aiu load tile
-      Value tileWOff = builder.add(builder.i32_val(replicaMNOff), warpOff);
-      // operandA has no aiu instruciton copy split in W/X, only warpM split
-      // aiuWarpCopyIdxW is the orginal tile split
-      Value aiuWarpCopyIdxW = builder.udiv(tileWOff, cube_w);
-
-      // W/X offset inside of cube
-      tileWOff = builder.urem(tileWOff, cube_w);
-
-      // channel first iterated
-      Value shMemOffsetAIUWarpW =
-          builder.mul(aiuWarpCopyIdxW,
-                      builder.i32_val(cubeElems * aiuWarpCopyC * aiuFactor));
-
-      // c/z offset of the origin aiu load tile
-      Value tileCOff = builder.i32_val(replicaKOff);
-      // the instruction copy index for channel
-      Value copyIdx =
-          builder.udiv(tileCOff, builder.i32_val(cubeCElemsPerCopy));
-      // channel elements inside of copy
-      Value channelElemsInnerCopy =
-          builder.urem(tileCOff, builder.i32_val(cubeCElemsPerCopy));
-      // aiu copy WarpN index inside of an instruction copy
-      Value aiuWarpCopyIdxC =
-          builder.udiv(channelElemsInnerCopy, builder.i32_val(cubeC));
-
-      Value shMemOffsetCopy =
-          builder.mul(copyIdx, builder.i32_val(cubeElemsPerCopy));
-      Value shMemOffsetAIUWarpC =
-          builder.mul(aiuWarpCopyIdxC, builder.i32_val(cubeElems * aiuFactor));
-      Value shMemOffset =
-          builder.add(shMemOffsetCopy,
-                      builder.add(shMemOffsetAIUWarpW, shMemOffsetAIUWarpC));
-
-      shMemOffset = builder.add(
-          shMemOffset,
-          builder.mul(tileWOff, builder.i32_val(cubeC * aiuFactor)));
-
-      // channel offset inside of a cube
-      Value tileCOffInnerCube = builder.urem(tileCOff, builder.i32_val(cubeC));
-      shMemOffset = builder.add(shMemOffset, tileCOffInnerCube);
-
-      smemBase = builder.gep(smemObj.getBase().getType(),
-                             smemObj.getBaseElemType(), smemBase, shMemOffset);
-    } else {
-      // In order to support prefetch, we update sememBase by smemObjOffsets
-      Value smemObjOffInnerCube =
-          builder.mul(builder.urem(smemObjOffsets[kOrder], cube_w),
-                      builder.i32_val(swizzledElems));
-      Value stride = builder.mul(builder.mul(cube_w, warp_c),
-                                 builder.i32_val(swizzledElems));
-      Value smemObjOffInterCube =
-          builder.mul(builder.udiv(smemObjOffsets[kOrder], cube_w), stride);
-      Value smemObjOff = builder.add(smemObjOffInterCube, smemObjOffInnerCube);
-      smemBase = builder.gep(smemObj.getBase().getType(),
-                             smemObj.getBaseElemType(), smemBase, smemObjOff);
-
-      Value tileWOff = builder.i32_val(replicaKOff);
-      Value aiuWarpCopyIdxW = builder.udiv(tileWOff, cube_w);
-      // W/X offset inside of cube
-      tileWOff = builder.urem(tileWOff, cube_w);
-
-      Value shMemOffsetAIUWarpW =
-          builder.mul(aiuWarpCopyIdxW,
-                      builder.i32_val(cubeElems * aiuWarpCopyC * aiuFactor));
-      Value tileCOff = builder.add(builder.i32_val(replicaMNOff), warpOff);
-
-      // Value copyIdx = udiv(tileCOff, i32_val(cubeC));
-      Value copyIdx =
-          builder.udiv(tileCOff, builder.i32_val(cubeCElemsPerCopy));
-      Value channelElemsInnerCopy =
-          builder.urem(tileCOff, builder.i32_val(cubeCElemsPerCopy));
-      Value aiuWarpCopyIdxC =
-          builder.udiv(channelElemsInnerCopy, builder.i32_val(cubeC));
-
-      Value shMemOffsetCopy =
-          builder.mul(copyIdx, builder.i32_val(cubeElemsPerCopy));
-      Value shMemOffsetAIUWarpC =
-          builder.mul(aiuWarpCopyIdxC, builder.i32_val(cubeElems * aiuFactor));
-      Value shMemOffset =
-          builder.add(shMemOffsetCopy,
-                      builder.add(shMemOffsetAIUWarpW, shMemOffsetAIUWarpC));
+    {
 
       // width*channel elems offset inside of a cube
-      shMemOffset = builder.add(
-          shMemOffset,
-          builder.mul(tileWOff, builder.i32_val(cubeC * aiuFactor)));
 
       // channel elems offset inside of a cube
-      Value tileCOffInnerCube = builder.urem(tileCOff, builder.i32_val(cubeC));
-      shMemOffset = builder.add(shMemOffset, tileCOffInnerCube);
-
-      smemBase = builder.gep(smemObj.getBase().getType(),
-                             smemObj.getBaseElemType(), smemBase, shMemOffset);
     }
+
+    unsigned nonKOrder = 3 - kOrder;
+    Value globalW;
+    Value globalC;
+    if (reuseGlobalOffsets) {
+      unsigned wKey = needTrans ? replicaK : replicaMN;
+      unsigned cKey = needTrans ? replicaMN : replicaK;
+      auto wIt = globalWCache->find(wKey);
+      if (wIt == globalWCache->end()) {
+        Value tileWOff =
+            needTrans ? builder.i32_val(replicaKOff)
+                      : builder.add(builder.i32_val(replicaMNOff), warpOff);
+        globalW = builder.add(tileWOff, smemObjOffsets[nonKOrder]);
+        (*globalWCache)[wKey] = globalW;
+      } else {
+        globalW = wIt->second;
+      }
+      auto cIt = globalCCache->find(cKey);
+      if (cIt == globalCCache->end()) {
+        Value tileCOff =
+            needTrans ? builder.add(builder.i32_val(replicaMNOff), warpOff)
+                      : builder.i32_val(replicaKOff);
+        globalC = builder.add(tileCOff, smemObjOffsets[kOrder]);
+        (*globalCCache)[cKey] = globalC;
+      } else {
+        globalC = cIt->second;
+      }
+    } else {
+      Value tileWOff =
+          needTrans ? builder.i32_val(replicaKOff)
+                    : builder.add(builder.i32_val(replicaMNOff), warpOff);
+      Value tileCOff = needTrans
+                           ? builder.add(builder.i32_val(replicaMNOff), warpOff)
+                           : builder.i32_val(replicaKOff);
+      globalW = builder.add(tileWOff, smemObjOffsets[nonKOrder]);
+      globalC = builder.add(tileCOff, smemObjOffsets[kOrder]);
+    }
+    bool rowMajor = layout->order[1] == 0;
+    if (layout->logicalToPhysical.getNumInDims() < 2)
+      return;
+    auto inDimNames = layout->logicalToPhysical.getInDimNames();
+    auto dim0 = *std::prev(inDimNames.end(), 2);
+    auto dim1 = *std::prev(inDimNames.end(), 1);
+    SmallVector<std::pair<StringAttr, Value>> indices;
+    for (auto dim : layout->logicalToPhysical.getInDimNames()) {
+      if (dim == dim0)
+        indices.push_back({dim, rowMajor ? globalW : globalC});
+      else if (dim == dim1)
+        indices.push_back({dim, rowMajor ? globalC : globalW});
+      else
+        indices.push_back({dim, builder.i32_val(0)});
+    }
+    Value offset =
+        applyLinearLayout(loc, rewriter, layout->logicalToPhysical, indices)[0]
+            .second;
+    smemBase = builder.gep(smemObj.getBase().getType(),
+                           smemObj.getBaseElemType(), smemBase, offset);
 
     auto matTy = LLVM::LLVMStructType::getLiteral(eltTy.getContext(),
                                                   SmallVector<Type>(4, i32_ty));
 
     Value lbo;
     Value sbo;
-    if (!needTrans && !isA) {
+    if (usePacketDecomposition) {
+      lbo = builder.i32_val(swizzledBytes / 2);
+      sbo = builder.i32_val(1);
+    } else if (!needTrans && !isA) {
       lbo = builder.i32_val(swizzledBytes / 2);
       sbo = builder.i32_val(1);
     } else {
@@ -327,7 +284,7 @@ std::function<void(int, int, int)> getLoadMatrixFn(
         loadX4(rewriter, loc, smemBase, lbo, sbo, swizzledBytes, elemBytes * 8,
                matTy, needTrans);
 
-    if (needTrans || !isA) {
+    if (usePacketDecomposition || needTrans || !isA) {
       vals[{batch, a, b}] = ha0;
       vals[{batch, a, b + 1}] = ha1;
       vals[{batch, a + 1, b}] = ha2;
@@ -354,7 +311,7 @@ Value loadArg(ConversionPatternRewriter &rewriter, Location loc,
               MemDescType descTy, DotOperandEncodingAttr encoding,
               const SharedMemoryObject &smemObj,
               const LLVMTypeConverter *typeConverter, Value thread, bool isA,
-              ArrayRef<unsigned> aiuLoad) {
+              bool kFirst, bool decomposePackets, bool reuseGlobalOffsets) {
   auto shapePerCTA = getShapePerCTA(descTy);
   int bitwidth = descTy.getElementTypeBitWidth();
   auto mmaLayout = mlir::cast<PPUMmaEncodingAttr>(encoding.getParent());
@@ -396,7 +353,8 @@ Value loadArg(ConversionPatternRewriter &rewriter, Location loc,
         {1, matShapeM, matShapeK} /*matShape*/,
         {warpB, warpM, warpN} /*multiDimWarpId*/, lane /*laneId*/,
         vals /*vals*/, isA /*isA*/, typeConverter /* typeConverter */,
-        rewriter /*rewriter*/, loc /*loc*/, aiuLoad);
+        rewriter /*rewriter*/, loc /*loc*/, decomposePackets,
+        reuseGlobalOffsets);
   else
     loadFn = getLoadMatrixFn(
         descTy, smemObj, mmaLayout, warpsPerTile /*warpsPerTile*/, 1 /*kOrder*/,
@@ -404,29 +362,66 @@ Value loadArg(ConversionPatternRewriter &rewriter, Location loc,
         {1, matShapeK, matShapeN} /*matShape*/,
         {warpB, warpM, warpN} /*multiDimWarpId*/, lane /*laneId*/,
         vals /*vals*/, isA /*isA*/, typeConverter /* typeConverter */,
-        rewriter /*rewriter*/, loc /*loc*/, aiuLoad);
+        rewriter /*rewriter*/, loc /*loc*/, decomposePackets,
+        reuseGlobalOffsets);
 
   // Perform loading.
   int numRepBatch = numRep[0];
   int numRepOuter = isA ? numRep[1] : std::max<int>(numRep[2], 1);
   int numRepK = isA ? numRep[2] : numRep[1];
-  for (int b = 0; b < numRepBatch; ++b)
-    for (int m = 0; m < numRepOuter; ++m)
+  if (kFirst) {
+    for (int b = 0; b < numRepBatch; ++b)
       for (int k = 0; k < numRepK; ++k)
-        loadFn(b, 2 * m, 2 * k);
+        for (int m = 0; m < numRepOuter; ++m)
+          loadFn(b, 2 * m, 2 * k);
+  } else {
+    for (int b = 0; b < numRepBatch; ++b)
+      for (int m = 0; m < numRepOuter; ++m)
+        for (int k = 0; k < numRepK; ++k)
+          loadFn(b, 2 * m, 2 * k);
+  }
 
   // Format the values to LLVM::Struct to passing to mma codegen.
   return composeValuesToDotOperandLayoutStruct(
       vals, numRepBatch, numRepOuter, numRepK, typeConverter, loc, rewriter);
 }
 
-Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
-                    Location loc, Value tensor, DotOperandEncodingAttr encoding,
-                    const SharedMemoryObject &smemObj,
-                    const LLVMTypeConverter *typeConverter, Value thread,
-                    ArrayRef<unsigned> aiuLoad) {
-  // Expand shared/dotOp to 3D before calling loadArg.
+bool supportsBulk(MemDescType descTy, DotOperandEncodingAttr encoding) {
+  auto sharedEncoding =
+      dyn_cast<SharedLinearEncodingAttr>(descTy.getEncoding());
+  auto mmaEncoding = dyn_cast<PPUMmaEncodingAttr>(encoding.getParent());
+  if (!sharedEncoding || !mmaEncoding || !mmaEncoding.isPPU0015())
+    return false;
+  auto expandedDescTy = mlir::LLVM::PPU::getExpandedDesc(descTy);
+  auto expandedOrder = mlir::triton::gpu::getOrder(expandedDescTy);
+  unsigned kOrder = encoding.getOpIdx() == 0 ? 2 : 1;
+  bool needTrans = kOrder != expandedOrder[0];
+  unsigned bitWidth = descTy.getElementTypeBitWidth();
+  if ((bitWidth == 8 && needTrans) ||
+      (bitWidth != 8 && bitWidth != 16 && bitWidth != 32))
+    return false;
+  if ((bitWidth == 8 && encoding.getKWidth() != 4) ||
+      (bitWidth == 16 && encoding.getKWidth() != 2) ||
+      (bitWidth == 32 && encoding.getKWidth() != 1))
+    return false;
+  auto layout = SharedPhysicalLayout::fromSharedEncoding(expandedDescTy);
+  if (!layout) {
+    llvm::consumeError(layout.takeError());
+    return false;
+  }
+  return true;
+}
+
+FailureOr<Value> convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
+                               Location loc, Value tensor,
+                               DotOperandEncodingAttr encoding,
+                               const SharedMemoryObject &smemObj,
+                               const LLVMTypeConverter *typeConverter,
+                               Value thread, bool kFirst, bool decomposePackets,
+                               bool reuseGlobalOffsets) {
   auto descTy = cast<MemDescType>(tensor.getType());
+  if (!supportsBulk(descTy, encoding))
+    return failure();
   auto expandedDescTy = mlir::LLVM::PPU::getExpandedDesc(descTy);
   auto expandedEncoding = cast<DotOperandEncodingAttr>(
       mlir::LLVM::PPU::getExpandedEncoding(encoding));
@@ -435,11 +430,13 @@ Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
 
   if (opIdx == 0)
     return loadArg(rewriter, loc, expandedDescTy, expandedEncoding,
-                   expandedSmemObj, typeConverter, thread, true, aiuLoad);
+                   expandedSmemObj, typeConverter, thread, true, kFirst,
+                   decomposePackets, reuseGlobalOffsets);
   else {
     assert(opIdx == 1);
     return loadArg(rewriter, loc, expandedDescTy, expandedEncoding,
-                   expandedSmemObj, typeConverter, thread, false, aiuLoad);
+                   expandedSmemObj, typeConverter, thread, false, kFirst,
+                   decomposePackets, reuseGlobalOffsets);
   }
 }
-} // namespace SharedToDotOperandPPUAIUV2
+} // namespace SharedToDotOperandPPUSWZL

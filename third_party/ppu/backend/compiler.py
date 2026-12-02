@@ -180,6 +180,8 @@ class HGGCOptions:
     instrumentation_mode: str = ""
     fpsan_homomorphic_casts: bool = False
     ppu_hint: Tuple[str] = ()
+    enable_tix_ldmatrix_swzl: bool = False
+    swzl_bulk_reader: int = 0
 
     def __post_init__(self):
         default_libdir = Path(__file__).parent / 'lib'
@@ -190,6 +192,7 @@ class HGGCOptions:
         object.__setattr__(self, 'extern_libs', tuple(extern_libs.items()))
         assert self.num_warps > 0 and (self.num_warps & (self.num_warps - 1)) == 0, \
                "num_warps must be a power of 2"
+        assert 0 <= self.swzl_bulk_reader <= 6, "swzl_bulk_reader must be between 0 and 6"
 
     def hash(self):
         hash_dict = dict(self.__dict__)
@@ -223,7 +226,16 @@ class PPUBackend(BaseBackend):
         super().__init__(target)
         self.binary_ext = "hgbin"
 
+    def get_cache_key_options(self, opts):
+        args = dict(opts)
+        args["arch"] = args.get("arch") or knobs.runtime.override_arch or f"sm{self.target.arch}"
+        if args.get("enable_tix_ldmatrix_swzl") is None:
+            requested = knobs.ppu.enable_tix_ldmatrix_swzl
+            args["enable_tix_ldmatrix_swzl"] = self._parse_arch(args["arch"]) == 89 if requested is None else requested
+        return args
+
     def parse_options(self, opts) -> Any:
+        opts = self.get_cache_key_options(opts)
         # Enable debug mode for ConSan, so device-side assertions are not optimized out
         if "instrumentation_mode" in opts and opts["instrumentation_mode"] == "consan":
             opts["debug"] = True
@@ -371,14 +383,15 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_allocate_warp_groups(pm)
         passes.convert.add_scf_to_cf(pm)
         passes.gluon.add_inliner(pm)
-        ppu.passes.ttgpuir.add_allocate_shared_memory_ppu(pm, capability)
+        ppu.passes.ttppugpuir.add_standardize_aiu_shared(pm)
+        ppu.passes.ttgpuir.add_allocate_shared_memory_ppu(pm, capability, options.enable_tix_ldmatrix_swzl)
         if is_enabled(options, "consan"):
             # Call ConcurrencySanitizerPass here, before allocating global scratch memory but after allocating tensor and shared
             passes.ttgpuir.add_concurrency_sanitizer(pm)
         passes.ttgpuir.add_allocate_global_scratch_memory(pm)
         # instrumentation point here so we can override IRs above (e.g., ttir and ttgir)
         instrument(pm, point="ttgpuir-to-llvmir", context=mod.context)
-        ppu.passes.ttgpuir.add_to_llvmir(pm, capability)
+        ppu.passes.ttgpuir.add_to_llvmir(pm, capability, options.enable_tix_ldmatrix_swzl, options.swzl_bulk_reader)
         ppu.passes.ttgpuir.add_convert_libdevice_func_to_ppu(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)

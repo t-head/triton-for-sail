@@ -534,6 +534,7 @@ class nvidia_knobs(base_knobs):
 
 
 class ppu_knobs(base_knobs):
+    enable_tix_ldmatrix_swzl: env_opt_bool = env_opt_bool("TRITON_PPU_ENABLE_TIX_LDMATRIX_SWZL")
     disable_ppu_llc_opt: env_bool = env_bool("DISABLE_PPU_LLC_OPT")
     ppu_llc_options: env_opt_str = env_opt_str("PPU_LLC_OPTIONS")
     dump_compile_log: env_bool = env_bool("TRITON_DUMP_COMPILE_LOG")

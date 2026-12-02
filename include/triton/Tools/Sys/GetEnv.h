@@ -57,6 +57,7 @@ inline const std::set<std::string> CACHE_INVALIDATING_ENV_VARS = {
     "FORCE_USE_M16MMA",
     "FORCE_USE_M8MMA",
     "PPU_ENABLE_FP32_MMA",
+    "TRITON_PPU_ENABLE_TIX_LDMATRIX_SWZL",
     // clang-format on
 };
 

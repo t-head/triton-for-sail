@@ -127,4 +127,20 @@ def test_aiu_matmul_fp32(monkeypatch, num_stages, M, N, K, BLOCK_M, BLOCK_N, BLO
     np.testing.assert_allclose(to_numpy(C_tri), to_numpy(C_tri_aiu), atol=1e-3, rtol=1e-3)
 
 
+@pytest.mark.parametrize('swzl_bulk_reader', [0, 1, 2, 3, 4, 5, 6])
+def test_aiu_fp32_swzl_bulk_reader(swzl_bulk_reader):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip('bulk SWZL reader requires PPU0015')
+    matmul_kernel_aiu_fp32.device_caches.clear()
+    m = n = k = 64
+    a = torch.arange(m * k, device='cuda', dtype=torch.int32).remainder(5).sub(2).float().reshape(m, k)
+    b = torch.arange(k * n, device='cuda', dtype=torch.int32).remainder(5).sub(2).float().reshape(k, n)
+    c = torch.empty((m, n), device='cuda', dtype=torch.float32)
+    compiled = matmul_kernel_aiu_fp32[(1, 1, 1)](a, b, c, m, n, k, *a.stride(), *b.stride(), *c.stride(), BLOCK_M=m,
+                                                 BLOCK_N=n, BLOCK_K=k, num_warps=4, num_stages=1,
+                                                 enable_tix_ldmatrix_swzl=True, swzl_bulk_reader=swzl_bulk_reader)
+    assert 'ldmatrix.swzl.sync.bulk.tensor' in compiled.asm['llir']
+    torch.testing.assert_close(c, torch.matmul(a, b), rtol=1e-3, atol=1e-3)
+
+
 # test_aiu_matmul_fp32(1, 512, 512, 512, 32, 32, 32, 1)
