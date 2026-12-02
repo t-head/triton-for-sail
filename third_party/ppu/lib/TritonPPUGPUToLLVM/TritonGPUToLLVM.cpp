@@ -176,6 +176,9 @@ static void MarkChainedDot(ModuleOp mod) {
         OpBuilder builder(cvtOp);
         auto newCvtA = mlir::triton::gpu::ConvertLayoutOp::create(
             builder, cvtOp.getLoc(), newAType, cvtOp.getSrc());
+        // Allocation has already run; operand A's linear layout is unchanged.
+        if (auto offset = cvtOp->getAttr("allocation.offset"))
+          newCvtA->setAttr("allocation.offset", offset);
         builder.setInsertionPointAfter(cvtBOp);
         auto newCvtB = mlir::triton::gpu::LocalLoadOp::create(
             builder, cvtBOp.getLoc(), newBType, cvtBOp.getSrc());
@@ -193,8 +196,9 @@ struct ConvertTritonGPUToLLVMPPU
           ConvertTritonGPUToLLVMPPU> {
   using ConvertTritonGPUToLLVMPPUBase::ConvertTritonGPUToLLVMPPUBase;
 
-  ConvertTritonGPUToLLVMPPU(int32_t computeCapability)
-      : ConvertTritonGPUToLLVMPPUBase({computeCapability}) {}
+  ConvertTritonGPUToLLVMPPU(int32_t computeCapability, bool isFpSanInstrumented)
+      : ConvertTritonGPUToLLVMPPUBase(
+            {computeCapability, isFpSanInstrumented}) {}
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
@@ -238,7 +242,7 @@ struct ConvertTritonGPUToLLVMPPU
     RewritePatternSet patterns(context);
     int benefit = patternBenefitPrioritizeOverLLVMConversions;
     mlir::triton::ppu::populateConvertLayoutOpToLLVMPatterns(
-        typeConverter, targetInfo, patterns, benefit);
+        typeConverter, targetInfo, patterns, benefit, isFpSanInstrumented);
     populateDotOpToLLVMPatterns(typeConverter, patterns, computeCapability,
                                 benefit);
     populateElementwiseOpToLLVMPatterns(typeConverter, patterns,
@@ -348,8 +352,10 @@ std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass() {
   return std::make_unique<ConvertTritonGPUToLLVMPPU>();
 }
 std::unique_ptr<OperationPass<ModuleOp>>
-createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability) {
-  return std::make_unique<ConvertTritonGPUToLLVMPPU>(computeCapability);
+createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability,
+                                    bool isFpSanInstrumented) {
+  return std::make_unique<ConvertTritonGPUToLLVMPPU>(computeCapability,
+                                                     isFpSanInstrumented);
 }
 
 } // namespace triton
