@@ -21,10 +21,10 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "Dialect/PPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TargetInfo.h"
+#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "Utility.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
@@ -134,18 +134,29 @@ LogicalResult lowerPPULdMatrix(
   bool isPPU0010 = false;
   bool isPPU0015 = false;
   bool useM8MMA = false;
+  bool useN8MMA = false;
+  bool isPPU0017 = false;
+  bool isPPU0017Wgmma = false;
   auto dotEnc = dyn_cast<DotOperandEncodingAttr>(tensorTy.getEncoding());
   if (dotEnc) {
     auto mmaEncoding =
         dyn_cast<triton::gpu::PPUMmaEncodingAttr>(dotEnc.getParent());
-    if (mmaEncoding && (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015())) {
+    if (mmaEncoding &&
+        (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015() ||
+         mmaEncoding.isPPU0017() || mmaEncoding.isPPU0017Wgmma())) {
       isPPU0010 = mmaEncoding.isPPU0010();
       isPPU0015 = mmaEncoding.isPPU0015();
-      useM8MMA = mmaEncoding.getInstrShape().size() >= 2 &&
-                  mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] == 8;
+      useM8MMA =
+          mmaEncoding.getInstrShape().size() >= 2 &&
+          mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] ==
+              8;
+      isPPU0017 = mmaEncoding.isPPU0017();
+      useN8MMA = isPPU0017 && mmaEncoding.getInstrShape().size() >= 2 &&
+                 mmaEncoding.getInstrShape().back() == 8;
+      isPPU0017Wgmma = mmaEncoding.isPPU0017Wgmma();
     }
   }
-  if (!isPPU0010 && !isPPU0015)
+  if (!isPPU0010 && !isPPU0015 && !isPPU0017)
     return failure();
 
   auto rank = tensorTy.getRank();
@@ -172,9 +183,13 @@ LogicalResult lowerPPULdMatrix(
       return failure();
   }
 
+  if (useN8MMA && dotEnc.getOpIdx() == 1 && shape[kOrder] < 16 * 16 / bitwidth)
+    return failure();
+
   assert(llvmOpCount == nullptr && "NYI");
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   auto *ctx = tensorTy.getContext();
+  auto regL = toLinearLayout(tensorTy.getShape(), tensorTy.getEncoding());
   auto memL = toLinearLayout(memDescType.getShape(), memDescType.getEncoding());
   auto cvt = minimalCvtLayout(memDescType, tensorTy);
 
@@ -196,8 +211,8 @@ LogicalResult lowerPPULdMatrix(
       (transpose && bitwidth != 16 && bitwidth != 8))
     return failure();
 
-  bool Opb8bLdmatrix =
-      isPPU0010 && !useM8MMA && bitwidth == 8 && dotEnc.getOpIdx() == 1 && transpose;
+  bool Opb8bLdmatrix = isPPU0010 && !useM8MMA && bitwidth == 8 &&
+                       dotEnc.getOpIdx() == 1 && transpose;
   if (bitwidth == 8 && transpose && !Opb8bLdmatrix)
     return failure();
 
@@ -206,6 +221,10 @@ LogicalResult lowerPPULdMatrix(
     return failure();
 
   auto srcVals = SmallVector<Value>{};
+
+  // Remove broadcasting on the register dimension
+  auto removeBroadcast = actionRemoveBroadcastedRegs(cvt);
+  cvt = removeBroadcast.apply(cvt);
 
   std::optional<ColumnAction> maybePermutation;
   LinearLayout tile;
@@ -299,16 +318,20 @@ LogicalResult lowerPPULdMatrix(
   // Elements per op
   auto nVecs = 1 << vec;
   bool useLDmatx2 = false;
-  if (useM8MMA) {
+  if (useM8MMA || useN8MMA) {
     const int vecElems =
         std::min(regToSharedLayout.getNumConsecutiveInOut(),
                  maxVecElems.value_or(std::numeric_limits<int>::max()));
     auto vecTy = vec_ty(llvmElemTy, vecElems);
     auto numElems = vecTy.getNumElements();
     auto numElemsI32 = numElems * bitwidth / 32;
-    useLDmatx2 = numElemsI32 == 2; // use ppu.ldmatrix.x2 for PPUv1m8
+    // use ppu.ldmatrix.x2 for PPUv1m8 and the narrow N8 B tile
+    useLDmatx2 = numElemsI32 == 2;
   }
-  if ((useM8MMA && useLDmatx2) || (isPPU0010 && !useM8MMA && Opb8bLdmatrix))
+  if (useN8MMA && dotEnc.getOpIdx() == 1 && shape[kOrder] < 32 * 16 / bitwidth)
+    useLDmatx2 = true;
+  if (((useM8MMA || useN8MMA) && useLDmatx2) ||
+      (isPPU0010 && !useM8MMA && Opb8bLdmatrix))
     nVecs = 2;
   auto elemsPerVec = 32 / bitwidth;
   auto step = nVecs * elemsPerVec;
@@ -322,19 +345,30 @@ LogicalResult lowerPPULdMatrix(
                      ? i32_ty
                      : static_cast<Type>(LLVM::LLVMStructType::getLiteral(
                            ctx, SmallVector<Type>(nVecs, i32_ty)));
-    auto ldmatrixOp = rewriter
-                    .create<triton::ppugpu::PPULoadMatrixOp>(
-                        loc, matTy, vecAddr,
-                        /*needTrans=*/transpose, Opb8bLdmatrix);
-    if (isPPU0015)
-      ldmatrixOp->setAttr("is_0015", rewriter.getUnitAttr());
+    auto ldmatrixOp = rewriter.create<triton::ppugpu::PPULoadMatrixOp>(
+        loc, matTy, vecAddr,
+        /*needTrans=*/transpose, Opb8bLdmatrix);
+    // v1.5 and later load transposed four-vector operands with the x4 form
+    // instead of the legacy m16n16.x1.trans instruction.
+    if (isPPU0015 || isPPU0017 || isPPU0017Wgmma)
+      ldmatrixOp->setAttr("is_gte_0015", rewriter.getUnitAttr());
+    if (useN8MMA)
+      ldmatrixOp->setAttr("is_n8_mma", rewriter.getUnitAttr());
     Value res = ldmatrixOp.getResult();
 
     // Extract result into srcVals
     bool needExchange = false;
-    if (isPPU0015 && dotEnc && dotEnc.getOpIdx() == 1) {
+    if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc &&
+        dotEnc.getOpIdx() == 1) {
       needExchange = true;
     }
+    // The exchange reorders the four sub-matrices of an x4 load; the x2 form
+    // returns its two sub-matrices already in layout order.
+    if (nVecs != 4)
+      needExchange = false;
+    if (useN8MMA)
+      needExchange = false;
+
     if (needExchange) {
       auto resultType = cast<LLVM::LLVMStructType>(res.getType());
       assert(resultType.getBody().size() == 4 && "Unexpected vector size");
@@ -362,6 +396,12 @@ LogicalResult lowerPPULdMatrix(
     }
   }
 
+  // Undo the permutation and the removeBroadcast
+  if (maybePermutation.has_value()) {
+    auto invPerm = maybePermutation.value().inverse();
+    srcVals = invPerm.apply(srcVals);
+  }
+  srcVals = broadcastAs(srcVals, regL);
   auto structTy = LLVM::LLVMStructType::getLiteral(
       ctx, SmallVector<Type>(srcVals.size(), llvmElemTy));
   src = packLLElements(loc, typeConverter, srcVals, rewriter, structTy);
@@ -520,7 +560,8 @@ public:
     if (auto sharedEnc = cast<PPUAIUSharedEncodingAttr>(srcTy.getEncoding())) {
       auto aiuLoad = sharedEnc.getAIUStrategy();
       auto instrShape = mmaEncoding.getInstrShape();
-      bool isM8MMA = instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
+      bool isM8MMA =
+          instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
       if (mmaEncoding.isPPU0010() && !isM8MMA) {
         res = SharedToDotOperandPPUAIUV1::convertLayout(
             dotEnc.getOpIdx(), rewriter, loc, src, dotEnc, smemObj,

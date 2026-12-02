@@ -31,6 +31,7 @@ using namespace mlir;
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 
 //===----------------------------------------------------------------------===//
 // Hoisting Utilities
@@ -188,7 +189,7 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     return op;
   if (isa<ttng::TMEMAllocOp, ttng::TMEMLoadOp>(op))
     return op;
-  if(isa<triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp>(op))
+  if (isa<triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp>(op))
     return op;
   if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
     rewriter.setInsertionPoint(op);
@@ -507,9 +508,7 @@ bool mlir::triton::isTMALoad(Operation *op) {
   return isa<tt::DescriptorLoadOp, tt::DescriptorGatherOp>(op);
 }
 
-bool mlir::triton::isAIULoad(Operation *op) {
-  return isa<tt::AIULoadOp>(op);
-}
+bool mlir::triton::isAIULoad(Operation *op) { return isa<tt::AIULoadOp>(op); }
 
 bool mlir::triton::canBeAsyncLoad(Operation *op) {
   if (mlir::triton::isTMALoad(op)) {
@@ -649,12 +648,11 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
     assert(mod && "Parent ModuleOp not found for AIULoadOp");
     auto computeCapability = getPPUComputeCapability(mod);
     unsigned version = (computeCapability == 80) ? 1 : 2;
-    auto aiuLoad = mlir::LLVM::PPU::AIULoadStrategy(
-        numWarps, tileW, tileC, elemBytes, version);
+    auto aiuLoad = mlir::LLVM::PPU::AIULoadStrategy(numWarps, tileW, tileC,
+                                                    elemBytes, version);
     if (failed(aiuLoad)) {
       op->emitError() << "unsupported AIU load tile for PPU AIU version "
-                      << version << ": channel width is "
-                      << tileC * elemBytes
+                      << version << ": channel width is " << tileC * elemBytes
                       << " bytes and contiguous width is " << tileW
                       << " elements";
       return {};
@@ -814,6 +812,12 @@ scf::ForOp triton::lowerTMADescriptors(scf::ForOp forOp,
       // Hopper only: Add one more buffer slice if there is a WarpGroupDotOp,
       // as if it will be pipelined, we will effectively make the pipeline
       // one stage longer.
+      maxStage += 1;
+      break;
+    } else if (auto wgMmaOp = dyn_cast<ttpg::WarpGroupDotOp>(&op)) {
+      maxStage += 1;
+      break;
+    } else if (auto wgMmaOp = dyn_cast<ttpg::WarpGroupDotScaledOp>(&op)) {
       maxStage += 1;
       break;
     }

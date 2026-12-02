@@ -21,7 +21,9 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "TritonPPUGPUTransforms/Passes.h"
+#include "TritonPPUGPUTransforms/Utility.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -40,9 +42,10 @@
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/Transforms/DecomposeScaledBlocked.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Tools/LayoutUtils.h"
-#include "triton/Tools/Sys/GetEnv.hpp"
 #include "triton/Tools/StrUtil.h"
+#include "triton/Tools/Sys/GetEnv.hpp"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
@@ -69,8 +72,7 @@ static bool shouldUseM8MMA(const ArrayRef<int64_t> shape, int numWarps,
   do {
     if (warp[0] * warp[1] >= numWarps)
       break;
-    if (shape[0] / M / warp[0] >=
-        shape[1] / N / warp[1]) {
+    if (shape[0] / M / warp[0] >= shape[1] / N / warp[1]) {
       if (warp[0] < shape[0] / M) {
         warp[0] *= 2;
       } else
@@ -94,53 +96,118 @@ static bool shouldUseM8MMA(const ArrayRef<int64_t> shape, int numWarps,
   return useM8MMA;
 }
 
+// N8MMA selection: determine whether to use m16n8k* (N8MMA) attribute.
+// Mirrors shouldUseM8MMA, but shrinks the N dimension instead of M: when the
+// result tensor cannot fill the n16 tiles of every warp, half of each mma is
+// wasted, so a narrower instruction keeps the lanes busy.
+static bool shouldUseN8MMA(const ArrayRef<int64_t> shape, int numWarps,
+                           int versionMajor) {
+  // Only use N8MMA in majorVersion == 3 (PPU1.7)
+  if (versionMajor != 3)
+    return false;
+  // default to use m16n16k16
+  bool useN8MMA = false;
+  auto rank = shape.size();
+  unsigned M = 16;
+  unsigned N = 16;
+
+  // warpsPerTileMmaV2 assigns every warp to the batch dim for rank 3, so a
+  // single warp owns the whole N dimension there.
+  SmallVector<unsigned> warp(2, 1);
+  if (rank == 2) {
+    do {
+      if (warp[0] * warp[1] >= numWarps)
+        break;
+      if (shape[0] / M / warp[0] >= shape[1] / N / warp[1]) {
+        if (warp[0] < shape[0] / M) {
+          warp[0] *= 2;
+        } else
+          warp[1] *= 2;
+      } else {
+        warp[1] *= 2;
+      }
+    } while (true);
+  }
+
+  // Use N8MMA when the N dimension cannot be fully covered by n16mma tiles
+  if (shape[rank - 1] < N * warp[1]) {
+    useN8MMA = true;
+  }
+
+  if (mlir::triton::tools::getBoolEnv("FORCE_USE_N16MMA")) {
+    useN8MMA = false;
+  } else if (mlir::triton::tools::getBoolEnv("FORCE_USE_N8MMA")) {
+    useN8MMA = true;
+  }
+
+  return useN8MMA;
+}
+
 SmallVector<unsigned, 3>
 PPUMmaVersionToInstrShape(int version, const ArrayRef<int64_t> &shape,
-                          Type eltType, int numWarps) {
-  if (version == 1 || version == 2) {
+                          Type eltType, int numWarps, bool allowN8 = true) {
+  if (version == 1 || version == 2 || version == 3) {
     auto rank = shape.size();
     SmallVector<unsigned, 3> ret(rank, 1);
-    ret[rank - 1] = 16;
-    // Decide M dimension: use M8MMA when shape cannot be fully covered by m16mma tiles
+    // Decide N dimension: use N8MMA when the shape leaves the n16mma tiles
+    // partially unused. fp64 only has the m8n16 instruction, so it is excluded.
+    if (allowN8 && !eltType.isF64() &&
+        shouldUseN8MMA(shape, numWarps, version)) {
+      ret[rank - 1] = 8;
+    } else {
+      ret[rank - 1] = 16;
+    }
+    // Decide M dimension: use M8MMA when shape cannot be fully covered by
+    // m16mma tiles
     if (version == 1 && shouldUseM8MMA(shape, numWarps, 1)) {
       ret[rank - 2] = 8;
     } else {
       ret[rank - 2] = 16;
     }
     return ret;
-  } else {
+  } else if (version == 4) {
+    unsigned k = 256 / eltType.getIntOrFloatBitWidth();
+    if (shape[0] % 64 != 0 || shape[1] % 8 != 0) {
+      assert(false && "type not supported");
+      return {0, 0, 0};
+    }
+    SmallVector<unsigned> validN;
+
+    // MMAv3 with larger instruction shape is preferred.
+    if (llvm::isa<Float8E5M2Type, Float8E4M3FNType, Float8E4M3FNUZType>(
+            eltType) ||
+        eltType.isF16() || eltType.isBF16() || eltType.isF32()) {
+      validN.assign({256, 248, 240, 232, 224, 216, 208, 200, 192, 184, 176,
+                     168, 160, 152, 144, 136, 128, 120, 112, 104, 96,  88,
+                     80,  72,  64,  56,  48,  40,  32,  24,  16,  8});
+    }
+
+    if (eltType.isInteger(8)) {
+      validN.assign({224, 208, 192, 176, 160, 144, 128, 112, 96, 80, 64, 48, 32,
+                     24, 16, 8});
+    }
+
+    unsigned m = 16;
+    unsigned mWarps = std::max<unsigned>(shape[0] / m, 1);
+    unsigned nWarps = std::max<unsigned>(numWarps / mWarps, 1);
+    unsigned maxN = std::max<unsigned>(shape[1] / nWarps, 8);
+    for (auto n : validN) {
+      if (shape[1] % n == 0 && n <= maxN) {
+        return {m, n, k};
+      }
+    }
+
+    assert(false && "type not supported");
+    return {0, 0, 0};
+  } else { // TODOjiali
     assert(false && "version not supported");
     return {0, 0};
   }
 }
 
-static bool supportPPUMMA(Value value, int version) {
-  // Tell whether a DotOp support MMA by the operand type(either $a or $b).
-  // We cannot get both the operand types(in TypeConverter), here we assume the
-  // types of both the operands are identical here.
-  assert((version == 1 || version == 2) &&
-         "Unexpected PPU MMA layout version found");
-  auto elemTy =
-      cast<triton::gpu::TensorOrMemDesc>(value.getType()).getElementType();
-  // FP8 is not natively supported on all mma versions but it can always be
-  // promoted to fp16 therefore we can always support it.
-  bool isFP8 = llvm::isa<Float8E5M2Type, Float8E4M3FNType, Float8E5M2FNUZType,
-                         Float8E4M3FNUZType>(elemTy);
-  return isFP8 || elemTy.isF16() || elemTy.isBF16() ||
-         (elemTy.isF32() || elemTy.isF64()) || elemTy.isInteger(8);
-}
-
-static bool supportPPUMMA(triton::DotOp op, int version) {
-  auto aElemTy = op.getA().getType().getElementType();
-  auto bElemTy = op.getB().getType().getElementType();
-  if (aElemTy.isF32() && bElemTy.isF32()) {
-    return op.getInputPrecision() == InputPrecision::TF32;
-  }
-  return supportPPUMMA(op.getA(), version) && supportPPUMMA(op.getB(), version);
-}
-
 // Get the highest version supported for the hardware and the dot.
-// Returns versionMajor (1 or 2). useM8MMA is determined internally by instrShape.
+// Returns versionMajor (1 or 2). useM8MMA is determined internally by
+// instrShape.
 static int getMMAVersionSafe(int computeCapability, DotOp op) {
   // List supported mma version in order of preference.
   SmallVector<int> versionsSupported;
@@ -148,11 +215,47 @@ static int getMMAVersionSafe(int computeCapability, DotOp op) {
     versionsSupported = {1};
   } else if (computeCapability == 89) {
     versionsSupported = {2};
+  } else if (computeCapability == 90) {
+    versionsSupported = {4, 3};
   } else {
     assert(false && "computeCapability not supported");
   }
   for (int baseVersion : versionsSupported) {
-    if (supportPPUMMA(op, baseVersion))
+    if (supportPPUMMA<DotOp>(op, baseVersion, computeCapability))
+      return baseVersion;
+  }
+  return 0;
+}
+
+// Get the highest version supported for the hardware and the dot.
+static int getScaledMMAVersionSafe(int computeCapability, DotScaledOp op) {
+  // Native scaled MMA on PPU1.7 requires K>=64 for FP4 and K>=32 for FP8.
+  // Decompose small-K tiles into ordinary BF16 dots to avoid incomplete MMA
+  // operands and scale vectors.
+  if (computeCapability == 90) {
+    auto isSmallK = [](ScaleDotElemType elemType, int64_t physicalK,
+                       bool kPack) {
+      if (elemType == ScaleDotElemType::E2M1)
+        return physicalK * (kPack ? 2 : 1) < 64;
+      // FP8 is not packed: logical K equals physical K even when kPack=true.
+      if (elemType == ScaleDotElemType::E4M3 ||
+          elemType == ScaleDotElemType::E5M2)
+        return physicalK < 32;
+      return false;
+    };
+    auto aShape = op.getA().getType().getShape();
+    auto bShape = op.getB().getType().getShape();
+    if (isSmallK(op.getAElemType(), aShape.back(), op.getLhsKPack()) ||
+        isSmallK(op.getBElemType(), bShape[bShape.size() - 2],
+                 op.getRhsKPack()))
+      return 0;
+  }
+  // List supported mma version in order of preference.
+  SmallVector<int> versionsSupported;
+  if (computeCapability == 90)
+    versionsSupported = {4, 3};
+  for (int baseVersion : versionsSupported) {
+    if (supportPPUMMA<DotScaledOp>(op, baseVersion, computeCapability))
       return baseVersion;
   }
   return 0;
@@ -225,8 +328,8 @@ SmallVector<unsigned, 2> warpsPerTileMmaV1(DotOpInterface dotOp,
 
 // PPUv1 M8MMA (m8n16k16) warp tile computation
 SmallVector<unsigned, 2> warpsPerTileMmaV1m8(DotOpInterface dotOp,
-                                              const ArrayRef<int64_t> shape,
-                                              int numWarps) {
+                                             const ArrayRef<int64_t> shape,
+                                             int numWarps) {
   auto rank = shape.size();
   // Early exit for batched matmul
   if (rank == 3)
@@ -271,7 +374,7 @@ SmallVector<unsigned, 2> warpsPerTileMmaV1m8(DotOpInterface dotOp,
   do {
     if (ret[0] * ret[1] >= numWarps)
       break;
-    if (shape[0] / (shapePerWarp[0] *2) / ret[0] >=
+    if (shape[0] / (shapePerWarp[0] * 2) / ret[0] >=
         shape[1] / shapePerWarp[1] / ret[1]) {
       if (ret[0] < shape[0] / shapePerWarp[0]) {
         ret[0] *= 2;
@@ -286,7 +389,7 @@ SmallVector<unsigned, 2> warpsPerTileMmaV1m8(DotOpInterface dotOp,
 
 SmallVector<unsigned> warpsPerTileMmaV2(DotOpInterface dotOp,
                                         const ArrayRef<int64_t> shape,
-                                        int numWarps) {
+                                        int numWarps, unsigned instrN = 16) {
   auto rank = shape.size();
   // Early exit for batched matmul
   if (rank == 3)
@@ -325,7 +428,7 @@ SmallVector<unsigned> warpsPerTileMmaV2(DotOpInterface dotOp,
 
   SmallVector<unsigned> ret(rank, 1);
   SmallVector<int64_t> shapePerWarp(rank, 1);
-  shapePerWarp[rank - 1] = 16;
+  shapePerWarp[rank - 1] = instrN;
   shapePerWarp[rank - 2] = 16;
   // TODO (@daadaada): double-check.
   // original logic in
@@ -345,6 +448,85 @@ SmallVector<unsigned> warpsPerTileMmaV2(DotOpInterface dotOp,
     }
   } while (true);
   return ret;
+}
+
+SmallVector<unsigned, 2>
+warpsPerTileMmaV4(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
+                  int numWarps, const SmallVector<unsigned, 3> &instrShape) {
+  SetVector<Operation *> slices;
+  mlir::getForwardSlice(dotOp.getD(), &slices);
+  // Contains a chained dot. We prefer to assign warps to one axis
+  // to facilitate use cases like flash attention, allowing reductions within
+  // the same warp.
+  if (llvm::find_if(slices, [](Operation *op) {
+        return isa<mlir::triton::DotOpInterface>(op);
+      }) != slices.end())
+    return {(unsigned)numWarps, 1};
+
+  // For MMAv3, the smallest indivisible unit of warp shape is (4, 1).
+  SmallVector<unsigned, 2> ret = {4, 1};
+  SmallVector<int64_t, 2> shapePerWarp = {16, instrShape[1]};
+  do {
+    if (ret[0] * ret[1] >= numWarps)
+      break;
+    if (shape[0] > shapePerWarp[0] * ret[0]) {
+      ret[0] *= 2;
+    } else {
+      ret[1] *= 2;
+    }
+  } while (true);
+  return ret;
+}
+
+// Returns a shared memory allocation that can be used by a dotMMA op for the
+// given value.
+static Value
+getSharedMemoryMMAOperand(Value v, mlir::PatternRewriter &rewriter, int opIdx,
+                          bool allowTranspose, bool isMMAv5Fp4Padded = false,
+                          bool forceTranspose = false,
+                          Operation *op = nullptr /*only for diagnostic*/) {
+  OpBuilder::InsertionGuard g(rewriter);
+  Value arg = v;
+  while (auto cvtOp = arg.getDefiningOp<ConvertLayoutOp>())
+    arg = cvtOp.getSrc();
+  auto argType = cast<RankedTensorType>(arg.getType());
+  assert(argType.getEncoding() && "unexpected tensor type");
+  auto order = getOrderForMemory(argType);
+
+  // If the MMA op doesn't support transpose pick the layout expected by the MMA
+  // op.
+  llvm::SmallVector<unsigned> newOrder = order;
+  if (!allowTranspose) {
+    if (opIdx == 1) {
+      newOrder = {0, 1};
+    } else {
+      newOrder = {1, 0};
+    }
+    if (forceTranspose)
+      std::swap(newOrder[0], newOrder[1]);
+  }
+
+  if (newOrder != order && op) {
+    op->emitWarning("Warning: Forcing a different order [")
+        << newOrder[0] << ", " << newOrder[1]
+        << "] on SMEM than the register order for the operand " << opIdx
+        << ". Registers will be transposed before SMEM store and the pipelined "
+           "load for this operand will be disabled, so poor performance is "
+           "expected. Recommendation: consider transposing the operand in "
+           "global "
+           "memory to remove the need to transpose the tensor in registers.";
+  }
+
+  Attribute SharedMemorySpace =
+      SharedMemorySpaceAttr::get(argType.getContext());
+  auto CTALayout = getCTALayout(argType.getEncoding());
+  auto newLayout = NVMMASharedEncodingAttr::get(
+      argType.getContext(), argType.getShape(), newOrder, CTALayout,
+      argType.getElementType(), isMMAv5Fp4Padded);
+  auto newType = MemDescType::get(argType.getShape(), argType.getElementType(),
+                                  newLayout, SharedMemorySpace);
+  rewriter.setInsertionPointAfterValue(arg);
+  return LocalAllocOp::create(rewriter, arg.getLoc(), newType, arg);
 }
 
 static LocalAllocOp
@@ -377,14 +559,20 @@ getWarpsPerTile(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
   case 1: {
     // Check if using M8MMA (m8n16k16) based on instrShape
     auto rank = shape.size();
-    bool useM8MMA = instrShape.size() >= 2 &&
-                    instrShape[instrShape.size() - 2] == 8;
+    bool useM8MMA =
+        instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
     if (useM8MMA)
       return warpsPerTileMmaV1m8(dotOp, shape, numWarps);
     return warpsPerTileMmaV1(dotOp, shape, numWarps);
   }
   case 2:
-    return warpsPerTileMmaV2(dotOp, shape, numWarps);
+  case 3:
+    // N8MMA (m16n8) halves the per-warp N tile, so the warp split must be
+    // computed against the actual instruction N.
+    return warpsPerTileMmaV2(dotOp, shape, numWarps,
+                             instrShape.empty() ? 16 : instrShape.back());
+  case 4:
+    return warpsPerTileMmaV4(dotOp, shape, numWarps, instrShape);
   default:
     assert(false && "not supported version");
     return {0, 0};
@@ -394,8 +582,8 @@ getWarpsPerTile(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
 static bool bwdFilter(Operation *op) {
   return (op->hasTrait<OpTrait::Elementwise>() && isMemoryEffectFree(op)) ||
          isView(op) ||
-         isa<AIULoadOp, Fp4ToFpOp, LoadOp, DescriptorLoadOp, BroadcastOp, ConvertLayoutOp>(
-             op);
+         isa<AIULoadOp, Fp4ToFpOp, LoadOp, DescriptorLoadOp, BroadcastOp,
+             ConvertLayoutOp>(op);
 }
 
 // Finds the bitwidth with which the value x is loaded
@@ -462,7 +650,8 @@ static MMAEncodingResult createMMAEncodingForDot(DotOpInterface dotOp,
   int numWarps = lookupNumWarps(dotOp);
 
   int versionMinor = 0;
-  if (!(versionMajor == 1 || versionMajor == 2)) {
+  if (!(versionMajor == 1 || versionMajor == 2 || versionMajor == 3 ||
+        versionMajor == 4)) {
     return {nullptr, RankedTensorType(), Value(), versionMajor, versionMinor};
   }
 
@@ -484,7 +673,7 @@ static MMAEncodingResult createMMAEncodingForDot(DotOpInterface dotOp,
     mmaEnc = PPUMmaEncodingAttr::get(oldRetType.getContext(), versionMajor,
                                      versionMinor, warpsPerTile, CTALayout,
                                      instrShape, vecSize);
-  } else if (versionMajor == 2) {
+  } else if (versionMajor == 2 || versionMajor == 3 || versionMajor == 4) {
     mmaEnc = PPUMmaEncodingAttr::get(oldRetType.getContext(), versionMajor,
                                      versionMinor, warpsPerTile, CTALayout,
                                      instrShape);
@@ -556,27 +745,70 @@ public:
     auto mmaVersion = getMMAVersionSafe(computeCapability, dotOp);
     auto mmaResult =
         createMMAEncodingForDot(dotOp, rewriter, computeCapability, mmaVersion);
-    if (!(mmaResult.versionMajor >= 1 && mmaResult.versionMajor <= 2))
+    if (!(mmaResult.versionMajor >= 1 && mmaResult.versionMajor <= 4))
       return failure();
 
     Operation *newDot = nullptr;
     bool aFromLoad = comesFromLoadOrBlockArg(a);
     bool bFromLoad = comesFromLoadOrBlockArg(b);
 
-    int minBitwidth = std::min(computeOrigBitWidth(a), computeOrigBitWidth(b));
-    a = convertDotOperandForMMA(a, 0, minBitwidth, mmaResult.newRetType,
-                                rewriter);
-    b = convertDotOperandForMMA(b, 1, minBitwidth, mmaResult.newRetType,
-                                rewriter);
-    newDot = DotOp::create(rewriter, dotOp.getLoc(), mmaResult.newRetType, a, b,
-                           mmaResult.newAcc, dotOp.getInputPrecision(),
-                           dotOp.getMaxNumImpreciseAcc());
+    if (mmaResult.versionMajor == 4) {
+      auto eltType = cast<RankedTensorType>(a.getType()).getElementType();
+      bool allowTranspose = eltType.isF16() || eltType.isBF16();
+      if (!aFromLoad) {
+        int bitwidth = getElementTypeOrSelf(a).getIntOrFloatBitWidth();
+        a = convertDotOperandForMMA(a, 0, bitwidth, mmaResult.newRetType,
+                                    rewriter);
+      } else {
+        a = getSharedMemoryMMAOperand(a, rewriter, 0, allowTranspose,
+                                      /*isMMAv5Fp4Padded=*/false,
+                                      /*forceTranspose=*/false, dotOp);
+      }
+      b = getSharedMemoryMMAOperand(b, rewriter, 1, allowTranspose,
+                                    /*isMMAv5Fp4Padded=*/false,
+                                    /*forceTranspose=*/false, dotOp);
+
+      newDot = triton::ppu_gpu::WarpGroupDotOp::create(
+          rewriter, dotOp.getLoc(), mmaResult.newRetType, a, b,
+          mmaResult.newAcc, nullptr, dotOp.getInputPrecision(),
+          dotOp.getMaxNumImpreciseAcc(), false);
+    } else {
+      int minBitwidth =
+          std::min(computeOrigBitWidth(a), computeOrigBitWidth(b));
+      a = convertDotOperandForMMA(a, 0, minBitwidth, mmaResult.newRetType,
+                                  rewriter);
+      b = convertDotOperandForMMA(b, 1, minBitwidth, mmaResult.newRetType,
+                                  rewriter);
+      newDot = DotOp::create(rewriter, dotOp.getLoc(), mmaResult.newRetType, a,
+                             b, mmaResult.newAcc, dotOp.getInputPrecision(),
+                             dotOp.getMaxNumImpreciseAcc());
+    }
 
     rewriter.replaceOpWithNewOp<ConvertLayoutOp>(dotOp, dotOp.getType(),
                                                  newDot->getResult(0));
     return success();
   }
 };
+
+static bool canUseTwoCTAs(triton::DotOp dotOp) {
+  RankedTensorType retType = dotOp.getType();
+  auto retShapePerCTA = getShapePerCTA(retType);
+  // TODO: we could support 2 CTAs matmul with numCTAs > 2.
+  SmallVector<unsigned> splitNum = getCTASplitNum(retType.getEncoding());
+  if (splitNum.size() != 2 || splitNum[0] != 2 || splitNum[1] != 1)
+    return false;
+  int m = retShapePerCTA[0];
+  int n = retShapePerCTA[1];
+  // minimum size supported by 2CTAs mmav5.
+  if (m < 64 || n < 32)
+    return false;
+  Value b = dotOp.getB();
+  // Skip convert layouts.
+  while (auto cvtOp = b.getDefiningOp<ConvertLayoutOp>())
+    b = cvtOp.getSrc();
+  return llvm::isa_and_nonnull<triton::LoadOp, triton::DescriptorLoadOp,
+                               triton::DescriptorGatherOp>(b.getDefiningOp());
+}
 
 static DistributedEncodingTrait
 replaceCTALayout(DistributedEncodingTrait layout,
@@ -629,6 +861,341 @@ static Value splitBOperand(Value b, mlir::PatternRewriter &rewriter) {
   rewriter.replaceAllUsesExcept(newB, cvt.getResult(), cvt);
   return newB;
 }
+
+class BlockedToMMAv5 : public mlir::OpRewritePattern<DotOp> {
+  int computeCapability;
+
+public:
+  BlockedToMMAv5(mlir::MLIRContext *context, int computeCapability, int benefit)
+      : OpRewritePattern<DotOp>(context, benefit),
+        computeCapability(computeCapability) {}
+
+  mlir::LogicalResult
+  matchAndRewrite(triton::DotOp dotOp,
+                  mlir::PatternRewriter &rewriter) const override {
+    RankedTensorType oldRetType = dotOp.getType();
+    if (!oldRetType.getEncoding() ||
+        mlir::isa<PPUMmaEncodingAttr>(oldRetType.getEncoding()))
+      return failure();
+
+    // get MMA encoding for the given number of warps
+    auto retShapePerCTA = getShapePerCTA(oldRetType);
+    int numWarps = lookupNumWarps(dotOp);
+    auto CTALayout = getCTALayout(oldRetType.getEncoding());
+
+    int versionMajor = getMMAVersionSafe(computeCapability, dotOp);
+    if (versionMajor != 5)
+      return failure();
+    Location loc = dotOp.getLoc();
+    // operands
+    Value a = dotOp.getA();
+    Value b = dotOp.getB();
+    if (std::min(computeOrigBitWidth(a), computeOrigBitWidth(b)) >= 32 &&
+        dotOp.getInputPrecision() != InputPrecision::TF32)
+      return failure();
+    auto oldAType = dotOp.getA().getType();
+    auto oldBType = dotOp.getB().getType();
+    bool useTwoCTAs = canUseTwoCTAs(dotOp);
+    if (useTwoCTAs) {
+      b = splitBOperand(b, rewriter);
+    }
+    // TF32 transpose is only supported with 128 swizzle mode with 32B
+    // atomicity. As we currently don't support this layout we disallow
+    // transpose for TF32 inputs.
+    bool allowTranspose = !dotOp.getA().getType().getElementType().isF32();
+    a = getSharedMemoryMMAOperand(a, rewriter, 0, allowTranspose);
+    b = getSharedMemoryMMAOperand(b, rewriter, 1, allowTranspose);
+    MLIRContext *context = dotOp->getContext();
+    auto instrShape = PPUMmaVersionToInstrShape(
+        versionMajor, retShapePerCTA, oldAType.getElementType(), numWarps);
+    auto CTASplitNum = CTALayout.getCTASplitNum();
+    auto bitwidth = oldRetType.getElementType().getIntOrFloatBitWidth();
+    unsigned colStride = 32 / bitwidth;
+    Attribute accEncoding = triton::nvidia_gpu::TensorMemoryEncodingAttr::get(
+        context, instrShape[0], instrShape[1], colStride, CTASplitNum[0],
+        CTASplitNum[1], useTwoCTAs);
+    Attribute tensorMemorySpace =
+        triton::nvidia_gpu::TensorMemorySpaceAttr::get(context);
+    MemDescType accMemDescType =
+        MemDescType::get(oldRetType.getShape(), oldRetType.getElementType(),
+                         accEncoding, tensorMemorySpace,
+                         /*mutableMemory=*/true);
+    auto newDistributedEncoding = nvidia_gpu::getDefaultLayoutForTmemLdSt(
+        accMemDescType, numWarps, CTALayout);
+    auto newAccType = oldRetType.cloneWithEncoding(newDistributedEncoding);
+    Value cvtAcc =
+        ConvertLayoutOp::create(rewriter, loc, newAccType, dotOp.getOperand(2));
+    auto tokType = rewriter.getType<AsyncTokenType>();
+    auto acc = triton::nvidia_gpu::TMEMAllocOp::create(
+        rewriter, loc, accMemDescType, tokType, cvtAcc);
+    auto vTrue = arith::ConstantIntOp::create(rewriter, dotOp.getLoc(), 1, 1);
+    auto mma = triton::nvidia_gpu::TCGen5MMAOp::create(
+        rewriter, loc, tokType, a, b, acc, acc.getToken(), /*useD=*/vTrue,
+        /*pred=*/vTrue);
+    mma.setTwoCtas(useTwoCTAs);
+
+    auto ld = triton::nvidia_gpu::TMEMLoadOp::create(
+        rewriter, loc, newAccType, tokType, acc, /*dep=*/mma.getToken());
+    rewriter.replaceOpWithNewOp<ConvertLayoutOp>(dotOp, oldRetType, ld);
+    return success();
+  }
+};
+
+Value addSmemStageToScaleLoad(Value scale, mlir::PatternRewriter &rewriter) {
+  /*
+    Rewrite load(scale) -> local_load(local_alloc(load(scale))).
+    This function does not add anything to the final IR when num_stages > 1,
+    but it makes it easy to apply TMEM copy rewriting later.
+
+    Since scales are stored in TMEM for MMAv5 scaled dot, loading of scales do
+    not needs to be put into SMEM. But in practice, the software pipeliner puts
+    loading of scales into multi-buffered SMEM. At that point, the SMEM
+    allocation created here is eliminated.
+   */
+  OpBuilder::InsertionGuard g(rewriter);
+  auto op = scale.getDefiningOp();
+  Operation *loadConsumer = nullptr;
+
+  if (!op)
+    return scale;
+
+  while (!isa<LoadOp, DescriptorLoadOp>(op)) {
+    if (auto reshape = dyn_cast<ReshapeOp>(op)) {
+      op = reshape.getSrc().getDefiningOp();
+      loadConsumer = reshape;
+    } else if (auto trans = dyn_cast<TransOp>(op)) {
+      op = trans.getSrc().getDefiningOp();
+      loadConsumer = trans;
+    } else if (auto cvt = dyn_cast<ConvertLayoutOp>(op)) {
+      op = cvt.getSrc().getDefiningOp();
+      loadConsumer = cvt;
+    } else {
+      // Unrecognized pattern, bail out. In practice, this implies that MMA
+      // pipelining will not apply to the scaled dot op, since scales will not
+      // be in passed through SMEM to tc_gen5_mma_scaled.
+      return scale;
+    }
+  }
+
+  auto scaleAfterLoad = op->getResult(0);
+  auto scaleSmemAlloc =
+      getSharedMemoryScale(scaleAfterLoad, rewriter, op->getLoc());
+
+  rewriter.setInsertionPointAfterValue(scaleSmemAlloc);
+  auto localLoad = LocalLoadOp::create(
+      rewriter, op->getLoc(), scaleAfterLoad.getType(), scaleSmemAlloc);
+
+  rewriter.replaceAllUsesExcept(scaleAfterLoad, localLoad.getResult(),
+                                scaleSmemAlloc);
+
+  if (loadConsumer) {
+    return scale;
+  } else {
+    return localLoad;
+  }
+}
+
+/// Rewrite pattern: lower blocked-layout DotScaledOp to WarpGroupDotScaledOp.
+/// Requires CC >= 90 and MMA version 4.
+class ScaledBlockedToWGMMA
+    : public mlir::OpRewritePattern<triton::DotScaledOp> {
+  int computeCapability;
+
+public:
+  ScaledBlockedToWGMMA(mlir::MLIRContext *context, int computeCapability,
+                       int benefit)
+      : mlir::OpRewritePattern<triton::DotScaledOp>(context, benefit),
+        computeCapability(computeCapability) {}
+
+  mlir::LogicalResult
+  matchAndRewrite(triton::DotScaledOp dotOp,
+                  mlir::PatternRewriter &rewriter) const override {
+    // Only target CC90 (ppu1.7) with WGMMA support
+    if (computeCapability < 90 || computeCapability >= 100)
+      return failure();
+
+    RankedTensorType oldRetType = dotOp.getType();
+    if (!oldRetType.getEncoding() ||
+        mlir::isa<PPUMmaEncodingAttr>(oldRetType.getEncoding()))
+      return failure();
+
+    // Both scales are required for block-scaled wgmma
+    if (!dotOp.getAScale() || !dotOp.getBScale())
+      return failure();
+
+    Value a = dotOp.getA();
+    Value b = dotOp.getB();
+
+    // Reject mixed FP8/FP4 precision — hardware requires uniform element type
+    auto aElemType = dotOp.getAElemType();
+    auto bElemType = dotOp.getBElemType();
+    auto isFP8 = [](ScaleDotElemType t) -> bool {
+      return t == ScaleDotElemType::E4M3 || t == ScaleDotElemType::E5M2;
+    };
+    auto isFP4 = [](ScaleDotElemType t) -> bool {
+      return t == ScaleDotElemType::E2M1;
+    };
+    if ((isFP8(aElemType) && isFP4(bElemType)) ||
+        (isFP4(aElemType) && isFP8(bElemType)))
+      return failure();
+
+    // Determine MMA version and create encoding
+    auto mmaVersion = getScaledMMAVersionSafe(computeCapability, dotOp);
+    // Check WGMMA support before creating layout conversions for this match.
+    if (mmaVersion != 4)
+      return failure();
+    auto mmaResult =
+        createMMAEncodingForDot(dotOp, rewriter, computeCapability, mmaVersion);
+
+    auto eltType = cast<RankedTensorType>(a.getType()).getElementType();
+    bool allowTranspose = eltType.isF16() || eltType.isBF16();
+
+    // Materialize A/B into shared memory for wgmma consumption
+    a = getSharedMemoryMMAOperand(a, rewriter, 0, allowTranspose,
+                                  /*isMMAv5Fp4Padded=*/false,
+                                  /*forceTranspose=*/false, dotOp);
+    b = getSharedMemoryMMAOperand(b, rewriter, 1, allowTranspose,
+                                  /*isMMAv5Fp4Padded=*/false,
+                                  /*forceTranspose=*/false, dotOp);
+
+    Location loc = dotOp.getLoc();
+    const auto mmaWarps = mmaResult.mmaEnc.getWarpsPerCTA();
+
+    // Convert scale tensors from Blocked layout to Linear layout (register
+    // format)
+    auto convertScale = [&](Value scale, int opIdx) -> Value {
+      auto ty = cast<RankedTensorType>(scale.getType());
+      SmallVector<int64_t> shape = llvm::to_vector(ty.getShape());
+      MLIRContext *ctx = ty.getContext();
+      auto blocked = cast<triton::gpu::BlockedEncodingAttr>(ty.getEncoding());
+
+      auto ll = triton::gpu::getPPUv17WgmmaDotScaledLayout(
+          ctx, shape, opIdx, mmaWarps, blocked.getCTALayout(),
+          mmaResult.mmaEnc);
+      auto newEnc = triton::gpu::LinearEncodingAttr::get(ctx, std::move(ll));
+      auto newTy = RankedTensorType::get(shape, ty.getElementType(), newEnc);
+      return ConvertLayoutOp::create(rewriter, scale.getLoc(), newTy, scale);
+    };
+    Value aScale = convertScale(dotOp.getAScale(), /*opIdx=*/0);
+    Value bScale = convertScale(dotOp.getBScale(), /*opIdx=*/1);
+
+    // Create the WarpGroupDotScaledOp and wrap in ConvertLayout to restore
+    // the original result encoding
+    auto newDot = triton::ppu_gpu::WarpGroupDotScaledOp::create(
+        rewriter, loc, mmaResult.newRetType, a, b, mmaResult.newAcc, aScale,
+        bScale, dotOp.getAElemType(), dotOp.getBElemType(),
+        /*useC=*/nullptr, /*maxNumImpreciseAcc=*/0, /*isAsync=*/false);
+
+    rewriter.replaceOpWithNewOp<ConvertLayoutOp>(dotOp, dotOp.getType(),
+                                                 newDot);
+    return success();
+  }
+};
+
+class ScaledBlockedToMMA : public mlir::OpRewritePattern<triton::DotScaledOp> {
+  int computeCapability;
+
+public:
+  ScaledBlockedToMMA(mlir::MLIRContext *context, int computeCapability,
+                     int benefit)
+      : mlir::OpRewritePattern<triton::DotScaledOp>(context, benefit),
+        computeCapability(computeCapability) {}
+
+  mlir::LogicalResult
+  matchAndRewrite(triton::DotScaledOp dotOp,
+                  mlir::PatternRewriter &rewriter) const override {
+    // only support ppu1.7
+    if (computeCapability != 90)
+      return failure();
+
+    auto numCTAs = lookupNumCTAs(rewriter);
+    if (numCTAs != 1) {
+      return failure();
+    }
+    // Skip if any scale is missing. This pattern requires both scales.
+    if (!dotOp.getAScale() || !dotOp.getBScale())
+      return failure();
+
+    auto aScaleType = dotOp.getAScale().getType();
+    auto bScaleType = dotOp.getBScale().getType();
+
+    if (mlir::isa<LinearEncodingAttr>(aScaleType.getEncoding()) ||
+        mlir::isa<LinearEncodingAttr>(bScaleType.getEncoding())) {
+      return failure();
+    }
+    auto aElemType = dotOp.getAElemType();
+    auto bElemType = dotOp.getBElemType();
+    auto isFP8 = [&](ScaleDotElemType elemType) -> bool {
+      return elemType == ScaleDotElemType::E4M3 ||
+             elemType == ScaleDotElemType::E5M2;
+    };
+    auto isFP4 = [&](ScaleDotElemType elemType) -> bool {
+      return elemType == ScaleDotElemType::E2M1;
+    };
+    // mixed precision is not supported
+    if (isFP8(aElemType) && isFP4(bElemType) ||
+        isFP4(aElemType) && isFP8(bElemType)) {
+      return failure();
+    }
+
+    auto scaleElemType = dotOp.getAScale().getType().getElementType();
+    if (scaleElemType != dotOp.getBScale().getType().getElementType()) {
+      return failure();
+    }
+
+    // Common MMA encoding creation
+    auto mmaVersion = getScaledMMAVersionSafe(computeCapability, dotOp);
+    // Leave unsupported scaled dots for decomposition before creating layouts.
+    if (mmaVersion == 0)
+      return failure();
+    auto mmaResult =
+        createMMAEncodingForDot(dotOp, rewriter, computeCapability, mmaVersion);
+
+    // Operand processing
+    Value a = dotOp.getA();
+    Value b = dotOp.getB();
+    auto oldAType = cast<RankedTensorType>(a.getType());
+    auto oldBType = cast<RankedTensorType>(b.getType());
+
+    Operation *newDot = nullptr;
+
+    // ScaledBlockedToMMA logic
+    int bitwidthA = oldAType.getElementType().getIntOrFloatBitWidth();
+    int bitwidthB = oldBType.getElementType().getIntOrFloatBitWidth();
+    int minBitwidth = std::min(bitwidthA, bitwidthB);
+
+    Value newA = convertDotOperandForMMA(a, 0, minBitwidth,
+                                         mmaResult.newRetType, rewriter);
+    Value newB = convertDotOperandForMMA(b, 1, minBitwidth,
+                                         mmaResult.newRetType, rewriter);
+    const auto mmaWarps = mmaResult.mmaEnc.getWarpsPerCTA(); // [wM, wN]
+    // Convert scales to Linear layout
+    auto convertScale = [&](Value scale, int opIdx) -> Value {
+      auto ty = cast<RankedTensorType>(scale.getType());
+      SmallVector<int64_t> shape = llvm::to_vector(ty.getShape());
+      MLIRContext *ctx = ty.getContext();
+      auto blocked = cast<triton::gpu::BlockedEncodingAttr>(ty.getEncoding());
+
+      auto ll = triton::gpu::getPPUv17DotScaledScaleLayout(
+          ctx, shape, opIdx, mmaWarps, blocked.getCTALayout(),
+          mmaResult.mmaEnc.getInstrShape().back());
+      auto newEnc = triton::gpu::LinearEncodingAttr::get(ctx, std::move(ll));
+      auto newTy = RankedTensorType::get(shape, ty.getElementType(), newEnc);
+      return ConvertLayoutOp::create(rewriter, scale.getLoc(), newTy, scale);
+    };
+    Value aScale = convertScale(dotOp.getAScale(), /*opIdx=*/0);
+    Value bScale = convertScale(dotOp.getBScale(), /*opIdx=*/1);
+
+    newDot = triton::DotScaledOp::create(
+        rewriter, dotOp.getLoc(), mmaResult.newRetType, newA, newB,
+        mmaResult.newAcc, aScale, bScale, dotOp.getAElemType(),
+        dotOp.getBElemType(), dotOp.getFastMath(), dotOp.getLhsKPack(),
+        dotOp.getRhsKPack());
+    rewriter.replaceOpWithNewOp<ConvertLayoutOp>(dotOp, dotOp.getType(),
+                                                 newDot->getResult(0));
+    return success();
+  }
+};
 
 class ScaledBlockedToMMAv2 : public mlir::OpRewritePattern<DotScaledOp> {
   int computeCapability;
@@ -700,7 +1267,7 @@ public:
     // convert accumulator
     auto oldAcc = dotOp.getOperand(2);
     auto newAcc =
-        rewriter.create<ConvertLayoutOp>(oldAcc.getLoc(), newRetType, oldAcc);
+        ConvertLayoutOp::create(rewriter, oldAcc.getLoc(), newRetType, oldAcc);
 
     auto getDotOperand = [&](Value v, int opIdx, int bitwidth) {
       auto minType =
@@ -710,7 +1277,7 @@ public:
           v.getContext(), opIdx, newRetType.getEncoding(), minType);
       auto newVType = RankedTensorType::get(
           vType.getShape(), vType.getElementType(), newVEncoding);
-      return rewriter.create<ConvertLayoutOp>(v.getLoc(), newVType, v);
+      return ConvertLayoutOp::create(rewriter, v.getLoc(), newVType, v);
     };
 
     // convert operands
@@ -801,17 +1368,17 @@ public:
       auto newScaleType = RankedTensorType::get(
           scale.getType().getShape(), scale.getType().getElementType(),
           newScaleEncoding);
-      auto newScale =
-          rewriter.create<ConvertLayoutOp>(scale.getLoc(), newScaleType, scale);
+      auto newScale = ConvertLayoutOp::create(rewriter, scale.getLoc(),
+                                              newScaleType, scale);
       return newScale;
     };
 
     auto newAScale = convertScale(aEncLL, aScale, 0);
     auto newBScale = convertScale(bEncLL, bScale, 1);
 
-    DotScaledOp newScaledDot = rewriter.create<triton::DotScaledOp>(
-        dotOp.getLoc(), newRetType, a, b, newAcc, newAScale, newBScale,
-        aElemType, bElemType, dotOp.getFastMath());
+    DotScaledOp newScaledDot = triton::DotScaledOp::create(
+        rewriter, dotOp.getLoc(), newRetType, a, b, newAcc, newAScale,
+        newBScale, aElemType, bElemType, dotOp.getFastMath());
     // convert dot instruction
     rewriter.replaceOpWithNewOp<ConvertLayoutOp>(dotOp, dotOp.getType(),
                                                  newScaledDot->getResult(0));
@@ -828,6 +1395,9 @@ static Value promoteOperand(OpBuilder &builder, Location loc, Value operand,
       cast<RankedTensorType>(operand.getType()).getElementType();
   if (type::isFloat8(operandElType)) {
     return FpToFpOp::create(builder, loc, tensorPromotedType, operand);
+  } else if (type::isInt(operandElType)) {
+    // ppu1.7
+    return arith::ExtSIOp::create(builder, loc, tensorPromotedType, operand);
   }
   return arith::ExtFOp::create(builder, loc, tensorPromotedType, operand);
 }
@@ -845,7 +1415,9 @@ static void decomposeMixedModeDotOp(ModuleOp mod, int computeCapability) {
     if (mmaLayout) {
       bool isNativeFP8 = llvm::isa<Float8E5M2Type, Float8E4M3FNType>(AElType);
       // promote to f16 unless there's hardware support for fp8 operands
-      if (!isNativeFP8 || (isNativeFP8 && (mmaLayout.getVersionMajor() == 2)))
+      if (!isNativeFP8 || (isNativeFP8 && (mmaLayout.getVersionMajor() == 2 ||
+                                           mmaLayout.getVersionMajor() == 3 ||
+                                           mmaLayout.getVersionMajor() == 4)))
         return;
       promoteType = builder.getF16Type();
     } else {
@@ -922,10 +1494,16 @@ public:
 
     mlir::RewritePatternSet patterns(context);
     constexpr int benefitDefault = 1;
+    constexpr int benefitSM120 = 10;
     constexpr int benefitScaledMMAv2 = 10;
+    constexpr int benefitWGMMAScaled = 15;
 
     patterns.add<mlir::triton::gpu::BlockedToMMA>(context, computeCapability,
                                                   benefitDefault);
+    patterns.add<mlir::triton::gpu::ScaledBlockedToMMA>(
+        context, computeCapability, benefitSM120);
+    patterns.add<mlir::triton::gpu::ScaledBlockedToWGMMA>(
+        context, computeCapability, benefitWGMMAScaled);
     mlir::triton::gpu::populateDecomposeScaledBlockedPatterns(patterns,
                                                               benefitDefault);
     patterns.add<mlir::triton::gpu::ScaledBlockedToMMAv2>(

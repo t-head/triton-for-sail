@@ -1,0 +1,176 @@
+/*
+ * Copyright (c) 2026 T-Head Semiconductor Co., Ltd. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files
+ * (the "Software"), to deal in the Software without restriction,
+ * including without limitation the rights to use, copy, modify, merge,
+ * publish, distribute, sublicense, and/or sell copies of the Software,
+ * and to permit persons to whom the Software is furnished to do so,
+ * subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+
+#include "Utility.h"
+#include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/Passes.h"
+#include "ppu/hopper/include/Transforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
+
+#define DEBUG_TYPE "ppugpu-ws-task-partition"
+#define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
+#define LDBG(X) LLVM_DEBUG(DBGS() << X << "\n")
+
+namespace tt = mlir::triton;
+namespace ttg = mlir::triton::gpu;
+namespace ttpg = ::mlir::triton::ppu_gpu;
+namespace mlir {
+namespace ppu {
+
+// Compute a partition schedule for later passes to actually partition the
+// program into async tasks.
+void doTaskPartition(triton::FuncOp &funcOp, unsigned numWarpGroups) {
+  if (numWarpGroups <= 1)
+    return;
+
+  // Bail out in the presence of user annotations.
+  DenseSet<int> allAsyncTasks;
+  funcOp->walk([&](Operation *op) {
+    auto asyncTasks = getAsyncTaskIds(op);
+    allAsyncTasks.insert_range(getAsyncTaskIds(op));
+  });
+
+  if (!allAsyncTasks.empty())
+    return;
+
+  SmallVector<scf::ForOp> loops;
+  SmallVector<Operation *> loads;
+  SmallVector<Operation *> stores;
+  SmallVector<Operation *> dots;
+
+  funcOp.walk([&](Operation *op) {
+    if (scf::ForOp forOp = dyn_cast<scf::ForOp>(op))
+      loops.push_back(forOp);
+    else if (isa<ttpg::WarpGroupDotOp, ttpg::WarpGroupDotScaledOp>(op))
+      dots.push_back(op);
+    else if (isa<tt::LoadOp, tt::DescriptorLoadOp>(op))
+      loads.push_back(op);
+    else if (isa<tt::StoreOp, tt::DescriptorStoreOp>(op))
+      stores.push_back(op);
+  });
+
+  if (loops.empty() || loads.empty() || dots.empty())
+    return;
+
+  // Step 1. Select loads into the first task, which is the producer task by
+  // default. Place dots into the second task, which is the consumer.
+  // Only consider loads that are connected to a dot op in a loop.
+  DenseSet<Operation *> producerOps;
+  SmallVector<Operation *> consumerOps;
+  BackwardSliceOptions opt;
+  opt.omitBlockArguments = true;
+  opt.inclusive = true;
+
+  for (auto op : dots) {
+    consumerOps.push_back(op);
+    auto dotOp = dyn_cast<ttpg::WarpGroupDotOp>(op);
+    auto dotScaledOp = dyn_cast<ttpg::WarpGroupDotScaledOp>(op);
+    if (!dotOp && !dotScaledOp)
+      continue;
+    SetVector<Operation *> backwardSlice;
+    Value opA = dotOp ? Value(dotOp.getA()) : Value(dotScaledOp.getA());
+    Value opB = dotOp ? Value(dotOp.getB()) : Value(dotScaledOp.getB());
+    (void)getBackwardSlice(opA, &backwardSlice, opt);
+    (void)getBackwardSlice(opB, &backwardSlice, opt);
+    for (auto depOp : backwardSlice) {
+      if (isa<tt::DescriptorLoadOp>(depOp)) {
+        producerOps.insert(depOp);
+      } else if (isa<tt::LoadOp>(depOp) && isExpensiveLoadOrStore(depOp)) {
+        producerOps.insert(depOp);
+      }
+    }
+  }
+
+  LLVM_DEBUG({
+    LDBG("Producer ops:\n");
+    for (auto op : producerOps) {
+      op->dump();
+    }
+
+    LDBG("\n");
+    LDBG("Consumer ops:\n");
+    for (auto op : consumerOps) {
+      op->dump();
+    }
+
+    LDBG("\n");
+  });
+
+  if (consumerOps.empty() || producerOps.empty())
+    return;
+
+  // Annoate the program with task ids
+  SmallVector<AsyncTaskId, 1> producerTaskIds{0};
+  SmallVector<AsyncTaskId, 2> consumerTaskIds;
+  for (unsigned i = 0; i < numWarpGroups - 1; ++i) {
+    consumerTaskIds.push_back(i + producerTaskIds.size());
+  }
+
+  for (auto op : producerOps) {
+    setAsyncTaskIds(op, producerTaskIds);
+  }
+
+  for (auto op : consumerOps) {
+    setAsyncTaskIds(op, consumerTaskIds);
+  }
+
+  // All stores go with the consumers.
+  for (auto op : stores) {
+    setAsyncTaskIds(op, consumerTaskIds);
+  }
+
+  LLVM_DEBUG({
+    LDBG("After WS task partition");
+    funcOp.dump();
+    LDBG("\n");
+  });
+}
+
+} // namespace ppu
+
+#define GEN_PASS_DEF_PPUGPUTESTWSTASKPARTITION
+#include "ppu/hopper/include/Transforms/Passes.h.inc"
+
+class PPUGPUTestWSTaskPartitionPass
+    : public impl::PPUGPUTestWSTaskPartitionBase<
+          PPUGPUTestWSTaskPartitionPass> {
+public:
+  using impl::PPUGPUTestWSTaskPartitionBase<
+      PPUGPUTestWSTaskPartitionPass>::PPUGPUTestWSTaskPartitionBase;
+
+  void runOnFuncOp(triton::FuncOp funcOp) {
+    if (numWarpGroups > 1)
+      ppu::doTaskPartition(funcOp, numWarpGroups);
+  }
+
+  void runOnOperation() override {
+    getOperation()->walk([&](triton::FuncOp funcOp) { runOnFuncOp(funcOp); });
+  }
+};
+
+} // namespace mlir

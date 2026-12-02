@@ -30,8 +30,7 @@ namespace mlir::triton::ppu {
 
 class TargetInfo : public mlir::triton::TargetInfoBase {
 public:
-  TargetInfo(int computeCapability)
-      : computeCapability(computeCapability) {}
+  TargetInfo(int computeCapability) : computeCapability(computeCapability) {}
 
   bool supportMaximumMinimum() const override;
 
@@ -93,6 +92,8 @@ public:
   bool supportVectorizedAtomics() const override;
 
   int getComputeCapability() const { return computeCapability; }
+
+  bool isCuda() const override { return true; }
 
 private:
   int computeCapability;

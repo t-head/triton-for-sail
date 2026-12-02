@@ -4,7 +4,7 @@ import pytest
 import triton
 from triton.experimental import gluon
 from triton.experimental.gluon import language as ttgl
-from triton._internal_testing import is_cuda, is_hip, is_hopper_or_newer, get_hip_lds_size
+from triton._internal_testing import is_cuda, is_hip, is_ppu, is_hopper_or_newer, get_hip_lds_size
 
 
 def _is_layout_applicable(layout) -> bool:
@@ -21,6 +21,11 @@ def _is_layout_applicable(layout) -> bool:
         if mma_layout.version[0] >= 3 and not is_hopper_or_newer():
             return False
         return True
+    elif is_ppu():
+        if isinstance(layout, ttgl.NVMMASharedLayout):
+            return True
+        mma_layout = layout.parent if isinstance(layout, ttgl.DotOperandLayout) else layout
+        return isinstance(mma_layout, ttgl.NVMMADistributedLayout)
     elif is_hip():
         if layout in ["padded_shared_layout_single_interval", "padded_shared_layout_multi_interval"]:
             return True
