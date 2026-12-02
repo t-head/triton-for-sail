@@ -400,7 +400,12 @@ static PyObject *fillTMADescriptor(PyObject *self, PyObject *args) {
   blockSizeFast = PySequence_Fast(blockSize, "blockSize must be a sequence");
   if (!blockSizeFast)
     goto cleanup;
-  int rank = PySequence_Fast_GET_SIZE(blockSizeFast);
+  Py_ssize_t rankSize = PySequence_Fast_GET_SIZE(blockSizeFast);
+  if (rankSize < 1 || rankSize > 5) {
+    PyErr_SetString(PyExc_ValueError, "rank must be between 1 and 5");
+    goto cleanup;
+  }
+  int rank = (int)rankSize;
 
   for (int i = 0; i < rank; ++i) {
     PyObject *item = PySequence_Fast_GET_ITEM(blockSizeFast, i);
@@ -439,7 +444,7 @@ static PyObject *fillTMADescriptor(PyObject *self, PyObject *args) {
   for (int i = 0; i + 1 < rank; ++i) {
     PyObject *item = PySequence_Fast_GET_ITEM(stridesFast, i);
     if (!PyLong_Check(item)) {
-      PyErr_SetString(PyExc_TypeError, "shape must be an int");
+      PyErr_SetString(PyExc_TypeError, "stride must be an int");
       goto cleanup;
     }
     stridesLL[rank - i - 2] = elemSize * PyLong_AsLongLong(item);

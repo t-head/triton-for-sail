@@ -145,7 +145,7 @@ def llir_get_kernel_name(llir: str) -> str:
         if line.startswith('define void @'):
             return line.split('(')[0][13:]
         elif re.match(r'define \w+_kernel void @', line):
-            return line.split('(')[0][24:]
+            return line.split('(')[0].split('@')[-1]
 
 
 @dataclass(frozen=True)
