@@ -1,0 +1,8 @@
+{
+  "commit": "f2da3ba591e0f40b08a45954bcfbd109ff7312eb",
+  "build_number": 1,
+  "sha256sum": {
+    "linux-x64": "92a03dd4ee7cb7f5d5e38f7fda7483a1c6685c4a4131b60cc336e9f6992345a3"
+  },
+  "binary_sha256": "ea0f12aa11af848d044bb417e3838e84466789a22909f6969a618b32f3e08c1b"
+}
