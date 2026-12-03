@@ -303,6 +303,23 @@ class Autotuner(KernelInterface):
             if not pruned_configs:
                 raise AutotunerError(
                     "No valid autotuner configs after pruning. `early_config_prune` should return at least one config.")
+        if knobs.autotuning.prune:
+            # TODO: replace this static per-warp unroll heuristic with a proper
+            # cost model covering both compile time (e.g. estimated unrolled IR
+            # size / RA pressure) and runtime (e.g. occupancy / spill traffic).
+            # Largest block dim per warp. For 1D kernels this tracks the
+            # unrolled vector length; multi-dim tiles (matmul M/N/K, attention
+            # M/N) stay small here, so measured best configs are never pruned.
+            def max_block_per_warp(config):
+                block = max((v for v in config.kwargs.values() if isinstance(v, int) and v > 0), default=1)
+                return block / config.num_warps
+
+            n_before = len(pruned_configs)
+            kept = [c for c in pruned_configs if max_block_per_warp(c) <= 4096]
+            # Never empty the candidate list; fall back to the lightest config.
+            pruned_configs = kept or [min(pruned_configs, key=max_block_per_warp)]
+            if knobs.autotuning.print:
+                print(f"Autotuning: TRITON_AUTOTUNE_PRUNE kept {len(pruned_configs)}/{n_before} configs")
         if self.perf_model:
             top_k = self.configs_top_k
             if isinstance(top_k, float) and top_k <= 1.0:
@@ -447,6 +464,11 @@ def autotune(configs, key, prune_configs_by=None, reset_to_zero=None, restore_va
     If the environment variable :code:`TRITON_PRINT_AUTOTUNING` is set to
     :code:`"1"`, Triton will print a message to stdout after autotuning each
     kernel, including the time spent autotuning and the best configuration.
+
+    If the environment variable :code:`TRITON_AUTOTUNE_PRUNE` is set to
+    :code:`"1"`, configs whose largest integer block kwarg divided by
+    :code:`num_warps` exceeds 4096 are pruned before benchmarking.
+    If every config exceeds the limit, the lightest one is kept. Default: unset (no pruning).
 
     :param configs: a list of :code:`triton.Config` objects
     :type configs: list[triton.Config]
