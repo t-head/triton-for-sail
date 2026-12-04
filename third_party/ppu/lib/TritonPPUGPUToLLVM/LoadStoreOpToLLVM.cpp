@@ -880,6 +880,9 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       auto row = getConstantIntValue(op.getStrides()[order[1]]);
       bool invalid = inner && *inner != 1;
       if (resSharedLayout.isPPU0010()) {
+        if (row && *row < 0)
+          invalid = true;
+
         auto length = getConstantIntValue(op.getShape()[order[0]]);
         if (row && length)
           invalid |= *row != *length;
