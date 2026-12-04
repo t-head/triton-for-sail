@@ -1633,11 +1633,12 @@ void init_triton_ir(py::module_ &m) {
            })
       .def("create_aiu_load",
            [](TritonOpBuilder &self, Value &ptr, std::vector<Value> &indices,
-              std::vector<Value> &shape, std::vector<int32_t> &order, Type type,
+              std::vector<Value> &shape, std::vector<Value> &strides,
+              std::vector<int32_t> &order, Type type,
               CacheModifier cacheModifier,
               EvictionPolicy evictionPolicy) -> Value {
-             return self.create<AIULoadOp>(type, ptr, indices, shape, order,
-                                           cacheModifier, evictionPolicy);
+             return self.create<AIULoadOp>(type, ptr, indices, shape, strides,
+                                           order, cacheModifier, evictionPolicy);
            })
       .def("create_reshape",
            [](TritonOpBuilder &self, Value &arg, std::vector<int64_t> &shape,

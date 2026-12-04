@@ -1095,19 +1095,22 @@ class TritonSemantic(Generic[TensorTy]):
             ret = self.cast(ret, tl.int1)
         return ret
 
-    def aiu_load(self, ptr: TensorTy, offsets, shape, order, cache_modifier: str, eviction_policy: str,
+    def aiu_load(self, ptr: TensorTy, offsets, shape, strides, order, cache_modifier: str, eviction_policy: str,
                  type: tl.block_type) -> TensorTy:
         offsets = [self.make_scalar(offset, tl.int32).handle for offset in offsets]
         shape = self._convert_to_ir_values(shape)
+        strides = self._convert_to_ir_values(strides)
         if not hasattr(order, "__iter__"):
             order = [order]
         order = [tl._unwrap_if_constexpr(value) for value in order]
         if sorted(order) != list(range(len(order))):
             raise ValueError("Expected `order` to be a permutation of 0..len(order)-1")
-        if not all(len(order) == len(values) for values in (shape, offsets)):
-            raise ValueError("Expected shape, offsets, and order to have the same length")
+        if not all(len(order) == len(values) for values in (shape, strides, offsets)):
+            raise ValueError("Expected shape, strides, offsets, and order to have the same length")
 
-        handle = self.builder.create_aiu_load(ptr.handle, offsets, shape, order, type.to_ir(self.builder),
+        if len(order) != 2:
+            raise ValueError("AIU loads require a two-dimensional tensor")
+        handle = self.builder.create_aiu_load(ptr.handle, offsets, shape, strides, order, type.to_ir(self.builder),
                                               self._str_to_load_cache_modifier(cache_modifier),
                                               self._str_to_eviction_policy(eviction_policy))
         return self.tensor(handle, type)

@@ -103,8 +103,8 @@ struct CoalescePass : public impl::TritonGPUCoalesceBase<CoalescePass> {
 
       auto newOp = triton::AIULoadOp::create(
           builder, aiuLoad->getLoc(), newTensorTy, aiuLoad.getSrcPtr(),
-          aiuLoad.getIndices(), aiuLoad.getShape(), order, aiuLoad.getCache(),
-          aiuLoad.getEvict());
+          aiuLoad.getIndices(), aiuLoad.getShape(), aiuLoad.getStrides(), order,
+          aiuLoad.getCache(), aiuLoad.getEvict());
 
       auto newResult = triton::gpu::ConvertLayoutOp::create(
           builder, aiuLoad->getLoc(), tensorType, newOp->getResult(0));

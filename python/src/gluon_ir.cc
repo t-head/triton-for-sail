@@ -1049,9 +1049,10 @@ void init_gluon_ir(py::module_ &m) {
            })
       .def("create_async_aiu_copy_global_to_local",
            [](GluonOpBuilder &self, Value smem, Value ptr,
-              std::vector<Value> &coord, std::vector<Value> &shape) {
+              std::vector<Value> &coord, std::vector<Value> &shape,
+              std::vector<Value> &strides) {
              self.create<ttpg::AsyncAIUCopyGlobalToLocalOp>(ptr, coord, shape,
-                                                            smem);
+                                                            strides, smem);
            })
       // FIXME: PPU BarrierOp lowering is unsupported; these APIs temporarily
       // reuse NVIDIA IR operations.
