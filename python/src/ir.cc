@@ -1638,7 +1638,8 @@ void init_triton_ir(py::module_ &m) {
               CacheModifier cacheModifier,
               EvictionPolicy evictionPolicy) -> Value {
              return self.create<AIULoadOp>(type, ptr, indices, shape, strides,
-                                           order, cacheModifier, evictionPolicy);
+                                           order, cacheModifier,
+                                           evictionPolicy);
            })
       .def("create_reshape",
            [](TritonOpBuilder &self, Value &arg, std::vector<int64_t> &shape,

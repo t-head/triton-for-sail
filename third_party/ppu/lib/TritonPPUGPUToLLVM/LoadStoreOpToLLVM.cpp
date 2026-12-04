@@ -805,8 +805,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       Value predC = b.icmp_ult(b.add(copiesLoc, warpsLoc), b.i32_val(tileC));
       Value pred = b.and_(predC, predW);
 
-      Value tensorStrideW = b.mul(adaptor.getStrides()[order[1]],
-                                   b.i64_val(elementSizeInBytes));
+      Value tensorStrideW =
+          b.mul(adaptor.getStrides()[order[1]], b.i64_val(elementSizeInBytes));
       Value tensorStrideN = b.mul(dimW, tensorStrideW);
 #if 1
       Value startW = b.add(coordW, b.mul(warpIdxM, b.i32_val(cubeWElems)));
@@ -873,7 +873,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       if (order.size() != 2 || op.getShape().size() != 2 ||
           op.getStrides().size() != 2)
         return op.emitError("AIU loads require a two-dimensional tensor");
-      unsigned elemBytes = tensorType.getElementType().getIntOrFloatBitWidth() / 8;
+      unsigned elemBytes =
+          tensorType.getElementType().getIntOrFloatBitWidth() / 8;
       if (elemBytes != 1 && elemBytes != 2 && elemBytes != 4)
         return op.emitError("AIU loads require 8-, 16-, or 32-bit elements");
       auto inner = getConstantIntValue(op.getStrides()[order[0]]);
@@ -893,8 +894,10 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       if (invalid)
         return op.emitError(
             resSharedLayout.isPPU0010()
-                ? "PPU0010 AIU loads require dense rows and a unit contiguous stride"
-                : "AIU loads require a unit contiguous stride and a positive row byte stride fitting in 40 bits");
+                ? "PPU0010 AIU loads require dense rows and a unit contiguous "
+                  "stride"
+                : "AIU loads require a unit contiguous stride and a positive "
+                  "row byte stride fitting in 40 bits");
       if (resSharedLayout.isPPU0010()) {
         return PPUAIUV1Conversion(op, adaptor, rewriter);
       } else if (resSharedLayout.isPPU0015()) {
@@ -907,7 +910,6 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     }
     return failure();
   }
-
 };
 
 struct AtomicCASOpConversion
