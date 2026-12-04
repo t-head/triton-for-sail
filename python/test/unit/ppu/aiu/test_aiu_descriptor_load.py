@@ -241,9 +241,14 @@ def test_descriptor_padded_stride():
         BLOCK_ROWS=block_rows,
         BLOCK_COLS=block_cols,
     )
-    assert "tt.load " in kernel.asm["ttir"]
-    assert "tt.aiu_load" not in kernel.asm["ttir"]
-    assert "cp.async.aiu" not in kernel.asm["llir"]
+    if torch.cuda.get_device_capability() == (8, 9):
+        assert "tt.aiu_load" in kernel.asm["ttir"]
+        assert "tt.load " not in kernel.asm["ttir"]
+        assert "cp.async.aiu" in kernel.asm["llir"]
+    else:
+        assert "tt.load " in kernel.asm["ttir"]
+        assert "tt.aiu_load" not in kernel.asm["ttir"]
+        assert "cp.async.aiu" not in kernel.asm["llir"]
     torch.testing.assert_close(output, input[:, :cols], atol=0, rtol=0)
 
 
@@ -319,3 +324,121 @@ def test_descriptor_nan_padding_falls_back_from_aiu():
     assert "tt.load " in kernel.asm["ttir"]
     assert "tt.aiu_load" not in kernel.asm["ttir"]
     assert "cp.async.aiu" not in kernel.asm["llir"]
+
+
+@triton.jit(do_not_specialize=["S"])
+def _descriptor_strided_copy(input_ptr, output_ptr, S, ROWS: tl.constexpr, COLS: tl.constexpr,
+                             TRANSPOSE: tl.constexpr):
+    row = tl.program_id(0) * 64
+    desc = tl.make_tensor_descriptor(input_ptr, shape=[ROWS, COLS], strides=[S, 1], block_shape=[64, 128])
+    values = desc.load([row, 0])
+    rows = row + tl.arange(0, 64)
+    cols = tl.arange(0, 128)
+    if TRANSPOSE:
+        values = tl.trans(values)
+        offsets = rows[None, :] * 128 + cols[:, None]
+    else:
+        offsets = rows[:, None] * 128 + cols[None, :]
+    tl.store(output_ptr + offsets, values)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("static", [True, False], ids=["constexpr", "runtime"])
+@pytest.mark.parametrize("transpose", [True, False])
+@pytest.mark.parametrize("V, S", [(128, 128), (128, 192), (100, 128), (128, 64), (128, 65600)])
+def test_descriptor_strided_copy(dtype, static, transpose, V, S):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip("Strided descriptor AIU loads require capability 8.9")
+    rows = 200
+    padded_rows = triton.cdiv(rows, 64) * 64
+    # Keep both real-stride and old dense-stride accesses inside the allocation.
+    size = (padded_rows - 1) * max(S, V) + 128
+    generator = torch.Generator(device="cpu").manual_seed(42)
+    input_cpu = torch.randint(-8, 9, (size,), dtype=torch.int16, device="cpu", generator=generator).to(dtype)
+    ref = torch.zeros((padded_rows, 128), dtype=dtype, device="cpu")
+    ref[:rows, :V] = input_cpu.as_strided((rows, V), (S, 1))
+    input = input_cpu.to("cuda")
+    output = torch.empty_like(ref, device="cuda")
+    s_arg = tl.constexpr(S) if static else S
+    kernel = _descriptor_strided_copy[(triton.cdiv(rows, 64),)](
+        input, output, s_arg, ROWS=rows, COLS=V, TRANSPOSE=transpose, num_warps=4, num_stages=1)
+    assert (kernel.src.signature["S"] == "constexpr") == static
+    ttir = kernel.asm["ttir"]
+    if static:
+        assert ttir.count("tt.aiu_load") == 1
+        assert "tt.load " not in ttir
+        assert "cp.async.aiu" in kernel.asm["llir"]
+    else:
+        assert "tt.load " in ttir
+        assert "tt.aiu_load" not in ttir
+        assert "cp.async.aiu" not in kernel.asm["llir"]
+    torch.testing.assert_close(output.cpu().view(torch.int16), ref.view(torch.int16), rtol=0, atol=0)
+
+
+@triton.jit
+def _descriptor_strided_matmul(a_ptr, b_ptr, c_ptr):
+    a_desc = tl.make_tensor_descriptor(a_ptr, shape=[32, 128], strides=[160, 1], block_shape=[32, 32])
+    b_desc = tl.make_tensor_descriptor(b_ptr, shape=[32, 128], strides=[192, 1], block_shape=[32, 32])
+    acc = tl.zeros((32, 32), dtype=tl.float32)
+    for k in range(4):
+        a = a_desc.load([0, k * 32])
+        b = tl.trans(b_desc.load([0, k * 32]))
+        acc = tl.dot(a, b, acc)
+    offsets = tl.arange(0, 32)[:, None] * 32 + tl.arange(0, 32)[None, :]
+    tl.store(c_ptr + offsets, acc)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("num_stages", [1, 3])
+def test_descriptor_strided_matmul_pipeline(dtype, num_stages):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip("Strided descriptor AIU loads require capability 8.9")
+    generator = torch.Generator(device="cpu").manual_seed(42)
+    a_cpu = torch.randint(-3, 4, (32, 160), device="cpu", generator=generator).to(dtype)
+    b_cpu = torch.randint(-3, 4, (32, 192), device="cpu", generator=generator).to(dtype)
+    ref = a_cpu[:, :128].float() @ b_cpu[:, :128].float().T
+    a, b = a_cpu.to("cuda"), b_cpu.to("cuda")
+    c = torch.empty((32, 32), dtype=torch.float32, device="cuda")
+    kernel = _descriptor_strided_matmul[(1,)](a, b, c, num_warps=4, num_stages=num_stages)
+    torch.testing.assert_close(c.cpu().view(torch.int32), ref.view(torch.int32), rtol=0, atol=0)
+    assert kernel.asm["ttir"].count("tt.aiu_load") == 2
+    assert "tt.load " not in kernel.asm["ttir"]
+    assert "cp.async.aiu" in kernel.asm["llir"]
+    if num_stages == 3:
+        control = _descriptor_strided_matmul.warmup(a, b, c, num_warps=4, num_stages=1, grid=(1,))
+        assert (kernel.asm["ttgir"].count("async_aiu_copy_global_to_local") >
+                control.asm["ttgir"].count("async_aiu_copy_global_to_local"))
+
+
+@pytest.mark.parametrize("S, expect_aiu", [(0, False), (-8, False), (1 << 39, False), ((1 << 39) - 8, True)])
+def test_descriptor_strided_compile_time_bounds(S, expect_aiu):
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip("Strided descriptor AIU loads require capability 8.9")
+    input = torch.empty((1,), dtype=torch.float16, device="cuda")
+    output = torch.empty_like(input)
+    # Compile-only: invalid or huge strides must never be launched.
+    kernel = _descriptor_strided_copy.warmup(
+        input, output, tl.constexpr(S), ROWS=2, COLS=128, TRANSPOSE=False,
+        debug=False, num_warps=4, num_stages=1, grid=(1,))
+    assert kernel.src.signature["S"] == "constexpr"
+    ttir = kernel.asm["ttir"]
+    if expect_aiu:
+        assert ttir.count("tt.aiu_load") == 1
+        assert "tt.load " not in ttir
+        assert "cp.async.aiu" in kernel.asm["llir"]
+    else:
+        assert "tt.load " in ttir
+        assert "tt.aiu_load" not in ttir
+        assert "cp.async.aiu" not in kernel.asm["llir"]
+    assert "__assertfail" not in kernel.asm["llir"]
+
+
+def test_descriptor_strided_alignment_rejected():
+    if torch.cuda.get_device_capability() != (8, 9):
+        pytest.skip("Requires capability 8.9")
+    input = torch.empty((1,), dtype=torch.float16, device="cuda")
+    output = torch.empty_like(input)
+    with pytest.raises(triton.CompilationError, match="16-byte aligned"):
+        _descriptor_strided_copy.warmup(
+            input, output, tl.constexpr(49), ROWS=2, COLS=128, TRANSPOSE=False,
+            debug=False, num_warps=4, num_stages=1, grid=(1,))

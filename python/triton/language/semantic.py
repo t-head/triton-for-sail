@@ -2047,7 +2047,10 @@ class TritonSemantic(Generic[TensorTy]):
             has_dense_rows = contiguous_shape is non_contiguous_stride or (
                 isinstance(contiguous_shape, int) and isinstance(non_contiguous_stride, int)
                 and contiguous_shape == non_contiguous_stride)
-            promote_use_aiu = (non_contiguous_extent % 16 == 0 and contig_dim_size * elem_size >= 32 and has_dense_rows)
+            has_supported_stride = (self.builder.options.arch == "sm89" and isinstance(non_contiguous_stride, int)
+                                    and 0 < non_contiguous_stride <= ((1 << 40) - 1) // elem_size)
+            promote_use_aiu = (non_contiguous_extent % 16 == 0 and contig_dim_size * elem_size >= 32
+                               and (has_dense_rows or has_supported_stride))
         if os.getenv("PPU_DISABLE_AIU_PROMOTION", "").upper() in {"ON", "1", "YES", "TRUE", "Y"}:
             promote_use_aiu = False
 
