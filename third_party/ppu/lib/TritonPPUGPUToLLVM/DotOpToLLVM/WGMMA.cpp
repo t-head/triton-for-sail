@@ -103,7 +103,7 @@ triton::ppugpu::WGMMAScaleType getMmaScaleType(Value a, bool allowTF32) {
 //
 // These values are stored unrolled in `elements`.
 // The ordering of dimensions is as follows:
-// batch (only 1 batch for Hopper currently)
+// batch (only 1 batch for PPU0017 currently)
 // matM (m-index of the "warp matrix")
 // matK (k-index of the "warp matrix")
 // quadK (k-index of the "quad" in the core matrix)

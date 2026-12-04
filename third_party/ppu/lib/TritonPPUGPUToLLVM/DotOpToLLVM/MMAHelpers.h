@@ -29,8 +29,6 @@ namespace mlir {
 namespace triton {
 namespace ppu {
 
-// The descriptor format is described in the spec:
-// https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#asynchronous-warpgroup-level-matrix-shared-memory-layout-matrix-descriptor
 // Unnamed fields are not used
 union SMEMDescriptor {
   uint64_t descriptor;
@@ -60,12 +58,12 @@ struct MemDescOperand {
   std::optional<int> offset;
 };
 
-// Abstract class to calculate the address of a shared or tensor memory slice.
+// Abstract class to calculate the address of a shared memory slice.
 class DotOpMmaMemLoader {
 public:
   virtual ~DotOpMmaMemLoader() = default;
   // Given the starting coordinates of the logical tensor (i.e. reps *
-  // ctaTileSize), return the associated memory descriptor for SMEM / TMEM.
+  // ctaTileSize), return the associated memory descriptor for SMEM.
   virtual MemDescOperand memLoad(int a, int b,
                                  ConversionPatternRewriter &rewriter,
                                  Location loc) const = 0;
@@ -340,30 +338,6 @@ private:
     }
     llvm::report_fatal_error("Failed to find a valid layout");
   }
-};
-
-// Helper class to load tensor memory following MMAv5 layout.
-class DotOpMmaV5TmemLoader : public DotOpMmaMemLoader {
-public:
-  DotOpMmaV5TmemLoader() {}
-  static DotOpMmaV5TmemLoader build(Location loc, RewriterBase &rewriter,
-                                    gpu::MemDescType memTy, Value tmemBase);
-
-  MemDescOperand tmemLoad(int a, int b, ConversionPatternRewriter &rewriter,
-                          Location loc) const;
-
-  MemDescOperand memLoad(int a, int b, ConversionPatternRewriter &rewriter,
-                         Location loc) const override {
-    return tmemLoad(a, b, rewriter, loc);
-  }
-
-private:
-  DotOpMmaV5TmemLoader(LinearLayout ll, Value address, int bitwidth)
-      : ll(std::move(ll)), address(address), bitwidth(bitwidth) {}
-
-  LinearLayout ll;
-  Value address;
-  int bitwidth;
 };
 
 static Value getOffsetedBase(Value v, gpu::MemDescType memDescTy,

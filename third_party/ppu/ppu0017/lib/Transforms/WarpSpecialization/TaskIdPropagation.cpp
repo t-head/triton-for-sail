@@ -26,7 +26,7 @@
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Support/LLVM.h"
-#include "ppu/hopper/lib/Transforms/WarpSpecialization/Utility.h"
+#include "ppu/ppu0017/lib/Transforms/WarpSpecialization/Utility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/ErrorHandling.h"

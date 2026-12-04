@@ -25,19 +25,19 @@
 #include "PatternTritonGPUOpToLLVM.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
+#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 
 using namespace mlir;
 using namespace mlir::triton;
 
 namespace {
 struct ClusterArriveOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::ClusterArriveOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::ClusterArriveOp> {
   using ConvertOpToLLVMPattern<
-      triton::nvidia_gpu::ClusterArriveOp>::ConvertOpToLLVMPattern;
+      triton::ppu_gpu::ClusterArriveOp>::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::ClusterArriveOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::ClusterArriveOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto ctx = rewriter.getContext();
     auto unitAttr = UnitAttr::get(ctx);
@@ -51,12 +51,12 @@ struct ClusterArriveOpConversion
 };
 
 struct ClusterWaitOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::ClusterWaitOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::ClusterWaitOp> {
   using ConvertOpToLLVMPattern<
-      triton::nvidia_gpu::ClusterWaitOp>::ConvertOpToLLVMPattern;
+      triton::ppu_gpu::ClusterWaitOp>::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::ClusterWaitOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::ClusterWaitOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto ctx = rewriter.getContext();
     rewriter.replaceOpWithNewOp<NVVM::ClusterWaitOp>(op, UnitAttr::get(ctx));

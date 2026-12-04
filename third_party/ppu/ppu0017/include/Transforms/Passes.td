@@ -97,7 +97,7 @@ def PPUGPUTestWSCodePartition: Pass<"ppugpu-test-ws-code-partition", "mlir::Modu
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::TritonDialect",
-                           "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
+                           "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::triton::ppuws::PPUWSDialect"];
   let options = [
     Option<"numBuffers", "num-buffers",

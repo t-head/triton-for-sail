@@ -39,8 +39,7 @@
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Schedule.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "llvm/ADT/SmallVector.h"
 
 namespace mlir {
@@ -53,7 +52,6 @@ namespace {
 
 using namespace mlir;
 using namespace triton::gpu;
-using namespace triton::nvidia_gpu;
 using namespace triton::ppuws;
 
 struct ProducedValueInfo {
@@ -166,7 +164,7 @@ int getTxCount(Operation *descOp) {
     }
   };
   auto [tensorType, desc] = getTensorTypeAndDesc(descOp);
-  auto encoding = getEncodingFromDescriptor(descOp, tensorType, desc);
+  auto encoding = mlir::triton::ppu_gpu::getEncodingFromDescriptor(descOp, tensorType, desc);
   auto shapePerCTA = getShapePerCTA(encoding, tensorType.getShape());
   return product(shapePerCTA) *
          getIntOrFloatOrPtrBitWidth(tensorType.getElementType()) / 8;
@@ -324,8 +322,6 @@ SmallVector<Attribute> getConsumerAsyncOpKinds(ArrayRef<Operation *> consumers,
     if (isa<triton::ppu_gpu::WarpGroupDotOp,
             triton::ppu_gpu::WarpGroupDotScaledOp>(consumer)) {
       kindSet.insert(AsyncOp::WGMMA);
-    } else if (isa<MMAv5OpInterface>(consumer)) {
-      kindSet.insert(AsyncOp::TC5MMA);
     } else {
       kindSet.insert(AsyncOp::NONE);
     }
@@ -596,9 +592,9 @@ public:
         }
       }
 
-      // handle non-tmem ops in the loop, including uses of desc_load results.
+      // handle ops in the loop, including uses of desc_load results.
       loop.walk([&](Operation *op) {
-        if (op == loop || isa<MMAv5OpInterface, TMEMAllocOp, TMEMStoreOp>(op)) {
+        if (op == loop) {
           return WalkResult::advance();
         }
         auto producedValues = getProducedValues(op, loop.getBody());

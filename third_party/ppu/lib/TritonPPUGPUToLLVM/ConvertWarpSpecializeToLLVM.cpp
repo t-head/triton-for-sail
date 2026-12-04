@@ -567,7 +567,7 @@ struct ConvertWarpSpecializeToLLVMPPU
           ConvertWarpSpecializeToLLVMPPU> {
   void runOnOperation() override {
     ModuleOp mod = getOperation();
-    // FIXME: Assume warp specialization only happens on Blackwell.
+    // FIXME: Assume warp specialization only happens on sm100.
     ppu::TargetInfo targetInfo(/*computeCapability=*/100);
 
     // Convert types and cleanup unrealized conversions.

@@ -30,11 +30,11 @@ namespace mlir {
 
 // Generate the pass class declarations.
 #define GEN_PASS_DECL
-#include "ppu/hopper/include/Transforms/Passes.h.inc"
+#include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 /// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
-#include "ppu/hopper/include/Transforms/Passes.h.inc"
+#include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 } // namespace mlir
 #endif // DIALECT_PPU_TRANSFORMS_PASSES_H_

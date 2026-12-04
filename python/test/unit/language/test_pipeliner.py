@@ -282,10 +282,11 @@ def test_pipeline_matmul(scale, device):
     if is_cuda() or is_ppu():
         ttgir = handler.asm["ttgir"]
         if use_tma:
-            assert ttgir.count("ttng.async_tma_copy_global_to_local") != 0, "async tma copy not found"
+            tma_prefix = "ttpg" if is_ppu() else "ttng"
+            assert ttgir.count(f"{tma_prefix}.async_tma_copy_global_to_local") != 0, "async tma copy not found"
             assert ttgir.count(f"num = {NUM_STAGES} : i32") == 0, "num_stages not match"
-            assert ttgir.count("ttng.barrier_expect") != 0, "barrier_expect not found"
-            assert ttgir.count("ttng.wait_barrier") != 0, "wait_barrier not found"
+            assert ttgir.count(f"{tma_prefix}.barrier_expect") != 0, "barrier_expect not found"
+            assert ttgir.count(f"{tma_prefix}.wait_barrier") != 0, "wait_barrier not found"
             if torch.cuda.get_device_capability()[0] == 9:
                 # a_tma, b_tma, output_tma, barriar_tma
                 assert ttgir.count("ttg.local_alloc") == 4, "alloc number not match"

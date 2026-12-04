@@ -21,6 +21,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "CodePartitionUtility.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -35,20 +36,19 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
-#include "ppu/hopper/include/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/TritonGPUConversion.h"
-#include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include <unordered_set>
 
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
-namespace ttng = ::mlir::triton::nvidia_gpu;
-namespace ttnvws = ::mlir::triton::ppuws;
+namespace ttppuws = ::mlir::triton::ppuws;
 namespace ttpg = ::mlir::triton::ppu_gpu;
 namespace mlir {
 namespace ppu {
@@ -123,15 +123,11 @@ void getTransitiveUsers(Value root,
   }
 }
 
-// When traversing gen5, producerOp can be either the defining op of operand
-// A or the accumulator.
 static void createChannel(Operation *producerOp, Operation *op,
                           mlir::DominanceInfo &dom,
                           SmallVector<std::unique_ptr<Channel>> &channels,
-                          bool opndAOfGen5, unsigned producerNumBuffers) {
-  // For TMEM channels, op is Gen5 op, producerOp can be either A operand
-  // or accumulator.
-  auto producerTaskIds = getAsyncTaskIds(opndAOfGen5 ? producerOp : op);
+                          unsigned producerNumBuffers) {
+  auto producerTaskIds = getAsyncTaskIds(op);
   auto producerTaskId = producerTaskIds.front();
   for (auto result : producerOp->getResults()) {
     if (result.use_empty()) {
@@ -142,7 +138,7 @@ static void createChannel(Operation *producerOp, Operation *op,
     getTransitiveUsers(result, users);
     for (auto user : users) {
       auto userOp = user.first;
-      if (op == userOp && !opndAOfGen5)
+      if (op == userOp)
         continue;
       // rule out users that are not dominated by op
       if (op->getBlock() != userOp->getBlock()) {
@@ -162,22 +158,11 @@ static void createChannel(Operation *producerOp, Operation *op,
                               producerTaskId);
       consumerTaskIds.erase(iter, consumerTaskIds.end());
 
-      const unsigned NUM_TMEM_BUFFERS = 2;
       // Add a channel from the single producer task to consumerTaskIds.
       if (consumerTaskIds.size() > 0) {
-        if (auto dotOp = dyn_cast<ttng::TCGen5MMAOp>(op)) {
-          // When traversing Gen5MMA, we create channel for the accumulator.
-          if (auto tmemAllocOp = dyn_cast<ttng::TMEMAllocOp>(producerOp)) {
-            // Always use two buffers for TMEM channels.
-            channels.push_back(std::make_unique<ttpg::TmemDataChannel>(
-                producerTaskId, consumerTaskIds, tmemAllocOp, dotOp, userOp,
-                user.second, NUM_TMEM_BUFFERS));
-          }
-        } else {
-          channels.push_back(
-              std::make_unique<Channel>(producerTaskId, consumerTaskIds, userOp,
-                                        user.second, producerNumBuffers));
-        }
+        channels.push_back(
+            std::make_unique<Channel>(producerTaskId, consumerTaskIds, userOp,
+                                      user.second, producerNumBuffers));
       }
     }
   }
@@ -210,19 +195,7 @@ void collectAsyncChannels(SmallVector<std::unique_ptr<Channel>> &channels,
       }
 
       auto producerOp = op;
-      if (auto dotOp = dyn_cast<ttng::TCGen5MMAOp>(op)) {
-        auto accumulator = dotOp.getD();
-        producerOp = accumulator.getDefiningOp();
-        createChannel(producerOp, op, dom, channels, false, producerNumBuffers);
-        // We may need to create a TMEM channel for A operand.
-        auto opndA = dotOp.getA();
-        producerOp = opndA.getDefiningOp();
-        if (isa<ttng::TMEMAllocOp>(producerOp))
-          createChannel(producerOp, op, dom, channels, true /*opndA*/,
-                        producerNumBuffers);
-      } else {
-        createChannel(producerOp, op, dom, channels, false, producerNumBuffers);
-      }
+      createChannel(producerOp, op, dom, channels, producerNumBuffers);
     }
   });
 
@@ -580,7 +553,7 @@ static Value createBarrierAlloc(triton::FuncOp funcOp, unsigned distance) {
     Value idx = arith::ConstantIntOp::create(builder, loc, i, 32);
     Value barrierView = ttg::MemDescIndexOp::create(
         builder, loc, singleBarrierMemDescType, barrierAlloc, idx);
-    ttng::InitBarrierOp::create(builder, funcOp->getLoc(), barrierView, 1);
+    mlir::triton::ppu_gpu::InitBarrierOp::create(builder, funcOp->getLoc(), barrierView, 1);
   }
   return barrierAlloc;
 }
@@ -598,7 +571,6 @@ void createToken(
     DenseMap<Channel *, CommChannel> &tokenMap) {
   OpBuilder builder(funcOp);
   builder.setInsertionPointToStart(&(funcOp.getBody().front()));
-  DenseMap<ttng::TCGen5MMAOp, Channel *> gen5Barriers;
   for (auto *key : orderedChannels) {
     auto it = channelsGroupedByConsumers.find(key);
     LLVM_DEBUG({
@@ -629,58 +601,28 @@ void createToken(
       Operation *consumerOp =
           getUniqueActualConsumer(dstOp, consumerAsyncTaskId);
 
-      // For channels associated with acc of gen5, consumerOp is not the gen5,
-      // it is usually tmem_load.
-      bool useGen5Barrier = isa<ttng::TCGen5MMAOp>(consumerOp) &&
-                            producerOp->getBlock() == consumerOp->getBlock();
-      LLVM_DEBUG({
-        LDBG("-- creatToken: useGen5Barrier = " << useGen5Barrier);
-        consumerOp->dump();
-      });
-      if (useGen5Barrier) {
-        auto mmaOp = cast<ttng::TCGen5MMAOp>(consumerOp);
-        // If the gen5 barrier for this mmaOp is already used for another
-        // channel, do not use it for this channel.
-        if (gen5Barriers.count(mmaOp) && gen5Barriers[mmaOp] != channel) {
-          useGen5Barrier = false;
-          LDBG("-- mmaOp already has a channel associated");
-        }
-      }
-
-      // No token is needed for a TMA <-> TCGen5MMAOp channel
-      if (!isa<tt::DescriptorLoadOp>(producerOp) ||
-          !useGen5Barrier) { // isa<nvidia_gpu::TCGen5MMAOp>(consumerOp)) {
-        ttnvws::TokenLoadType tokenLoadType;
+      {
+        ttppuws::TokenLoadType tokenLoadType;
         auto copyOp = copyOpMap.find(channel)->second.first;
         if (isa<ttg::AsyncCopyGlobalToLocalOp>(copyOp)) {
-          tokenLoadType = ttnvws::TokenLoadType::AsyncLoadOp;
+          tokenLoadType = ttppuws::TokenLoadType::AsyncLoadOp;
         } else if (isa<tt::DescriptorLoadOp>(copyOp)) {
-          tokenLoadType = ttnvws::TokenLoadType::TMALoadOp;
+          tokenLoadType = ttppuws::TokenLoadType::TMALoadOp;
         } else if (isa<ttg::LocalStoreOp>(copyOp)) {
-          tokenLoadType = ttnvws::TokenLoadType::LocalStoreOp;
-        } else if (isa<ttng::TMEMLoadOp>(consumerOp)) {
-          tokenLoadType = ttnvws::TokenLoadType::TmemLoadOp;
-        } else if (isa<ttng::TCGen5MMAOp>(consumerOp)) {
-          // For operand A of gen5, we have tmem_store + gen5.
-          tokenLoadType = ttnvws::TokenLoadType::TmemLoadOp;
+          tokenLoadType = ttppuws::TokenLoadType::LocalStoreOp;
         } else {
           llvm_unreachable("Unexpected load type");
         }
         Value v;
         if (it->second.front()->getSrcOp()->getParentOfType<scf::ForOp>())
-          v = ttnvws::CreateTokenOp::create(builder, funcOp.getLoc(),
+          v = ttppuws::CreateTokenOp::create(builder, funcOp.getLoc(),
                                             channel->numBuffers, tokenLoadType);
         else
-          v = ttnvws::CreateTokenOp::create(builder, funcOp.getLoc(), 1,
+          v = ttppuws::CreateTokenOp::create(builder, funcOp.getLoc(), 1,
                                             tokenLoadType);
         commChannel.tokens[consumerAsyncTaskId] = v;
       }
 
-      if (useGen5Barrier) {
-        Value v = createBarrierAlloc(funcOp, channel->numBuffers);
-        commChannel.consumerBarriers[consumerAsyncTaskId] = v;
-        gen5Barriers[cast<ttng::TCGen5MMAOp>(consumerOp)] = channel;
-      }
     }
 
     // Channels in the group share the same set of tokens.
@@ -702,29 +644,8 @@ void createToken(
       if (item.second.producerBarrier)
         llvm::dbgs() << "producer barrier: " << *item.second.producerBarrier
                      << "\n";
-      for (auto &kv : item.second.consumerBarriers)
-        llvm::dbgs() << "consumer barrier: " << kv.first << " " << kv.second
-                     << "\n";
     }
   });
-}
-
-static ttng::TMEMAllocOp createTMemAlloc(OpBuilder &builder,
-                                         ttng::TMEMAllocOp oldTMemAllocOp,
-                                         int numBuffers) {
-  Location loc = oldTMemAllocOp.getLoc();
-  auto oldRetType = oldTMemAllocOp.getType();
-  SmallVector<int64_t> shape = {oldRetType.getShape().begin(),
-                                oldRetType.getShape().end()};
-  // We can still use subView in createTMEMCopy even if numBuffers is 1.
-  if (numBuffers >= 1) {
-    shape.insert(shape.begin(), numBuffers);
-  }
-  Type accMemDescType = triton::gpu::MemDescType::get(
-      shape, oldRetType.getElementType(), oldRetType.getEncoding(),
-      oldRetType.getMemorySpace(), /*mutableMemory=*/true);
-  return ttng::TMEMAllocOp::create(builder, oldTMemAllocOp.getLoc(),
-                                   accMemDescType, nullptr);
 }
 
 // Create a buffer array for each producer op, if the producer is in a ForOp,
@@ -765,15 +686,7 @@ DenseMap<Channel *, Value> createBuffer(
       DBGS() << *dstOp << "\n";
     });
 
-    // For TMEM channel, multi-buffer TMEM alloc
-    if (channel->channelKind == DataChannelKind::TMEM) {
-      // Move TMEM alloc to the beginning of the function.
-      ttpg::TmemDataChannel *tmemChannel =
-          static_cast<ttpg::TmemDataChannel *>(channel);
-      auto oldTMemAllocOp = tmemChannel->getAllocOp();
-      buffer = createTMemAlloc(builder, oldTMemAllocOp, numBuffers);
-    } else if (auto tensorType =
-                   dyn_cast<RankedTensorType>(srcValue.getType())) {
+    if (auto tensorType = dyn_cast<RankedTensorType>(srcValue.getType())) {
       // Get basic information from tensorType
       auto order = ttg::getOrderForMemory(tensorType);
       auto CTALayout = ttg::getCTALayout(tensorType.getEncoding());
@@ -801,7 +714,7 @@ DenseMap<Channel *, Value> createBuffer(
             context, sliceShape, order, CTALayout, elemType,
             /*fp4Padded*/ false);
       } else if (auto tmaLoad = dyn_cast<tt::DescriptorLoadOp>(srcOp)) {
-        sharedLayout = ttng::getEncodingFromDescriptor(
+        sharedLayout = mlir::triton::ppu_gpu::getEncodingFromDescriptor(
             tmaLoad, tmaLoad.getType(), tmaLoad.getDesc());
       } else {
         // Create an unswizzled layout for now.
@@ -831,97 +744,6 @@ DenseMap<Channel *, Value> createBuffer(
       bufferMap[c] = buffer;
   }
   return bufferMap;
-}
-
-// Make TCGen5MMAOp fully asynchronous by de-synchronizing it. This leverages
-// its inline barrier to synchronize with both the producer (TMA load) and the
-// consumer (TMEM load). Return the WaitBarrierOp inserted before the consumer
-// (TMEM load).
-ttng::WaitBarrierOp
-desyncTCGen5MMAOp(OpBuilderWithAsyncTaskIds &builder, ttng::TCGen5MMAOp mmaOp,
-                  Value barrierAlloc, Value bufferIdx, Value inPhase,
-                  unsigned numBuffers, Operation *headProducer,
-                  DenseSet<Operation *> &regionsWithChannels,
-                  mlir::DominanceInfo &dom) {
-  // Attach the barrier as an operand of the mma op.
-  builder.setInsertionPoint(mmaOp);
-  builder.setAsyncTaskIdsFromOp(mmaOp);
-  auto consumerBarrier =
-      getBarrierForPipelineStage(builder, barrierAlloc, bufferIdx);
-  assert(mmaOp.getBarriers().empty() && "mmaOp should not have barriers");
-  auto pred = builder.createWithAsyncTaskIds<arith::ConstantIntOp>(
-      mmaOp->getLoc(), true, 1);
-  mmaOp.addCompletionBarrier(consumerBarrier, pred);
-  mmaOp.setIsAsync(true);
-
-  // Create a wait_barrier before the producer.
-  builder.setInsertionPoint(headProducer);
-  builder.setAsyncTaskIdsFromOp(headProducer);
-  auto producerBarrier =
-      getBarrierForPipelineStage(builder, barrierAlloc, bufferIdx);
-  // curPhase = curPhase xor True for emptyBarrier.
-  auto loc = headProducer->getLoc();
-  Value _1_1b = builder.createWithAsyncTaskIds<arith::ConstantIntOp>(loc, 1, 1);
-  // Creating phase for headProducer.
-  Value phase =
-      builder.createWithAsyncTaskIds<mlir::arith::XOrIOp>(loc, inPhase, _1_1b);
-  phase = builder.createWithAsyncTaskIds<arith::ExtSIOp>(
-      loc, builder.getI32Type(), phase);
-  builder.createWithAsyncTaskIds<ttng::WaitBarrierOp>(loc, producerBarrier,
-                                                      phase);
-
-  LLVM_DEBUG({
-    LDBG("desync: create wait_barrier for producer ");
-    producerBarrier.dump();
-  });
-  // Create a wait_barrier before the tmem load.
-  SetVector<std::pair<Operation *, unsigned>> users;
-  getTransitiveUsers(mmaOp.getD(), users);
-  for (auto item : users) {
-    auto user = item.first;
-    if (user == mmaOp)
-      continue;
-    // TODO: identify the real consumer of the mma op.
-    // rule out users that are not dominated by op
-    if (mmaOp->getBlock() != user->getBlock()) {
-      if (!dom.properlyDominates(mmaOp->getParentOp(), user))
-        continue;
-    } else {
-      if (!dom.properlyDominates(mmaOp, user))
-        continue;
-    }
-    builder.setInsertionPoint(user);
-    builder.setAsyncTaskIdsFromOp(mmaOp);
-    // If user and mmaOp are in the same block, we can use the same barrier.
-    if (user->getBlock() != mmaOp->getBlock()) {
-      // Compute the barrier from the last consumer instance
-      // Extract the accum count from the consumer block.
-      std::tie(bufferIdx, phase) = getOutOfScopeBufferIdxAndPhase(
-          builder, mmaOp, numBuffers, regionsWithChannels);
-      phase = builder.createWithAsyncTaskIds<arith::ExtSIOp>(
-          user->getLoc(), builder.getI32Type(), phase);
-      consumerBarrier =
-          getBarrierForPipelineStage(builder, barrierAlloc, bufferIdx);
-    } else {
-      // mmaOp can be in a different task from headProducer. Even if user and
-      // mma are in the same block and they share the same barrier, but the
-      // phases should be offset by 1.
-      auto loc = user->getLoc();
-      Value _1_1b =
-          builder.createWithAsyncTaskIds<arith::ConstantIntOp>(loc, 1, 1);
-      phase = builder.createWithAsyncTaskIds<mlir::arith::XOrIOp>(loc, inPhase,
-                                                                  _1_1b);
-      phase = builder.createWithAsyncTaskIds<arith::ExtSIOp>(
-          loc, builder.getI32Type(), phase);
-    }
-
-    // TODO: if there are multiple users of the mma op, we need to barrier
-    // before the first user.
-    return builder.createWithAsyncTaskIds<ttng::WaitBarrierOp>(
-        user->getLoc(), consumerBarrier, phase);
-  }
-
-  llvm_unreachable("Failed to find the consumer of the mma op");
 }
 
 // Lower producers for channels. Here channels are grouped in
@@ -1001,27 +823,8 @@ void insertAsyncComm(
     return nullptr;
   };
 
-  DenseMap<ttng::TCGen5MMAOp, ttng::WaitBarrierOp> tmemWaitBarriers;
-
-  // Postpont TMEM channels until all SMEM channels are processed.
-  // TODO: Reorder the channels in channelsGroupedByConsumers in dependency
-  // order. This is to ensure that we insert the synchronization primitives for
-  // dependent before using it.
-  SmallVector<std::pair<Channel *, SmallVector<Channel *>>>
-      orderedChannelsGroupedByConsumers;
-  for (auto kv : channelsGroupedByConsumers) {
-    if (kv.first->channelKind == DataChannelKind::SMEM) {
-      orderedChannelsGroupedByConsumers.push_back({kv.first, kv.second});
-    }
-  }
-  for (auto kv : channelsGroupedByConsumers) {
-    if (kv.first->channelKind == DataChannelKind::TMEM) {
-      orderedChannelsGroupedByConsumers.push_back({kv.first, kv.second});
-    }
-  }
-
   // Go through each channel group.
-  for (auto kv : orderedChannelsGroupedByConsumers) {
+  for (auto kv : channelsGroupedByConsumers) {
     // Find head and tail ops.
     DenseSet<Operation *> producerOps;
     DenseSet<Operation *> consumerOps;
@@ -1105,7 +908,7 @@ void insertAsyncComm(
           headProducer->getLoc(), 0, 1);
     }
 
-    // Lower TMA loads and TCGen5MMAOp first before inserting synchronization
+    // Lower TMA loads first before inserting synchronization
     // primitives to avoid displacement.
     SmallVector<tt::DescriptorLoadOp> tmaLoads;
     SmallVector<Value> buffers;
@@ -1134,56 +937,20 @@ void insertAsyncComm(
 
     builder.setAsynTaskIdsFromArray(masterChannel->relation.first);
 
-    // Channel can have multiple consumers.
-    for (auto &consumerTaskId : masterChannel->relation.second) {
-      // Desynchronize TCGen5MMAOp. Set up consumer release and producer
-      // acquire.
-      auto mmaOp = dyn_cast<ttng::TCGen5MMAOp>(
-          getUniqueActualConsumer(masterChannel->getDstOp(), consumerTaskId));
-      // Assume a single task for mmaOp.
-      if (mmaOp) {
-        SmallVector<AsyncTaskId> asyncTasksMma = getAsyncTaskIds(mmaOp);
-        assert(asyncTasksMma.size() == 1 && asyncTasksMma[0] == consumerTaskId);
-      }
-      if (mmaOp && commChannel.consumerBarriers.count(consumerTaskId)) {
-        LLVM_DEBUG({
-          LDBG("unique actual consumer is gen5 mma ");
-          mmaOp->dump();
-        });
-        auto iter = commChannel.consumerBarriers.find(consumerTaskId);
-        Value consumerBarrier = iter->second;
-        // Use consumerBarrier as gen5 inline barrier.
-        auto tmemWaitBarrier = desyncTCGen5MMAOp(
-            builder, mmaOp, consumerBarrier, bufferIdx, phase,
-            masterChannel->numBuffers, headProducer, regionsWithChannels, dom);
-        tmemWaitBarriers[mmaOp] = tmemWaitBarrier;
-      }
-    }
-
     for (const auto &token : commChannel.tokens) {
-      if (commChannel.consumerBarriers.empty()) {
-        // Insert ProducerAcquireOp before the producer.
-        auto producerAcquirePoint = getSameLevelOp(headConsumer, headProducer);
-        builder.setInsertionPoint(producerAcquirePoint);
-        builder.createWithAsyncTaskIds<ttnvws::ProducerAcquireOp>(
-            headProducer->getLoc(), token.second, bufferIdx, phase);
-      }
+      // Insert ProducerAcquireOp before the producer.
+      auto producerAcquirePoint = getSameLevelOp(headConsumer, headProducer);
+      builder.setInsertionPoint(producerAcquirePoint);
+      builder.createWithAsyncTaskIds<ttppuws::ProducerAcquireOp>(
+          headProducer->getLoc(), token.second, bufferIdx, phase);
 
       // Insert ProducerCommitOp if producer is not TMA. For TMA, TMA lowering
       // will handle the ProducerCommit.
       if (!commChannel.producerBarrier) {
-        Operation *producerCommitPoint;
-        if (masterChannel->channelKind == DataChannelKind::TMEM) {
-          ttpg::TmemDataChannel *tmemChannel =
-              static_cast<ttpg::TmemDataChannel *>(masterChannel);
-          assert(tmemWaitBarriers.count(tmemChannel->tmemMmaOp) &&
-                 "Failed to find tmemWaitBarriers");
-          producerCommitPoint = tmemWaitBarriers[tmemChannel->tmemMmaOp];
-        } else {
-          producerCommitPoint = getSameLevelOp(headConsumer, tailProducer);
-        }
+        Operation *producerCommitPoint =
+            getSameLevelOp(headConsumer, tailProducer);
         builder.setInsertionPointAfter(producerCommitPoint);
-        builder.createWithAsyncTaskIds<ttnvws::ProducerCommitOp>(
+        builder.createWithAsyncTaskIds<ttppuws::ProducerCommitOp>(
             tailProducer->getLoc(), token.second, bufferIdx);
       }
     }
@@ -1194,23 +961,20 @@ void insertAsyncComm(
       if (!commChannel.producerBarrier) {
         auto consumerWaitPoint = getSameLevelOp(headProducer, headConsumer);
         builder.setInsertionPoint(consumerWaitPoint);
-        builder.createWithAsyncTaskIds<ttnvws::ConsumerWaitOp>(
+        builder.createWithAsyncTaskIds<ttppuws::ConsumerWaitOp>(
             headConsumer->getLoc(), token.second, bufferIdx, phase);
       }
 
-      // Insert ConsumerReleaseOp, if consumer is not a TCGen5MMAOp. For
-      // TCGen5MMAOp, TCGen5MMAOp lowering will handle the ConsumerReleaseOp.
-      if (commChannel.consumerBarriers.empty()) {
-        auto consumerReleasePoint =
-            consumerReleaseHeuristic(tailProducer, tailConsumer, token.first);
-        builder.setInsertionPointAfter(consumerReleasePoint);
-        builder.createWithAsyncTaskIds<ttnvws::ConsumerReleaseOp>(
-            consumerReleasePoint->getLoc(), token.second, bufferIdx);
-        LLVM_DEBUG({
-          LDBG("create ConsumerRelease ");
-          token.second.dump();
-        });
-      }
+      // Insert ConsumerReleaseOp.
+      auto consumerReleasePoint =
+          consumerReleaseHeuristic(tailProducer, tailConsumer, token.first);
+      builder.setInsertionPointAfter(consumerReleasePoint);
+      builder.createWithAsyncTaskIds<ttppuws::ConsumerReleaseOp>(
+          consumerReleasePoint->getLoc(), token.second, bufferIdx);
+      LLVM_DEBUG({
+        LDBG("create ConsumerRelease ");
+        token.second.dump();
+      });
     }
 
     // Optimize TMA loads.
@@ -1341,7 +1105,7 @@ void doCodePartition(triton::FuncOp &funcOp, unsigned numBuffers) {
 } // namespace ppu
 
 #define GEN_PASS_DEF_PPUGPUTESTWSCODEPARTITION
-#include "ppu/hopper/include/Transforms/Passes.h.inc"
+#include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 class PPUGPUTestWSCodePartitionPass
     : public impl::PPUGPUTestWSCodePartitionBase<

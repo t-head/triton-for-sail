@@ -239,8 +239,6 @@ def TTPG_InvalBarrierOp : TT_PPUGPU_Op<"inval_barrier"> {
   let description = [{
     Invalidate a barrier allocation so that it can be re-used. According to PTX
     spec this has to be done before any reuse of the memory used by mbarrier.
-
-    https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-mbarrier-inval
   }];
 
   let hasVerifier = 1;
@@ -280,9 +278,6 @@ def TTPG_WaitBarrierOp : TT_PPUGPU_Op<"wait_barrier", [AttrSizedOperandSegments]
 
     Accepts optional list of memory. If present, it is assumed that any of the
     dependencies may be accessed until the barrier completes.
-
-    The barrier behavior is described here:
-    https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-asynchronous-copy-completion-mechanisms
   }];
 
   let arguments = (ins
@@ -317,7 +312,7 @@ def TTPG_WaitBarrierOp : TT_PPUGPU_Op<"wait_barrier", [AttrSizedOperandSegments]
 def TTPG_ArriveBarrierOp : TT_PPUGPU_Op<"arrive_barrier"> {
   let summary = "perform the arrive operation on an mbarrier";
   let description = [{
-    The `ttng.arrive_barrier` operation performs the "arrive" operation on an
+    The `ttpg.arrive_barrier` operation performs the "arrive" operation on an
     mbarrier object in shared memory. The operation requires a `count` attribute
     of at least 1, and decreasing the pending arrival count of the mbarrier by
     the specific count.
@@ -327,8 +322,8 @@ def TTPG_ArriveBarrierOp : TT_PPUGPU_Op<"arrive_barrier"> {
     Example:
 
     ```mlir
-    ttng.arrive_barrier %barrier, 2 : !ttg.memdesc<1xi64, #shared, #smem, mutable>
-    ttng.arrive_barrier %barrier, 1, %pred : !ttg.memdesc<1xi64, #shared, #smem, mutable>
+    ttpg.arrive_barrier %barrier, 2 : !ttg.memdesc<1xi64, #shared, #smem, mutable>
+    ttpg.arrive_barrier %barrier, 1, %pred : !ttg.memdesc<1xi64, #shared, #smem, mutable>
     ```
   }];
 
@@ -467,7 +462,7 @@ def TTPG_AsyncTMAScatterOp : TT_PPUGPU_Op<"async_tma_scatter"> {
   let summary = "scatter data from local memory into global memory based on a descriptor asynchronously";
 
   let description = [{
-    The `ttng.async_tma_scatter` operation scatters multiple separately-indexed
+    The `ttpg.async_tma_scatter` operation scatters multiple separately-indexed
     rows of data from local memory into global memory asynchronously. The
     operation scatters a 2D tensor in shared memory, laid out by core tensor
     tiles nvmma_shared layout into separately indexed rows in global
@@ -500,5 +495,63 @@ def TTPG_TMAStoreWaitOp : TT_PPUGPU_Op<"async_tma_store_wait"> {
   let assemblyFormat = "attr-dict";
 }
 
+
+def TTPG_ReinterpretTensorDescOp : TT_PPUGPU_Op<"reinterpret_tensor_descriptor", [Pure, VerifyTensorLayoutsTrait]> {
+  let summary = "Reinterpret a pointer as a tensor descriptor";
+  let description = [{
+     This Op exists to help the transition from untyped raw TMA objects to typed Tensor descriptor objects.
+     Ideally, we can remove this once the APIs are fully fleshed out.
+  }];
+  let arguments = (ins TT_Ptr:$rawDesc);
+  let results = (outs TT_TensorDescType:$result);
+  let assemblyFormat = [{
+    $rawDesc attr-dict `:` qualified(type($rawDesc)) `to` qualified(type($result))
+  }];
+}
+
+def TTPG_TensormapCreateOp : TT_PPUGPU_Op<"tensormap_create", [
+  MemoryEffects<[MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>,
+  AttrSizedOperandSegments,
+  VerifyTensorLayoutsTrait
+]> {
+  let summary = "Create a new TMA descriptor on device";
+  let arguments = (ins
+    TT_PtrType:$desc_ptr,
+    TT_PtrType:$global_address,
+    Variadic<I32>:$box_dim,
+    Variadic<I32>:$global_dim,
+    Variadic<I64>:$global_stride,
+    Variadic<I32>:$element_stride,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<15>]>:$elem_type,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<2>]>:$interleave_layout,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<3>]>:$swizzle_mode,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<1>]>:$fill_mode
+  );
+  let extraClassDeclaration = [{
+    int32_t getRank() {
+      return getBoxDim().size();
+    }
+  }];
+  let assemblyFormat = [{
+    $desc_ptr `,` $global_address `,`
+    `[` $box_dim `]` `,`
+    `[` $global_dim `]` `,`
+    `[` $global_stride `]` `,`
+    `[` $element_stride `]`
+    attr-dict `:` functional-type(operands, results)
+  }];
+  let hasVerifier = 1;
+}
+
+def TTPG_TensormapFenceproxyAcquireOp : TT_PPUGPU_Op<"tensormap_fenceproxy_acquire", [
+  MemoryEffects<[MemWrite<GlobalMemory>]>,
+  VerifyTensorLayoutsTrait
+]> {
+  let summary = "Acquire fence on a tensormap object";
+  let arguments = (ins TT_PtrType:$desc_ptr);
+  let assemblyFormat = [{
+    $desc_ptr attr-dict `:` qualified(type($desc_ptr))
+  }];
+}
 
 #endif

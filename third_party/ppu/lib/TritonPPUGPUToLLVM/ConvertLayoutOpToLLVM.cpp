@@ -350,8 +350,8 @@ private:
     }
 
     // Cluster barrier
-    triton::nvidia_gpu::ClusterArriveOp::create(rewriter, loc, false);
-    triton::nvidia_gpu::ClusterWaitOp::create(rewriter, loc);
+    triton::ppu_gpu::ClusterArriveOp::create(rewriter, loc, false);
+    triton::ppu_gpu::ClusterWaitOp::create(rewriter, loc);
 
     // Load from remote shared memory
     {
@@ -390,8 +390,8 @@ private:
     }
 
     // Cluster barrier
-    triton::nvidia_gpu::ClusterArriveOp::create(rewriter, loc, false);
-    triton::nvidia_gpu::ClusterWaitOp::create(rewriter, loc);
+    triton::ppu_gpu::ClusterArriveOp::create(rewriter, loc, false);
+    triton::ppu_gpu::ClusterWaitOp::create(rewriter, loc);
 
     return success();
   }

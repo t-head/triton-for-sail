@@ -13,11 +13,7 @@
 // result tensor cannot fill the n16 tile of every warp, half of each mma is
 // wasted, so the accelerate pass narrows instrShape to [16, 8] and this file
 // emits the matching m16n8 instructions instead.
-//
-// The m16n8 register layout is the one used by the NVIDIA MMAv2 lowering: a
-// thread owns 2, 1 and 2 i32 registers along m, n and k, the b operand tile
-// has no n register dimension, and the accumulator holds 4 (not 8) fp32
-// results per mma.
+
 
 using namespace mlir;
 using namespace mlir::triton;

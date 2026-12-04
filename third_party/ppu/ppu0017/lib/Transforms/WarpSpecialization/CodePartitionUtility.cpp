@@ -26,17 +26,16 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
-#include "ppu/hopper/include/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include <list>
 #include <unordered_set>
 
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
-namespace ttng = ::mlir::triton::nvidia_gpu;
 namespace mlir {
 namespace ppu {
 
-#define DEBUG_TYPE "nvgpu-ws-utility"
+#define DEBUG_TYPE "ppugpu-ws-utility"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
 #define LDBG(X) LLVM_DEBUG(DBGS() << X << "\n")
 

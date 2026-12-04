@@ -4,16 +4,14 @@
 #include "triton/Analysis/Membar.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 
 //===----------------------------------------------------------------------===//
 //
-// On Hopper+, async proxy is separate from generic proxy, so when shared memory
+// On PPU0017+, async proxy is separate from generic proxy, so when shared memory
 // is the generic proxy to the async proxy we need to insert a fence to ensure
 // memory consistency.
 // This pass analyzes dependencies and will conservatively insert fences to
-// avoid race conditions between proxies. Async proxy is defined here:
-// https://docs.nvidia.com/cuda/parallel-thread-execution/#async-proxy
+// avoid race conditions between proxies.
 //
 // This pass runs after shared memory allocation, to make sure we insert fences
 // between ops accessing aliasing buffers if needed.
@@ -24,11 +22,11 @@
 //===----------------------------------------------------------------------===//
 
 namespace mlir {
-namespace triton {
-namespace ppu_gpu {
-
 #define GEN_PASS_DEF_TRITONPPUGPUPROXYFENCEINSERTION
 #include "TritonPPUGPUTransforms/Passes.h.inc"
+
+namespace triton {
+namespace ppu_gpu {
 
 namespace {
 
@@ -51,7 +49,6 @@ Value getSmemDest(Operation *op) {
 bool isAsyncProxyRead(Operation *op) {
   return isa<
       triton::ppu_gpu::WarpGroupDotOp, triton::ppu_gpu::WarpGroupDotScaledOp,
-      triton::nvidia_gpu::TCGen5MMAOp, triton::nvidia_gpu::TCGen5MMAScaledOp,
       triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp,
       triton::ppu_gpu::AsyncTMAScatterOp, triton::ppu_gpu::AsyncTMAReduceOp>(
       op);
@@ -59,7 +56,7 @@ bool isAsyncProxyRead(Operation *op) {
 
 bool ignoreOpForProxyFence(Operation *op) {
   return isAsyncProxyRead(op) || isAsyncProxyWrite(op) ||
-         isa<triton::ppu_gpu::ArriveBarrierOp, triton::nvidia_gpu::TMEMCopyOp,
+         isa<triton::ppu_gpu::ArriveBarrierOp,
              triton::ppu_gpu::WaitBarrierOp, triton::ppu_gpu::InitBarrierOp,
              triton::ppu_gpu::InvalBarrierOp>(op);
 }
@@ -173,11 +170,11 @@ void ProxyFenceAnalysis::update(Operation *op, BlockInfo *blockInfo,
 } // namespace
 
 struct ProxyFenceInsertionPass
-    : public impl::TritonPPUGPUProxyFenceInsertionBase<
+    : public ::mlir::impl::TritonPPUGPUProxyFenceInsertionBase<
           ProxyFenceInsertionPass> {
 
 public:
-  using impl::TritonPPUGPUProxyFenceInsertionBase<
+  using ::mlir::impl::TritonPPUGPUProxyFenceInsertionBase<
       ProxyFenceInsertionPass>::TritonPPUGPUProxyFenceInsertionBase;
   void runOnOperation() override {
     // Only insert fences for compute capability 9.0

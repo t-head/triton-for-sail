@@ -50,11 +50,10 @@
 
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
-namespace ttng = ::mlir::triton::nvidia_gpu;
 namespace mlir {
 namespace ppu {
 
-#define DEBUG_TYPE "nvgpu-ws-buffer"
+#define DEBUG_TYPE "ppugpu-ws-buffer"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
 #define LDBG(X) LLVM_DEBUG(DBGS() << X << "\n")
 

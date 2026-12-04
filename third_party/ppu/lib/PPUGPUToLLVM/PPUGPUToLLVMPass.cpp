@@ -31,7 +31,6 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 
 #include "ppu/lib/TritonPPUGPUToLLVM/Utility.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -536,8 +535,6 @@ public:
     assert(structTypeOutput && "Output and C operand must be registers");
 
     // Element type, MNK shape and transposing support check
-    // Reference:
-    // https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#asynchronous-warpgroup-level-matrix-instructions-wgmma-mma
     bool transA = layoutA == WGMMALayout::col;
     bool transB = layoutB == WGMMALayout::row;
     bool supported = false, needTransArgs = false, floatTypeWGMMA = false;
@@ -825,116 +822,6 @@ public:
   }
 };
 
-static Value createTMAlloc(IRRewriter &rewriter, LLVM::LLVMFuncOp func,
-                           size_t size, Value pred, bool twoCTAs) {
-  TIXBuilder tixBuilder;
-  Location loc = func.getLoc();
-  auto b = TritonLLVMOpBuilder(loc, rewriter);
-  Value sharedMem = mlir::LLVM::getStackPointer(rewriter, func);
-  std::string tixString =
-      "@$0 tcgen05.alloc.cta_group::" + std::to_string(twoCTAs ? 2 : 1) +
-      ".sync.aligned.shared::cta.b32 [$1], " + std::to_string(size) + ";";
-
-  auto &allocOp = *tixBuilder.create(tixString);
-  allocOp(
-      {tixBuilder.newOperand(pred, "b"), tixBuilder.newOperand(sharedMem, "r")},
-      /*onlyAttachMLIRArgs=*/true);
-  auto voidTy = void_ty(func->getContext());
-  tixBuilder.launch(rewriter, loc, void_ty(func->getContext()));
-  NVVM::Barrier0Op::create(rewriter, loc);
-  Value address = b.load(i32_ty, sharedMem);
-  NVVM::Barrier0Op::create(rewriter, loc);
-  address = b.inttoptr(ptr_ty(func.getContext(), 6), address);
-  return address;
-}
-
-static void createRelinquishAlloc(IRRewriter &rewriter, Location loc,
-                                  Value pred, bool twoCTAs) {
-  TIXBuilder tixBuilder;
-  std::string tixString = "@$0 tcgen05.relinquish_alloc_permit.cta_group::" +
-                          std::to_string(twoCTAs ? 2 : 1) + ".sync.aligned;";
-  auto &f = *tixBuilder.create(tixString);
-  f({tixBuilder.newOperand(pred, "b")}, /*onlyAttachMLIRArgs=*/true);
-  tixBuilder.launch(rewriter, loc, void_ty(rewriter.getContext()));
-}
-
-void freeTMAlloc(LLVM::LLVMFuncOp func, Value alloc, size_t size, Value pred,
-                 bool twoCTAs) {
-  func.walk([&](LLVM::ReturnOp ret) {
-    OpBuilder b(ret);
-    auto ctx = ret->getContext();
-    auto loc = ret.getLoc();
-    auto voidTy = void_ty(ctx);
-    NVVM::Barrier0Op::create(b, loc);
-    TIXBuilder tixBuilder;
-    // Calculate the predicate in the inline asm to avoid creating long
-    // liveranges.
-    std::string tixString =
-        "@$0 tcgen05.dealloc.cta_group::" + std::to_string(twoCTAs ? 2 : 1) +
-        ".sync.aligned.b32 $1, " + std::to_string(size) + ";";
-    auto &dealloc = *tixBuilder.create(tixString);
-    dealloc(
-        {tixBuilder.newOperand(pred, "b"), tixBuilder.newOperand(alloc, "r")},
-        /*onlyAttachMLIRArgs=*/true);
-    tixBuilder.launch(b, loc, void_ty(ctx));
-  });
-}
-
-static Value initTensorMemory(LLVM::LLVMFuncOp func) {
-  auto mod = func->getParentOfType<ModuleOp>();
-  assert(mod->hasAttr("ttg.tensor_memory_size"));
-  size_t size = cast<IntegerAttr>(mod->getAttr("ttg.tensor_memory_size"))
-                    .getValue()
-                    .getZExtValue();
-  if (size == 0)
-    return Value();
-  IRRewriter rewriter(func.getContext());
-  rewriter.setInsertionPointToStart(&func.front());
-  auto ctx = mod.getContext();
-  auto loc = func.getLoc();
-  auto b = TritonLLVMOpBuilder(loc, rewriter);
-  // A proper error will be raised by the frontend, but to allow compilation to
-  // continue we emit a trap.
-  if (size > 512) {
-    LLVM::Trap::create(rewriter, loc);
-    return LLVM::UndefOp::create(rewriter, loc, ptr_ty(ctx, 6));
-  }
-
-  bool useTwoCTAs = mlir::triton::nvidia_gpu::getModuleTwoCTAs(mod);
-  // This code is only executed by the default warp group.
-  Value threadId = NVVM::ThreadIdXOp::create(rewriter, loc, i32_ty);
-  Value pred = b.icmp_ult(threadId, b.i32_val(32));
-  Value alloc = createTMAlloc(rewriter, func, size, pred, useTwoCTAs);
-  createRelinquishAlloc(rewriter, loc, pred, useTwoCTAs);
-  // TODO: pred will have a long liverange, we need to check if this is a
-  // problem and how it can be fixed.
-  freeTMAlloc(func, alloc, size, pred, useTwoCTAs);
-  return alloc;
-}
-
-static void lowerTensorMemoryAlloc(ModuleOp mod) {
-  SmallVector<Operation *> baseOps;
-  LLVM::LLVMFuncOp kernel = nullptr;
-  mod.walk([&](ttn::TensorMemoryBaseAddress baseOp) {
-    baseOps.push_back(baseOp);
-    if (!kernel)
-      kernel = baseOp->getParentOfType<LLVM::LLVMFuncOp>();
-    assert(kernel == baseOp->getParentOfType<LLVM::LLVMFuncOp>() &&
-           "TODO: add support for function calls using tmem.");
-  });
-  if (baseOps.empty())
-    return;
-  // TODO: Handle cases of matmul used in noinline functions.
-  assert(triton::isKernel(kernel));
-  Value newBase = initTensorMemory(kernel);
-  if (!newBase)
-    return;
-  for (auto baseOp : baseOps) {
-    baseOp->getResult(0).replaceAllUsesWith(newBase);
-    baseOp->erase();
-  }
-}
-
 } // anonymous namespace
 
 class ConvertPPUGPUToLLVM
@@ -955,7 +842,6 @@ public:
     if (applyPatternsGreedily(mod, std::move(patterns)).failed())
       signalPassFailure();
 
-    lowerTensorMemoryAlloc(mod);
     makeAllWarpGroupsIsolatedFromAbove(mod);
   }
 };

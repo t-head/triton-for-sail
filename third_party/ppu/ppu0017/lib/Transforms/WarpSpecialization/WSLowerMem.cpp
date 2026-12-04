@@ -22,6 +22,7 @@
  */
 
 #include "CodePartitionUtility.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -50,12 +51,11 @@
 
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
-namespace ttng = ::mlir::triton::nvidia_gpu;
 namespace ttpg = ::mlir::triton::ppu_gpu;
 namespace mlir {
 namespace ppu {
 
-#define DEBUG_TYPE "nvgpu-ws-lower-mem"
+#define DEBUG_TYPE "ppugpu-ws-lower-mem"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
 #define LDBG(X) LLVM_DEBUG(DBGS() << X << "\n")
 
@@ -245,7 +245,7 @@ Operation *optimizeTMALoads(OpBuilderWithAsyncTaskIds &builder,
   auto prodBarrier =
       getBarrierForPipelineStage(builder, barrierAlloc, bufferIdx);
   auto pred = builder.createWithAsyncTaskIds<arith::ConstantIntOp>(loc, 1, 1);
-  auto expect = builder.createWithAsyncTaskIds<ttng::BarrierExpectOp>(
+  auto expect = builder.createWithAsyncTaskIds<ttpg::BarrierExpectOp>(
       loc, prodBarrier, sizeInBytes, pred);
 
   // Convert all the producers to async_tma_copy_global_to_local
@@ -255,7 +255,7 @@ Operation *optimizeTMALoads(OpBuilderWithAsyncTaskIds &builder,
     auto pipelineBuffer = getBufferForPipelineStage(builder, tmaLoad.getType(),
                                                     buffer, bufferIdx, true);
     // FIXME: translateTMAIndices
-    copy = builder.createWithAsyncTaskIds<ttng::AsyncTMACopyGlobalToLocalOp>(
+    copy = builder.createWithAsyncTaskIds<ttpg::AsyncTMACopyGlobalToLocalOp>(
         loc, tmaLoad.getDesc(), tmaLoad.getIndices(), prodBarrier,
         pipelineBuffer, pred);
   }
@@ -267,7 +267,7 @@ Operation *optimizeTMALoads(OpBuilderWithAsyncTaskIds &builder,
       getBarrierForPipelineStage(builder, barrierAlloc, bufferIdxExtract);
   phase = builder.createWithAsyncTaskIds<arith::ExtSIOp>(
       loc, builder.getI32Type(), phase);
-  auto wait = builder.createWithAsyncTaskIds<ttng::WaitBarrierOp>(
+  auto wait = builder.createWithAsyncTaskIds<ttpg::WaitBarrierOp>(
       loc, consBarrier, phase);
 
   // Convert all the consumers to local_load
@@ -334,17 +334,6 @@ void insertAsyncCopy(
     // Calculate TaskIds for bufferIdx and phase.
     SmallVector<AsyncTaskId> asyncTasksPC = getAsyncTaskIds(srcOp);
     for (auto channel : mutuallyNonDominatingChannels) {
-      // bufferIdx will be used in createTMEMCopy to construct subView
-      // to feed into both tmem_store and users of tmem_alloc. There are cases
-      // where a TMEM channel has srcOp in task 2, dstOp in task 2, while mmaOp
-      // is in task 1.
-      if (channel->channelKind == DataChannelKind::TMEM) {
-        ttpg::TmemDataChannel *tmemChannel =
-            static_cast<ttpg::TmemDataChannel *>(channel);
-        for (auto task : getAsyncTaskIds(tmemChannel->getMmaOp()))
-          if (!llvm::is_contained(asyncTasksPC, task))
-            asyncTasksPC.push_back(task);
-      }
       for (auto task : getAsyncTaskIds(channel->getDstOp()))
         if (!llvm::is_contained(asyncTasksPC, task))
           asyncTasksPC.push_back(task);
@@ -383,8 +372,6 @@ void insertAsyncCopy(
       producerConsumerOps = createAsyncCopy(bufferMap, domininatingChannel,
                                             domininatingChannel->getSrcOp(),
                                             asyncTasksPC, bufferIdx, bufferIdx);
-    } else if (domininatingChannel->channelKind == DataChannelKind::TMEM) {
-      // TODO: will be added in a separate PR.
     } else {
       assert(!isa<ttg::LocalLoadOp>(srcOp) &&
              "LocalLoadOp buffer should be reused");

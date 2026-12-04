@@ -31,17 +31,14 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/NVVM/NVVMToLLVMIRTranslation.h"
 #include "passes.h"
-#include "ppu/hopper/include/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/Transforms/Passes.h"
 #include "llvm/IR/Constants.h"
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include <pybind11/stl_bind.h>
 
 namespace py = pybind11;
-namespace ttng = mlir::triton::nvidia_gpu;
 
 void init_triton_ppu_passes_ttgpuir(py::module &&m) {
   using namespace mlir::triton;
@@ -60,47 +57,33 @@ void init_triton_ppu_passes_ttgpuir(py::module &&m) {
 
 static std::unique_ptr<mlir::Pass>
 createTritonGPUFenceInsertionWrapper(int32_t capability) {
-  ttng::TritonGPUFenceInsertionOptions options;
+  mlir::TritonPPUGPUFenceInsertionOptions options;
   options.computeCapability = capability;
-  return ttng::createTritonGPUFenceInsertion(options);
+  return mlir::createTritonPPUGPUFenceInsertion(options);
 }
 
 static std::unique_ptr<mlir::Pass>
 createTritonGPUProxyFenceInsertionWrapper(int32_t capability) {
-  ttng::TritonGPUProxyFenceInsertionOptions options;
+  mlir::TritonPPUGPUProxyFenceInsertionOptions options;
   options.computeCapability = capability;
-  return ttng::createTritonGPUProxyFenceInsertion(options);
+  return mlir::createTritonPPUGPUProxyFenceInsertion(options);
 }
 
 void init_triton_ppu_passes_ttppugpuir(py::module &&m) {
-  ADD_PASS_WRAPPER_0("add_plan_cta", ttng::createTritonNvidiaGPUPlanCTAPass);
+  ADD_PASS_WRAPPER_0("add_plan_cta", mlir::createTritonPPUGPUPlanCTAPass);
   ADD_PASS_WRAPPER_1("add_fence_insertion",
                      createTritonGPUFenceInsertionWrapper, int32_t);
   ADD_PASS_WRAPPER_1("add_proxy_fence_insertion",
                      createTritonGPUProxyFenceInsertionWrapper, int32_t);
   ADD_PASS_WRAPPER_0("add_tma_lowering",
-                     ttng::createTritonNvidiaGPUTMALoweringPass);
+                     mlir::createTritonPPUGPUTMALoweringPass);
   ADD_PASS_WRAPPER_0("add_aiu_lowering", mlir::createTritonPPUAIULoweringPass);
-  ADD_PASS_WRAPPER_0("add_promote_lhs_to_tmem",
-                     ttng::createTritonNvidiaGPUPromoteLHSToTMemPass);
-  ADD_PASS_WRAPPER_0("add_remove_tmem_tokens",
-                     ttng::createTritonNvidiaGPURemoveTMEMTokensPass);
-  ADD_PASS_WRAPPER_0("add_check_matmul_two_cta",
-                     ttng::createTritonNvidiaGPUCheckMatmulTwoCTAPass);
   ADD_PASS_WRAPPER_0("add_ppugpu_to_llvm",
                      mlir::triton::createConvertPPUGPUToLLVM);
   ADD_PASS_WRAPPER_0("add_warp_specialize_to_llvm",
                      mlir::triton::createConvertWarpSpecializeToLLVMPPU);
-  ADD_PASS_WRAPPER_0("add_allocate_tensor_memory",
-                     ttng::createTritonTensorMemoryAllocationPass);
-  ADD_PASS_WRAPPER_0("add_lower_mma",
-                     ttng::createTritonNvidiaGPUMMALoweringPass);
   ADD_PASS_WRAPPER_0("add_optimize_descriptor_encoding",
-                     ttng::createTritonNvidiaGPUOptimizeDescriptorEncodingPass);
-  ADD_PASS_WRAPPER_0("add_optimize_tmem_layouts",
-                     ttng::createTritonNvidiaGPUOptimizeTMemLayoutsPass);
-  ADD_PASS_WRAPPER_0("add_interleave_tmem",
-                     ttng::createTritonNvidiaGPUInterleaveTMemPass);
+                     mlir::createTritonPPUGPUOptimizeDescriptorEncodingPass);
 }
 
 void init_triton_ppu_passes_ppuws(py::module &&m) {
@@ -109,13 +92,11 @@ void init_triton_ppu_passes_ppuws(py::module &&m) {
   ADD_PASS_WRAPPER_0("add_lower_aref", mlir::triton::createPPUWSLowerAref);
   ADD_PASS_WRAPPER_0("add_assign_stage_phase",
                      mlir::triton::createPPUWSAssignStagePhase);
-  ADD_PASS_WRAPPER_0("add_insert_tmem_aref",
-                     mlir::triton::createPPUWSInsertTmemAref);
 }
 
-void init_triton_ppu_hopper_passes(py::module &&m) {
+void init_triton_ppu_ppu0017_passes(py::module &&m) {
   // Meta's autoWS
-  ADD_PASS_OPTION_WRAPPER_2("add_hopper_warpspec",
+  ADD_PASS_OPTION_WRAPPER_2("add_ppu0017_warpspec",
                             mlir::createPPUGPUWarpSpecialization, int, bool);
 }
 
@@ -172,13 +153,12 @@ void init_triton_ppu(py::module &&m) {
   init_triton_ppu_passes_ppuws(passes.def_submodule("ppuws"));
   init_triton_ppu_passes_ttgpuir(passes.def_submodule("ttgpuir"));
   init_triton_ppu_passes_ttppugpuir(passes.def_submodule("ttppugpuir"));
-  init_triton_ppu_hopper_passes(passes.def_submodule("hopper"));
+  init_triton_ppu_ppu0017_passes(passes.def_submodule("ppu0017"));
 
   // load dialects
   m.def("load_dialects", [](mlir::MLIRContext &context) {
     mlir::DialectRegistry registry;
-    registry.insert<mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect,
-                    mlir::triton::ppu_gpu::TritonPPUGPUDialect,
+    registry.insert<mlir::triton::ppu_gpu::TritonPPUGPUDialect,
                     mlir::triton::ppugpu::PPUGPUDialect,
                     mlir::triton::ppuws::PPUWSDialect>();
     mlir::registerNVVMDialectTranslation(registry);

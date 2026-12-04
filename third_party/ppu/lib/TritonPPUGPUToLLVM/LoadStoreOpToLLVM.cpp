@@ -42,8 +42,7 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Tools/LayoutUtils.h"
 
 #include <cassert>
@@ -52,7 +51,6 @@ using namespace mlir;
 using namespace mlir::triton;
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
-namespace ttng = mlir::triton::nvidia_gpu;
 using namespace mlir::triton::ppu;
 
 using ::mlir::LLVM::delinearize;
@@ -1620,7 +1618,7 @@ static LinearLayout getMsgToPackedOffsetLayout(ttg::MemDescType ty) {
   auto kBlock = str_attr("block");
   auto shapePerCTA = ttg::getShapePerCTA(ty);
   int rank = shapePerCTA.size();
-  auto blockShape = ttng::getTMABlockShape(ty, /*packedSize=*/true);
+  auto blockShape = mlir::triton::ppu_gpu::getTMABlockShape(ty, /*packedSize=*/true);
   auto outDimNames = standardOutDimNames(ctx, rank);
   LinearLayout msgToOffset;
   for (int dim = 0; dim < rank; ++dim) {
@@ -1656,11 +1654,11 @@ getMsgToUnpackedOffsetLayout(const LinearLayout &packedLayout,
 
 struct AsyncTMACopyGlobalToLocalOpConversion
     : public ConvertOpToLLVMPattern<
-          triton::nvidia_gpu::AsyncTMACopyGlobalToLocalOp> {
+          triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::AsyncTMACopyGlobalToLocalOp op,
+  matchAndRewrite(triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp op,
                   OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     if (op.getCache() != triton::CacheModifier::NONE)
@@ -1714,7 +1712,6 @@ struct AsyncTMACopyGlobalToLocalOpConversion
 
     // The bounding box inner dimension must be less than or equal to the
     // swizzle size.
-    // https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__TENSOR__MEMORY.html#group__CUDA__TENSOR__MEMORY_1ga7c7d2aaac9e49294304e755e6f341d7
     // We clamp the block size and the codegen will emit multiple copy
     // operations.
     for (int copyIdx = 0; copyIdx < numCopies; copyIdx += numWarps) {
@@ -1844,11 +1841,11 @@ LogicalResult convertTMAStoreLikeOp(Operation *op,
 
 struct AsyncTMACopyLocalToGlobalOpConversion
     : public ConvertOpToLLVMPattern<
-          triton::nvidia_gpu::AsyncTMACopyLocalToGlobalOp> {
+          triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::AsyncTMACopyLocalToGlobalOp op,
+  matchAndRewrite(triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp op,
                   OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     std::ostringstream tmaInst;
@@ -1869,11 +1866,11 @@ struct AsyncTMACopyLocalToGlobalOpConversion
 };
 
 struct AsyncTMAReduceOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::AsyncTMAReduceOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::AsyncTMAReduceOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::AsyncTMAReduceOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::AsyncTMAReduceOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     std::ostringstream tmaInst;
     auto rank = op.getCoord().size();
@@ -1961,7 +1958,7 @@ static LogicalResult iterateGatherScatterIndices(
 
   // Each gather4 instructions reads contigDimSize columns, 4 rows at a time.
   auto shapePerCTA = ttg::getShapePerCTA(smemType);
-  auto tmaBlockShape = ttng::getTMABlockShape(smemType, /*packedSize=*/true);
+  auto tmaBlockShape = mlir::triton::ppu_gpu::getTMABlockShape(smemType, /*packedSize=*/true);
   unsigned innerBlockSize = shapePerCTA.back();
   unsigned contigDimSize = tmaBlockShape.back();
   unsigned numMessagesPerRow = ceil<unsigned>(innerBlockSize, contigDimSize);
@@ -2033,16 +2030,16 @@ static LogicalResult iterateGatherScatterIndices(
 }
 
 struct AsyncTMAGatherOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::AsyncTMAGatherOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::AsyncTMAGatherOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::AsyncTMAGatherOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::AsyncTMAGatherOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override;
 };
 
 LogicalResult AsyncTMAGatherOpConversion::matchAndRewrite(
-    triton::nvidia_gpu::AsyncTMAGatherOp op, OpAdaptor adaptor,
+    triton::ppu_gpu::AsyncTMAGatherOp op, OpAdaptor adaptor,
     ConversionPatternRewriter &rewriter) const {
   Location loc = op.getLoc();
 
@@ -2088,16 +2085,16 @@ LogicalResult AsyncTMAGatherOpConversion::matchAndRewrite(
 }
 
 struct AsyncTMAScatterOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::AsyncTMAScatterOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::AsyncTMAScatterOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::AsyncTMAScatterOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::AsyncTMAScatterOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override;
 };
 
 LogicalResult AsyncTMAScatterOpConversion::matchAndRewrite(
-    triton::nvidia_gpu::AsyncTMAScatterOp op, OpAdaptor adaptor,
+    triton::ppu_gpu::AsyncTMAScatterOp op, OpAdaptor adaptor,
     ConversionPatternRewriter &rewriter) const {
   Location loc = op.getLoc();
   auto b = TritonLLVMOpBuilder(loc, rewriter);
@@ -2142,12 +2139,12 @@ LogicalResult AsyncTMAScatterOpConversion::matchAndRewrite(
 }
 
 struct AsyncCopyMbarrierArriveOpConversion
-    : public ConvertOpToLLVMPattern<ttng::AsyncCopyMbarrierArriveOp> {
+    : public ConvertOpToLLVMPattern<mlir::triton::ppu_gpu::AsyncCopyMbarrierArriveOp> {
   using ConvertOpToLLVMPattern<
-      ttng::AsyncCopyMbarrierArriveOp>::ConvertOpToLLVMPattern;
+      mlir::triton::ppu_gpu::AsyncCopyMbarrierArriveOp>::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(ttng::AsyncCopyMbarrierArriveOp op, OpAdaptor adaptor,
+  matchAndRewrite(mlir::triton::ppu_gpu::AsyncCopyMbarrierArriveOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
     auto noinc = op.getNoIncrement();
@@ -2201,11 +2198,11 @@ struct AsyncCommitGroupOpConversion
 };
 
 struct TMAStoreWaitOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::TMAStoreWaitOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::TMAStoreWaitOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::TMAStoreWaitOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::TMAStoreWaitOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto ctx = op.getContext();
     auto isRead = UnitAttr::get(ctx);

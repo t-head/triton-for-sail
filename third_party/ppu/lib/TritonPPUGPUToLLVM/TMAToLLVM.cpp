@@ -21,6 +21,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/IR/TypeUtilities.h"
 
@@ -31,14 +32,13 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 
 #include "Utility.h"
 
 using namespace mlir;
 using namespace mlir::triton;
-using namespace mlir::triton::nvidia_gpu;
-namespace ttng = mlir::triton::nvidia_gpu;
+using namespace mlir::triton::ppu_gpu;
 using namespace mlir::triton::ppu;
 
 namespace {
@@ -206,11 +206,11 @@ void tensormap_replace_fill_mode(Location loc, MLIRContext *ctx,
 }
 
 struct TensormapFenceproxyAcquireOpConversion
-    : public ConvertOpToLLVMPattern<ttng::TensormapFenceproxyAcquireOp> {
+    : public ConvertOpToLLVMPattern<mlir::triton::ppu_gpu::TensormapFenceproxyAcquireOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(ttng::TensormapFenceproxyAcquireOp op, OpAdaptor adaptor,
+  matchAndRewrite(mlir::triton::ppu_gpu::TensormapFenceproxyAcquireOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
 
     auto loc = op.getLoc();
@@ -265,7 +265,7 @@ void zero_fill_tma(Location loc, MLIRContext *ctx,
 }
 
 struct TensormapCreateOpConversion
-    : public ConvertOpToLLVMPattern<ttng::TensormapCreateOp> {
+    : public ConvertOpToLLVMPattern<mlir::triton::ppu_gpu::TensormapCreateOp> {
   const ppu::TargetInfo &targetInfo;
 
   TensormapCreateOpConversion(LLVMTypeConverter &converter,
@@ -274,7 +274,7 @@ struct TensormapCreateOpConversion
       : ConvertOpToLLVMPattern(converter, benefit), targetInfo(targetInfo) {}
 
   LogicalResult
-  matchAndRewrite(ttng::TensormapCreateOp op, OpAdaptor adaptor,
+  matchAndRewrite(mlir::triton::ppu_gpu::TensormapCreateOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op->getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
@@ -323,7 +323,7 @@ struct ReinterpretTensorDescOpConversion
       : ConvertOpToLLVMPattern(converter, benefit) {}
 
   LogicalResult
-  matchAndRewrite(ttng::ReinterpretTensorDescOp op, OpAdaptor adaptor,
+  matchAndRewrite(mlir::triton::ppu_gpu::ReinterpretTensorDescOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Type resultType = getTypeConverter()->convertType(op.getType());
     rewriter.replaceOpWithNewOp<LLVM::AddrSpaceCastOp>(op, resultType,

@@ -9,6 +9,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "third_party/ppu/include/TritonPPUGPUToLLVM/AIUUtility.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
@@ -32,6 +33,14 @@ namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
 namespace ttpg = mlir::triton::ppu_gpu;
+
+bool mlir::triton::isPPUTarget(Operation *op) {
+  auto mod = dyn_cast<ModuleOp>(op);
+  if (!mod)
+    mod = op->getParentOfType<ModuleOp>();
+  auto target = mod ? mod->getAttrOfType<StringAttr>("ttg.target") : StringAttr();
+  return target && target.getValue().starts_with("ppu:");
+}
 
 //===----------------------------------------------------------------------===//
 // Hoisting Utilities
@@ -179,7 +188,7 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     return op;
   if (isConstantIntValue(pred, 1))
     return op;
-  if (isa<LLVM::AssumeOp, ttng::FenceAsyncSharedOp>(op))
+  if (isa<LLVM::AssumeOp, ttng::FenceAsyncSharedOp, ttpg::FenceAsyncSharedOp>(op))
     return op;
   if (isa<ttg::AsyncCommitGroupOp, ttg::AsyncWaitOp>(op))
     return op;
@@ -230,6 +239,27 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     rewriter.setInsertionPoint(expectOp);
     Value mask = getPredMask(rewriter, expectOp.getPred().getType(),
                              expectOp.getPred(), pred);
+    expectOp.getPredMutable().assign(mask);
+    return op;
+  }
+  if (auto copyOp = dyn_cast<ttpg::AsyncTMACopyGlobalToLocalOp>(op)) {
+    rewriter.setInsertionPoint(copyOp);
+    Value mask = getPredMask(rewriter, copyOp.getPred().getType(),
+                            copyOp.getPred(), pred);
+    copyOp.getPredMutable().assign(mask);
+    return op;
+  }
+  if (auto gatherOp = dyn_cast<ttpg::AsyncTMAGatherOp>(op)) {
+    rewriter.setInsertionPoint(gatherOp);
+    Value mask = getPredMask(rewriter, gatherOp.getPred().getType(),
+                            gatherOp.getPred(), pred);
+    gatherOp.getPredMutable().assign(mask);
+    return op;
+  }
+  if (auto expectOp = dyn_cast<ttpg::BarrierExpectOp>(op)) {
+    rewriter.setInsertionPoint(expectOp);
+    Value mask = getPredMask(rewriter, expectOp.getPred().getType(),
+                            expectOp.getPred(), pred);
     expectOp.getPredMutable().assign(mask);
     return op;
   }
@@ -473,13 +503,19 @@ Value mlir::triton::createBarrierAlloc(Operation *op, int numBarriers,
       createScalarAlloc(rewriter, rewriter.getI64Type(), numBarriers);
   for (unsigned i = 0; i < numBarriers; i++) {
     Value barrierView = createSingleBufferView(rewriter, barrierAlloc, i);
-    ttng::InitBarrierOp::create(rewriter, barrierView, arriveCount);
+    if (isPPUTarget(op))
+      ttpg::InitBarrierOp::create(rewriter, barrierView, arriveCount);
+    else
+      ttng::InitBarrierOp::create(rewriter, barrierView, arriveCount);
   }
   // Invalidate and deallocate the barriers.
   rewriter.setInsertionPointAfter(op);
   for (unsigned i = 0; i < numBarriers; i++) {
     Value barrierView = createSingleBufferView(rewriter, barrierAlloc, i);
-    ttng::InvalBarrierOp::create(rewriter, barrierView);
+    if (isPPUTarget(op))
+      ttpg::InvalBarrierOp::create(rewriter, barrierView);
+    else
+      ttng::InvalBarrierOp::create(rewriter, barrierView);
   }
   ttg::LocalDeallocOp::create(rewriter, barrierAlloc);
   return barrierAlloc;
@@ -777,12 +813,20 @@ static LogicalResult rewriteTMABufferUpdates(
     BlockArgument counter = tmaCounters[iOp];
     Value nextBuf =
         subviewTMADescriptor(builder, builder.getLoc(), alloc, counter);
-    if (failed(ttng::createTMADesc(nextBuf, makeDescOp, builder))) {
-      return failure();
+    Value nextDesc;
+    if (isPPUTarget(makeDescOp)) {
+      if (failed(ttpg::createTMADesc(nextBuf, makeDescOp, builder)))
+        return failure();
+      ttpg::TensormapFenceproxyAcquireOp::create(builder, nextBuf);
+      nextDesc = ttpg::ReinterpretTensorDescOp::create(
+          builder, makeDescOp.getType(), nextBuf);
+    } else {
+      if (failed(ttng::createTMADesc(nextBuf, makeDescOp, builder)))
+        return failure();
+      ttng::TensormapFenceproxyAcquireOp::create(builder, nextBuf);
+      nextDesc = ttng::ReinterpretTensorDescOp::create(
+          builder, makeDescOp.getType(), nextBuf);
     }
-    ttng::TensormapFenceproxyAcquireOp::create(builder, nextBuf);
-    Value nextDesc = ttng::ReinterpretTensorDescOp::create(
-        builder, makeDescOp.getType(), nextBuf);
 
     makeDescOp.getResult().replaceAllUsesWith(nextDesc);
 

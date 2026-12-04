@@ -34,7 +34,7 @@
 #include "third_party/ppu/include/Dialect/PPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Conversion/MLIRTypes.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
+#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 
 #define DEBUG_TYPE "ttgpu_to_llvm"
 

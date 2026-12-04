@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023 NVIDIA Corporation & Affiliates. All rights reserved.
+ * Copyright (c) 2026 T-Head Semiconductor Co., Ltd. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining
  * a copy of this software and associated documentation files
@@ -70,7 +70,7 @@ LogicalResult WarpGroupDotOp::verify() {
   auto resTy = getD().getType();
   auto ppummaEnc = dyn_cast<PPUMmaEncodingAttr>(resTy.getEncoding());
   if (!ppummaEnc || !ppummaEnc.isPPU0017Wgmma())
-    return emitOpError("WGMMA result layout must be Hopper NVMMA");
+    return emitOpError("WGMMA result layout must be PPU0017 NVMMA");
 
   if (!isa<NVMMASharedEncodingAttr, DotOperandEncodingAttr,
            SharedLinearEncodingAttr>(getA().getType().getEncoding()))
@@ -176,7 +176,7 @@ LogicalResult WarpGroupDotScaledOp::verify() {
   auto resTy = getD().getType();
   auto ppummaEnc = dyn_cast<PPUMmaEncodingAttr>(resTy.getEncoding());
   if (!ppummaEnc || !ppummaEnc.isPPU0017Wgmma())
-    return emitOpError("WGMMA result layout must be Hopper NVMMA");
+    return emitOpError("WGMMA result layout must be PPU0017 NVMMA");
 
   if (!isa<NVMMASharedEncodingAttr, SharedLinearEncodingAttr>(
           getA().getType().getEncoding()))
@@ -319,6 +319,23 @@ LogicalResult AsyncTMAGatherOp::verify() {
 LogicalResult AsyncTMAScatterOp::verify() {
   return DescriptorGatherOp::verifyResultType(*this, getSrc().getType(),
                                               getXOffsets().getType());
+}
+
+LogicalResult TensormapCreateOp::verify() {
+  auto rank = getBoxDim().size();
+  if (getGlobalDim().size() != rank) {
+    return emitError("Rank mismatch for global dim. Got ")
+           << getGlobalDim().size() << " but expected " << rank;
+  }
+  if (getGlobalStride().size() + 1 != rank) {
+    return emitError("Rank mismatch for global stride. Got ")
+           << getGlobalStride().size() << " but expected " << rank - 1;
+  }
+  if (getElementStride().size() != rank) {
+    return emitError("Rank mismatch for element stride. Got ")
+           << getElementStride().size() << " but expected " << rank;
+  }
+  return success();
 }
 
 } // namespace ppu_gpu

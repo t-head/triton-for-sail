@@ -283,7 +283,7 @@ def test_warp_specialize_tma_matmul(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_S
         assert "ttng.async_tma_copy_global_to_local" in ttgir
     elif is_ppu17():
         assert "ttpg.warp_group_dot" in ttgir
-        assert "ttng.async_tma_copy_global_to_local" in ttgir
+        assert "ttpg.async_tma_copy_global_to_local" in ttgir
     else:
         assert "ttng.warp_group_dot" in ttgir
         assert "ttng.async_tma_copy_global_to_local" in ttgir
@@ -387,7 +387,7 @@ def test_warp_specialize_tma_matmul_persistent(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE
         assert "ttng.async_tma_copy_global_to_local" in ttgir
     elif is_ppu17():
         assert "ttpg.warp_group_dot" in ttgir
-        assert "ttng.async_tma_copy_global_to_local" in ttgir
+        assert "ttpg.async_tma_copy_global_to_local" in ttgir
     else:
         assert "ttng.warp_group_dot" in ttgir
         assert "ttng.async_tma_copy_global_to_local" in ttgir

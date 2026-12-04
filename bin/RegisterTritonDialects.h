@@ -134,7 +134,7 @@ inline void registerTritonDialects(mlir::DialectRegistry &registry) {
   mlir::registerNVHopperTransformsPasses();
 
   // TritonPPUGPUTransforms passes
-  mlir::registerTritonPPUGPUAccelerateMatmul();
+  mlir::registerTritonPPUGPUPasses();
 
   // Proton passes
   mlir::test::proton::registerTestScopeIdAllocationPass();

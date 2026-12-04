@@ -24,7 +24,7 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
-#include "ppu/hopper/include/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 
@@ -42,7 +42,7 @@ void doTokenLowering(triton::FuncOp &funcOp, unsigned numConsumerGroups);
 } // namespace ppu
 
 #define GEN_PASS_DEF_PPUGPUWARPSPECIALIZATION
-#include "ppu/hopper/include/Transforms/Passes.h.inc"
+#include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 class PPUGPUWarpSpecializationPass
     : public impl::PPUGPUWarpSpecializationBase<PPUGPUWarpSpecializationPass> {

@@ -24,16 +24,14 @@
 #include "Utility.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
-#include "ppu/hopper/include/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 
 using namespace mlir::triton;
 using namespace mlir::triton::gpu;
-namespace ttng = mlir::triton::nvidia_gpu;
 
 namespace mlir {
 namespace ppu {
@@ -299,7 +297,7 @@ static bool getBackwardSliceToPartition(Value v,
             BroadcastOp, ExpandDimsOp, MakeRangeOp, SplatOp, ConvertLayoutOp,
             triton::gpu::LocalAllocOp, LoadOp, TransOp, MemDescTransOp,
             AtomicRMWOp, triton::AddPtrOp, DescriptorLoadOp,
-            nvidia_gpu::TMEMAllocOp, nvidia_gpu::TMEMLoadOp, FpToFpOp>(op)) {
+            FpToFpOp>(op)) {
       for (Value operand : op->getOperands())
         if (!getBackwardSliceToPartition(operand, partitionScheme, currentDim))
           return false;
@@ -312,16 +310,7 @@ static bool getBackwardSliceToPartition(Value v,
                                        currentDim))
         return false;
       partitionScheme.dotPartitionOperand[dotOp] = currentDim == 0 ? 0 : 1;
-    } else if (auto dotOp = dyn_cast<nvidia_gpu::TCGen5MMAOp>(op)) {
-      if (!getBackwardSliceToPartition(currentDim == 0 ? dotOp.getA()
-                                                       : dotOp.getB(),
-                                       partitionScheme, currentDim))
-        return false;
-      if (!getBackwardSliceToPartition(dotOp.getD(), partitionScheme,
-                                       currentDim))
-        return false;
-      partitionScheme.dotPartitionOperand[dotOp] = currentDim == 0 ? 0 : 1;
-    } else if (isa<ttng::ReinterpretTensorDescOp, MakeTensorDescOp>(op)) {
+    } else if (isa<mlir::triton::ppu_gpu::ReinterpretTensorDescOp, MakeTensorDescOp>(op)) {
       return true;
     } else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
       // track yield value
@@ -512,7 +501,7 @@ static bool getSliceToPartition(Value root,
                                          currentDim))
           return false;
       }
-    } else if (isa<ppu_gpu::WarpGroupDotOp, nvidia_gpu::TCGen5MMAOp>(op)) {
+    } else if (isa<ppu_gpu::WarpGroupDotOp>(op)) {
       unsigned opndIndx = partitionScheme.dotPartitionOperand[op];
       if (!getBackwardSliceToPartition(op->getOperand(opndIndx),
                                        partitionScheme, currentDim))
@@ -520,8 +509,6 @@ static bool getSliceToPartition(Value root,
       Value accumulator;
       if (auto dotOp = dyn_cast<ppu_gpu::WarpGroupDotOp>(op)) {
         accumulator = dotOp.getC();
-      } else if (auto dotOp = dyn_cast<nvidia_gpu::TCGen5MMAOp>(op)) {
-        accumulator = dotOp.getD();
       }
 
       if (currentDim == 0 && opndIndx == 0 ||
@@ -556,7 +543,7 @@ static bool computePartitionScheme(triton::FuncOp &funcOp,
   funcOp.walk([&](Operation *op) {
     auto asyncTaskIds = getAsyncTaskIds(op);
     if (asyncTaskIds.size() > 1) {
-      if (isa<ppu_gpu::WarpGroupDotOp, nvidia_gpu::TCGen5MMAOp>(op)) {
+      if (isa<ppu_gpu::WarpGroupDotOp>(op)) {
         dots.insert(op);
       }
     }
@@ -576,10 +563,6 @@ static bool computePartitionScheme(triton::FuncOp &funcOp,
     Value opndA, opndB, accumulator;
 
     if (auto dotOp = dyn_cast<ppu_gpu::WarpGroupDotOp>(op)) {
-      opndA = dotOp.getA();
-      opndB = dotOp.getB();
-      accumulator = dotOp.getD();
-    } else if (auto dotOp = dyn_cast<nvidia_gpu::TCGen5MMAOp>(op)) {
       opndA = dotOp.getA();
       opndB = dotOp.getB();
       accumulator = dotOp.getD();
@@ -803,7 +786,7 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
       if (dim == DataPartitionScheme::noOpPartitionDim) {
         // Just duplicate the op for noOpPartitionDim
         needRetype = false;
-      } else if (isa<ppu_gpu::WarpGroupDotOp, nvidia_gpu::TCGen5MMAOp>(op)) {
+      } else if (isa<ppu_gpu::WarpGroupDotOp>(op)) {
         assert(partitionScheme.dotPartitionOperand.contains(op) &&
                "no operand info");
         unsigned opndIndx = partitionScheme.dotPartitionOperand[op];
@@ -818,26 +801,10 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
                                      type.getShape().end()};
           int sliceSize = shape[dim] / numOfPartitions;
           shape[dim] = sliceSize;
-          // change encoding for ttng.tensor_memory_encoding to match gen5.
-          if (auto tmem = dyn_cast<nvidia_gpu::TensorMemoryEncodingAttr>(
-                  type.getEncoding())) {
-            Attribute accEncoding =
-                triton::nvidia_gpu::TensorMemoryEncodingAttr::get(
-                    builder.getContext(),
-                    dim == 0 ? tmem.getBlockM() / 2 : tmem.getBlockM(),
-                    dim == 1 ? tmem.getBlockN() / 2 : tmem.getBlockN(),
-                    tmem.getColStride(), tmem.getCTASplitM(),
-                    tmem.getCTASplitN(), tmem.getTwoCTAs());
-            auto newType = MemDescType::get(shape, type.getElementType(),
-                                            accEncoding, type.getMemorySpace(),
-                                            type.getMutableMemory());
-            newV.setType(newType);
-          } else {
-            auto newType = MemDescType::get(
-                shape, type.getElementType(), type.getEncoding(),
-                type.getMemorySpace(), type.getMutableMemory());
-            newV.setType(newType);
-          }
+          auto newType = MemDescType::get(
+              shape, type.getElementType(), type.getEncoding(),
+              type.getMemorySpace(), type.getMutableMemory());
+          newV.setType(newType);
         } else if (auto type = dyn_cast<RankedTensorType>(v.getType())) {
           SmallVector<int64_t> shape{type.getShape().begin(),
                                      type.getShape().end()};
@@ -874,97 +841,6 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
     for (Value operand : op->getOperands())
       sliceOp(operand, offset, mappings, reverseMappings, partitionScheme);
     newOp = cloneAndSetResultType(op);
-  } else if (auto tmemLdOp = dyn_cast<nvidia_gpu::TMEMLoadOp>(op)) {
-    for (Value operand : op->getOperands())
-      sliceOp(operand, offset, mappings, reverseMappings, partitionScheme);
-    auto srcTy = mappings.lookupOrNull(tmemLdOp.getSrc()).getType();
-    auto type = cast<MemDescType>(srcTy);
-    auto tmem = cast<nvidia_gpu::TensorMemoryEncodingAttr>(type.getEncoding());
-
-    RankedTensorType oldRetType = tmemLdOp.getType();
-    auto retShapePerCTA = getShapePerCTA(oldRetType);
-    int numWarps = mlir::triton::gpu::lookupNumWarps(op);
-    auto CTALayout = getCTALayout(oldRetType.getEncoding());
-    builder.setInsertionPoint(op);
-    // The source op is already sliced at this point, so srcTy, type, tmem is
-    // sliced. We use getTmemCompatibleLayout to get a block layout that is for
-    // the sliced tmem here.
-    auto newDistributedEncoding =
-        nvidia_gpu::getDefaultLayoutForTmemLdSt(type, numWarps, CTALayout);
-
-    // oldRetType is the desired output, we slice it and convert from the
-    // compatible layout to the sliced desired output.
-    SmallVector<int64_t> shape{oldRetType.getShape().begin(),
-                               oldRetType.getShape().end()};
-    int sliceSize = shape[dim] / numOfPartitions;
-    shape[dim] = sliceSize;
-    auto newAccType = RankedTensorType::get(shape, oldRetType.getElementType(),
-                                            newDistributedEncoding);
-    auto ld = builder.createWithAsyncTaskIds<triton::nvidia_gpu::TMEMLoadOp>(
-        op->getLoc(), newAccType, mappings.lookupOrNull(tmemLdOp.getSrc()));
-
-    auto newType = RankedTensorType::get(shape, oldRetType.getElementType(),
-                                         oldRetType.getEncoding());
-    auto cvtOp = builder.createWithAsyncTaskIds<ConvertLayoutOp>(op->getLoc(),
-                                                                 newType, ld);
-    auto v = tmemLdOp->getResult(0);
-    auto newV = cvtOp->getResult(0);
-    mappings.map(v, newV);
-    reverseMappings.map(newV, v);
-    newOp = cvtOp;
-  } else if (auto tmemAllocOp = dyn_cast<nvidia_gpu::TMEMAllocOp>(op)) {
-    for (Value operand : op->getOperands())
-      sliceOp(operand, offset, mappings, reverseMappings, partitionScheme);
-    // Check for src.
-    if (tmemAllocOp.getSrc()) {
-      // src is blocked layout. apply convert layout on src
-      auto srcTy = cast<RankedTensorType>(
-          mappings.lookupOrNull(tmemAllocOp.getSrc()).getType());
-
-      // convert from srcTy to a compatible blocked layout.
-      auto retShapePerCTA = getShapePerCTA(srcTy);
-      int numWarps = mlir::triton::gpu::lookupNumWarps(op);
-      auto CTALayout = getCTALayout(srcTy.getEncoding());
-      builder.setInsertionPoint(op);
-
-      // calculate new tmem type.
-      auto retType = cast<MemDescType>(tmemAllocOp.getType());
-      SmallVector<int64_t> shape{retType.getShape().begin(),
-                                 retType.getShape().end()};
-      int sliceSize = shape[dim] / numOfPartitions;
-      shape[dim] = sliceSize;
-      auto tmem =
-          cast<nvidia_gpu::TensorMemoryEncodingAttr>(retType.getEncoding());
-      auto accEncoding = triton::nvidia_gpu::TensorMemoryEncodingAttr::get(
-          builder.getContext(),
-          dim == 0 ? tmem.getBlockM() / 2 : tmem.getBlockM(),
-          dim == 1 ? tmem.getBlockN() / 2 : tmem.getBlockN(),
-          tmem.getColStride(), tmem.getCTASplitM(), tmem.getCTASplitN(),
-          tmem.getTwoCTAs());
-      auto newType = MemDescType::get(shape, retType.getElementType(),
-                                      accEncoding, retType.getMemorySpace(),
-                                      retType.getMutableMemory());
-
-      auto newDistributedEncoding =
-          nvidia_gpu::getDefaultLayoutForTmemLdSt(retType, numWarps, CTALayout);
-      auto newAccType = RankedTensorType::get(
-          srcTy.getShape(), srcTy.getElementType(), newDistributedEncoding);
-      auto cvtOp = builder.createWithAsyncTaskIds<ConvertLayoutOp>(
-          op->getLoc(), newAccType,
-          mappings.lookupOrNull(tmemAllocOp.getSrc()));
-
-      // replace tmemAllocOp with alloc, where the src is cvtOp.
-      auto alloc =
-          builder.createWithAsyncTaskIds<triton::nvidia_gpu::TMEMAllocOp>(
-              op->getLoc(), newType, cvtOp);
-
-      auto v = tmemAllocOp->getResult(0);
-      auto newV = alloc->getResult(0);
-      mappings.map(v, newV);
-      reverseMappings.map(newV, v);
-      newOp = alloc;
-    } else
-      newOp = cloneAndSetResultType(op);
   } else if (auto constOp = dyn_cast<arith::ConstantOp>(op)) {
     builder.setInsertionPoint(op);
     auto valAttr = cast<DenseElementsAttr>(constOp.getValueAttr());
@@ -1039,7 +915,7 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
     }
   } else if (auto tensorDescOp = dyn_cast<MakeTensorDescOp>(op)) {
     newOp = cloneAndSetResultType(op);
-  } else if (auto tensorDescOp = dyn_cast<ttng::ReinterpretTensorDescOp>(op)) {
+  } else if (auto tensorDescOp = dyn_cast<mlir::triton::ppu_gpu::ReinterpretTensorDescOp>(op)) {
     newOp = cloneAndSetResultType(op);
   } else if (isa<TransOp, MemDescTransOp>(op)) {
     sliceOp(op->getOperand(0), offset, mappings, reverseMappings,
@@ -1067,7 +943,7 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
     newV.setType(newType);
     mappings.map(v, newV);
     reverseMappings.map(newV, v);
-  } else if (isa<ppu_gpu::WarpGroupDotOp, nvidia_gpu::TCGen5MMAOp>(op)) {
+  } else if (isa<ppu_gpu::WarpGroupDotOp>(op)) {
     assert(partitionScheme.dotPartitionOperand.contains(op) &&
            "no operand info");
     unsigned opndIndx = partitionScheme.dotPartitionOperand[op];
@@ -1085,8 +961,6 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
     Value accumulator;
     if (auto dotOp = dyn_cast<ppu_gpu::WarpGroupDotOp>(op)) {
       accumulator = dotOp.getC();
-    } else if (auto dotOp = dyn_cast<nvidia_gpu::TCGen5MMAOp>(op)) {
-      accumulator = dotOp.getD();
     }
     sliceOp(accumulator, offset, mappings, reverseMappings, partitionScheme);
     newOp = cloneAndSetResultType(op);
@@ -1394,7 +1268,7 @@ bool doDataPartition(triton::FuncOp &funcOp, unsigned numConsumerGroups) {
 } // namespace ppu
 
 #define GEN_PASS_DEF_PPUGPUTESTWSDATAPARTITION
-#include "ppu/hopper/include/Transforms/Passes.h.inc"
+#include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 class PPUGPUTestWSDataPartitionPass
     : public impl::PPUGPUTestWSDataPartitionBase<

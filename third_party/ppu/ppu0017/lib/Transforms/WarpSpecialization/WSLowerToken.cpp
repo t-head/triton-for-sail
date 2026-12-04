@@ -35,13 +35,13 @@
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
+#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "llvm/ADT/STLExtras.h"
 
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
-namespace ttng = ::mlir::triton::nvidia_gpu;
-namespace ttnvws = ::mlir::triton::ppuws;
+namespace ttpg = ::mlir::triton::ppu_gpu;
+namespace ttppuws = ::mlir::triton::ppuws;
 namespace mlir {
 namespace ppu {
 
@@ -50,18 +50,18 @@ namespace ppu {
 #define LDBG(X) LLVM_DEBUG(DBGS() << X << "\n")
 
 // Lower to use GetCanonicalWarpIdOp.
-// In Hopper, each task is a warpgroup consisting of 4 warps.
+// In PPU0017, each task is a warpgroup consisting of 4 warps.
 static const int WARPS_PER_TASK = 4;
 static const int THREADS_PER_TASK = 128;
 
 Value getMBarrierPhaseBit(OpBuilder &builder, Operation *op,
                           bool emptyBarrier) {
   auto loc = op->getLoc();
-  assert(isa<ttnvws::ProducerAcquireOp>(op) || isa<ttnvws::ConsumerWaitOp>(op));
+  assert(isa<ttppuws::ProducerAcquireOp>(op) || isa<ttppuws::ConsumerWaitOp>(op));
   Value curPhase;
-  if (auto acq = dyn_cast<ttnvws::ProducerAcquireOp>(op))
+  if (auto acq = dyn_cast<ttppuws::ProducerAcquireOp>(op))
     curPhase = acq.getPhase();
-  else if (auto wait = dyn_cast<ttnvws::ConsumerWaitOp>(op))
+  else if (auto wait = dyn_cast<ttppuws::ConsumerWaitOp>(op))
     curPhase = wait.getPhase();
   if (emptyBarrier) {
     // curPhase = curPhase xor True for emptyBarrier.
@@ -72,27 +72,27 @@ Value getMBarrierPhaseBit(OpBuilder &builder, Operation *op,
   return curPhase;
 }
 
-void processProducerAcquireOp(OpBuilder &builder, ttnvws::ProducerAcquireOp op,
+void processProducerAcquireOp(OpBuilder &builder, ttppuws::ProducerAcquireOp op,
                               Value bufferEmpty) {
   auto loc = op.getLoc();
   Value phase = getMBarrierPhaseBit(builder, op, true);
   auto i32Ty = builder.getIntegerType(32);
   phase = arith::ExtUIOp::create(builder, loc, i32Ty, phase);
-  auto waitOp = ttng::WaitBarrierOp::create(builder, loc, bufferEmpty, phase);
+  auto waitOp = ttpg::WaitBarrierOp::create(builder, loc, bufferEmpty, phase);
   assert(op.getOperation()->hasAttr("async_task_id"));
   setAsyncTaskIds(waitOp, getAsyncTaskIds(op.getOperation()));
 }
 
-void processProducerCommitOp(OpBuilder &builder, ttnvws::ProducerCommitOp op,
-                             Value bufferFull, ttnvws::TokenLoadType loadType,
+void processProducerCommitOp(OpBuilder &builder, ttppuws::ProducerCommitOp op,
+                             Value bufferFull, ttppuws::TokenLoadType loadType,
                              unsigned fullCnt) {
   auto loc = op.getLoc();
-  ttng::ArriveBarrierOp arriveOp;
+  ttpg::ArriveBarrierOp arriveOp;
 
-  if (loadType == ttnvws::TokenLoadType::TMALoadOp) {
+  if (loadType == ttppuws::TokenLoadType::TMALoadOp) {
     // Get the count from the barriers: trace the local_alloc for the barrier
     // then find the count from init_barrier
-    arriveOp = ttng::ArriveBarrierOp::create(builder, loc, bufferFull, fullCnt);
+    arriveOp = ttpg::ArriveBarrierOp::create(builder, loc, bufferFull, fullCnt);
   } else {
     assert(false);
   }
@@ -101,23 +101,23 @@ void processProducerCommitOp(OpBuilder &builder, ttnvws::ProducerCommitOp op,
   setAsyncTaskIds(arriveOp, getAsyncTaskIds(op.getOperation()));
 }
 
-void processConsumerWaitOp(OpBuilder &builder, ttnvws::ConsumerWaitOp op,
+void processConsumerWaitOp(OpBuilder &builder, ttppuws::ConsumerWaitOp op,
                            Value bufferFull) {
   auto loc = op.getLoc();
   Value phase = getMBarrierPhaseBit(builder, op, false);
   auto i32Ty = builder.getIntegerType(32);
   phase = arith::ExtUIOp::create(builder, loc, i32Ty, phase);
-  auto waitOp = ttng::WaitBarrierOp::create(builder, loc, bufferFull, phase);
+  auto waitOp = ttpg::WaitBarrierOp::create(builder, loc, bufferFull, phase);
   assert(op.getOperation()->hasAttr("async_task_id"));
   setAsyncTaskIds(waitOp, getAsyncTaskIds(op.getOperation()));
 }
 
-void processConsumerReleaseOp(OpBuilder &builder, ttnvws::ConsumerReleaseOp op,
+void processConsumerReleaseOp(OpBuilder &builder, ttppuws::ConsumerReleaseOp op,
                               Value bufferEmpty, int numCTAs,
                               unsigned emptyCnt) {
   auto loc = op.getLoc();
   auto arriveOp =
-      ttng::ArriveBarrierOp::create(builder, loc, bufferEmpty, emptyCnt);
+      ttpg::ArriveBarrierOp::create(builder, loc, bufferEmpty, emptyCnt);
   assert(op.getOperation()->hasAttr("async_task_id"));
   setAsyncTaskIds(arriveOp, getAsyncTaskIds(op.getOperation()));
 }
@@ -129,8 +129,8 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
   DenseSet<Operation *> warpSpecOps;
   DenseMap<Operation *, Value> tokenToFull;
   DenseMap<Operation *, Value> tokenToEmpty;
-  parentOp->walk([&](ttnvws::CreateTokenOp createTokenOp) {
-    ttnvws::TokenLoadType loadType = createTokenOp.getLoadType();
+  parentOp->walk([&](ttppuws::CreateTokenOp createTokenOp) {
+    ttppuws::TokenLoadType loadType = createTokenOp.getLoadType();
     MLIRContext *context = createTokenOp.getContext();
     OpBuilder builder(createTokenOp);
     Location loc = createTokenOp.getLoc();
@@ -156,7 +156,7 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
     tokenToEmpty[createTokenOp.getOperation()] = bufferEmptyArray;
 
     unsigned bufferFullCount =
-        loadType == ttnvws::TokenLoadType::TMALoadOp ? 1 : THREADS_PER_TASK;
+        loadType == ttppuws::TokenLoadType::TMALoadOp ? 1 : THREADS_PER_TASK;
     unsigned bufferEmptyCount = THREADS_PER_TASK;
     for (unsigned i = 0; i < createTokenOp.getNumBuffers(); i++) {
       Value idx = arith::ConstantIntOp::create(builder, loc, i, 32);
@@ -164,12 +164,12 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
           builder, loc, singleBarrierMemDescType, bufferFullArray, idx);
       // EmptyView is used for ConsumerRelease and ProducerAcquire.
       // FullView is for ConsumerWait and ProducerCommit.
-      ttng::InitBarrierOp::create(builder, loc, barrierFullView,
+      ttpg::InitBarrierOp::create(builder, loc, barrierFullView,
                                   bufferFullCount);
 
       Value barrierEmptyView = ttg::MemDescIndexOp::create(
           builder, loc, singleBarrierMemDescType, bufferEmptyArray, idx);
-      ttng::InitBarrierOp::create(builder, loc, barrierEmptyView,
+      ttpg::InitBarrierOp::create(builder, loc, barrierEmptyView,
                                   bufferEmptyCount);
     }
 
@@ -191,7 +191,7 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
       // Here builder is at the user, make sure usage of values outside of
       // warp_specialize is via capture if user is in a partition region.
       // We need bufferFullArray and bufferEmptyArray.
-      if (auto op = dyn_cast<ttnvws::ProducerAcquireOp>(user)) {
+      if (auto op = dyn_cast<ttppuws::ProducerAcquireOp>(user)) {
         Value bufferEmpty = extractBufferEmpty(loc, op.getIdx());
         auto pOp = user->getParentOp();
         assert(user->hasAttr("async_task_id"));
@@ -199,7 +199,7 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
         processProducerAcquireOp(builder, op, bufferEmpty);
         deprecatedOps.push_back(user);
         return true;
-      } else if (auto op = dyn_cast<ttnvws::ProducerCommitOp>(user)) {
+      } else if (auto op = dyn_cast<ttppuws::ProducerCommitOp>(user)) {
         Value bufferFull = extractBufferFull(loc, op.getIdx());
         assert(user->hasAttr("async_task_id"));
         setAsyncTaskIds(bufferFull.getDefiningOp(), getAsyncTaskIds(user));
@@ -207,14 +207,14 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
                                 bufferFullCount);
         deprecatedOps.push_back(user);
         return true;
-      } else if (auto op = dyn_cast<ttnvws::ConsumerWaitOp>(user)) {
+      } else if (auto op = dyn_cast<ttppuws::ConsumerWaitOp>(user)) {
         Value bufferFull = extractBufferFull(loc, op.getIdx());
         assert(user->hasAttr("async_task_id"));
         setAsyncTaskIds(bufferFull.getDefiningOp(), getAsyncTaskIds(user));
         processConsumerWaitOp(builder, op, bufferFull);
         deprecatedOps.push_back(user);
         return true;
-      } else if (auto op = dyn_cast<ttnvws::ConsumerReleaseOp>(user)) {
+      } else if (auto op = dyn_cast<ttppuws::ConsumerReleaseOp>(user)) {
         Value bufferEmpty = extractBufferEmpty(loc, op.getIdx());
         assert(user->hasAttr("async_task_id"));
         setAsyncTaskIds(bufferEmpty.getDefiningOp(), getAsyncTaskIds(user));
@@ -272,7 +272,7 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
       op->dump();
     });
     ++tokenRemoval;
-    if (auto tokenOp = dyn_cast<ttnvws::CreateTokenOp>(op)) {
+    if (auto tokenOp = dyn_cast<ttppuws::CreateTokenOp>(op)) {
       // Check to see if it is used by warpSpec. If yes, eraseOperand and
       // eraseArgument.
       for (OpOperand &use : llvm::make_early_inc_range(tokenOp->getUses())) {
