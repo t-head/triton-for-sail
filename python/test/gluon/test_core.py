@@ -2694,7 +2694,8 @@ def test_ppu_aiu_load(BM, BN, num_warps, dtype):
         offs_n = pid_n * BN + ttgl.arange(0, BN, layout=ttgl.SliceLayout(0, out_lay))[None, :]
         ttgl.store(out_ptr + offs_m * N + offs_n, val)
 
-    kernel[(M // BM, N // BN)](a, out, M, N, BM, BN, aiu_lay, ttgl_dtype, root_shape, version_major, num_warps=num_warps)
+    kernel[(M // BM, N // BN)](a, out, M, N, BM, BN, aiu_lay, ttgl_dtype, root_shape, version_major,
+                               num_warps=num_warps)
     torch.testing.assert_close(out, a)
 
 
@@ -2708,8 +2709,8 @@ def test_ppu_shared_linear_writer_reader_combinations(aiu_writer, read_rows, rea
     shared, root_shape = ppu0015.aiu.get_default_layout(1, [16, 16], 16)
 
     @gluon.jit
-    def kernel(src, dst, SHARED: ttgl.constexpr, ROOT: ttgl.constexpr, AIU: ttgl.constexpr,
-               ROWS: ttgl.constexpr, COLS: ttgl.constexpr, OPERAND: ttgl.constexpr):
+    def kernel(src, dst, SHARED: ttgl.constexpr, ROOT: ttgl.constexpr, AIU: ttgl.constexpr, ROWS: ttgl.constexpr,
+               COLS: ttgl.constexpr, OPERAND: ttgl.constexpr):
         blocked: ttgl.constexpr = ttgl.BlockedLayout([1, 2], [4, 8], [1, 1], [1, 0])
         smem = ttgl.allocate_shared_memory(ttgl.float16, ROOT, SHARED)
         smem = smem.slice(0, 16, 0).slice(0, 16, 1)
@@ -2722,16 +2723,16 @@ def test_ppu_shared_linear_writer_reader_combinations(aiu_writer, read_rows, rea
         ppu0015.async_copy.commit_group()
         ppu0015.async_copy.wait_group(0)
         view = smem.slice(0, ROWS, 0).slice(0, COLS, 1)
-        mma: ttgl.constexpr = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[1, 1],
-                                                     instr_shape=[16, 16], vec_size=2)
+        mma: ttgl.constexpr = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[1, 1], instr_shape=[16, 16],
+                                                      vec_size=2)
         dot: ttgl.constexpr = ttgl.DotOperandLayout(parent=mma, operand_index=OPERAND, k_width=2)
         values = ttgl.convert_layout(view.load(dot), blocked)
         r = ttgl.arange(0, ROWS, layout=ttgl.SliceLayout(1, blocked))[:, None]
         c = ttgl.arange(0, COLS, layout=ttgl.SliceLayout(0, blocked))[None, :]
         ttgl.store(dst + r * COLS + c, values)
 
-    compiled = kernel[(1,)](source, output, shared, root_shape, aiu_writer, read_rows, read_cols,
-                            operand_index, num_warps=1)
+    compiled = kernel[(1, )](source, output, shared, root_shape, aiu_writer, read_rows, read_cols, operand_index,
+                             num_warps=1)
     torch.testing.assert_close(output, source[:read_rows, :read_cols], atol=0, rtol=0)
     assert "#ttg.ppu_aiu_shared" not in compiled.asm["ttgir"]
     assert "#ttg.swizzled_shared" not in compiled.asm["ttgir"]
@@ -2752,9 +2753,8 @@ def test_ppu_shared_linear_fp32_transpose(panel, operand_index, origin):
     shared, root = ppu0015.aiu.get_default_layout(1, [rows, cols], 32, order=shared_order)
 
     @gluon.jit
-    def kernel(src, dst, SHARED: ttgl.constexpr, ROOT: ttgl.constexpr, ROWS: ttgl.constexpr,
-               COLS: ttgl.constexpr, READ_ROWS: ttgl.constexpr, READ_COLS: ttgl.constexpr,
-               OPERAND: ttgl.constexpr, ORIGIN: ttgl.constexpr):
+    def kernel(src, dst, SHARED: ttgl.constexpr, ROOT: ttgl.constexpr, ROWS: ttgl.constexpr, COLS: ttgl.constexpr,
+               READ_ROWS: ttgl.constexpr, READ_COLS: ttgl.constexpr, OPERAND: ttgl.constexpr, ORIGIN: ttgl.constexpr):
         blocked: ttgl.constexpr = ttgl.BlockedLayout([1, 2], [4, 8], [1, 1], [1, 0])
         smem = ttgl.allocate_shared_memory(ttgl.float32, ROOT, SHARED)
         r = ttgl.arange(0, ROWS, layout=ttgl.SliceLayout(1, blocked))[:, None]
@@ -2766,18 +2766,18 @@ def test_ppu_shared_linear_fp32_transpose(panel, operand_index, origin):
             view = smem.slice(0, READ_ROWS, 0).slice(ORIGIN, READ_COLS, 1)
         else:
             view = smem.slice(ORIGIN, READ_ROWS, 0).slice(0, READ_COLS, 1)
-        mma: ttgl.constexpr = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[1, 1],
-                                                     instr_shape=[16, 16], vec_size=2)
+        mma: ttgl.constexpr = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[1, 1], instr_shape=[16, 16],
+                                                      vec_size=2)
         dot: ttgl.constexpr = ttgl.DotOperandLayout(parent=mma, operand_index=OPERAND, k_width=1)
         values = ttgl.convert_layout(view.load(dot), blocked)
         r = ttgl.arange(0, READ_ROWS, layout=ttgl.SliceLayout(1, blocked))[:, None]
         c = ttgl.arange(0, READ_COLS, layout=ttgl.SliceLayout(0, blocked))[None, :]
         ttgl.store(dst + r * READ_COLS + c, values)
 
-    compiled = kernel[(1,)](source, output, shared, root, rows, cols, read_rows, read_cols,
-                            operand_index, origin, num_warps=1)
-    expected = source[:read_rows, origin:origin + read_cols] if operand_index == 0 else source[
-        origin:origin + read_rows, :read_cols]
+    compiled = kernel[(1, )](source, output, shared, root, rows, cols, read_rows, read_cols, operand_index, origin,
+                             num_warps=1)
+    expected = source[:read_rows, origin:origin + read_cols] if operand_index == 0 else source[origin:origin +
+                                                                                               read_rows, :read_cols]
     torch.testing.assert_close(output, expected, atol=0, rtol=0)
     assert "ppu.ldmatrix.swzl.sync.bulk.tensor.m8n8.x2.trans.b32" in compiled.asm["llir"]
 
@@ -2847,8 +2847,8 @@ def _ppu_gemm_consume(read_idx, sa, sb, acc, a_op_lay: ttgl.constexpr, b_op_lay:
 def _ppu_gemm_pipelined_kernel(a_ptr, b_ptr, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr, K: ttgl.constexpr,
                                BM: ttgl.constexpr, BN: ttgl.constexpr, BK: ttgl.constexpr, NB: ttgl.constexpr,
                                ACC0: ttgl.constexpr, aiu_a: ttgl.constexpr, aiu_b: ttgl.constexpr, DT: ttgl.constexpr,
-                               out_lay: ttgl.constexpr, VERSION: ttgl.constexpr,
-                               ROOT_A: ttgl.constexpr = None, ROOT_B: ttgl.constexpr = None):
+                               out_lay: ttgl.constexpr, VERSION: ttgl.constexpr, ROOT_A: ttgl.constexpr = None,
+                               ROOT_B: ttgl.constexpr = None):
     num_warps: ttgl.constexpr = ttgl.num_warps()
     pid_m = ttgl.program_id(0)
     pid_n = ttgl.program_id(1)
@@ -2905,9 +2905,8 @@ def test_ppu_aiu_mma_pipelined(dtype, BK, num_k_tiles, num_buffers):
     torch.testing.assert_close(out, a.float() @ b.float() + acc0, rtol=1e-2, atol=1e-2)
 
 
-@pytest.mark.parametrize("version, target, BK", [(1, GPUTarget("cuda", 80, 32), 32),
-                                                (2, GPUTarget("cuda", 89, 32), 32),
-                                                (2, GPUTarget("cuda", 89, 32), 16)])
+@pytest.mark.parametrize("version, target, BK", [(1, GPUTarget("cuda", 80, 32), 32), (2, GPUTarget("cuda", 89, 32), 32),
+                                                 (2, GPUTarget("cuda", 89, 32), 16)])
 def test_ppu_aiu_mma_pipelined_compile(version, target, BK, fresh_triton_cache):
     M, N, BM, BN, NB = 128, 128, 64, 64, 2
     K = BK * 4

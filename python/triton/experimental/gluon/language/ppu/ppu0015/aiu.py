@@ -15,8 +15,9 @@ def get_default_layout(num_warps, shape, element_bitwidth, order=None, cga_layou
     order = [_unwrap_if_constexpr(o) for o in order]
     cga_layout = _unwrap_if_constexpr(cga_layout)
     cga_layout = [[_unwrap_if_constexpr(v) for v in _unwrap_if_constexpr(basis)] for basis in cga_layout or []]
-    offset_bases, block_bases, alignment, root_shape = compute_aiu_shared_layout(
-        _unwrap_if_constexpr(num_warps), shape, _unwrap_if_constexpr(element_bitwidth), order, cga_layout)
+    offset_bases, block_bases, alignment, root_shape = compute_aiu_shared_layout(_unwrap_if_constexpr(num_warps), shape,
+                                                                                 _unwrap_if_constexpr(element_bitwidth),
+                                                                                 order, cga_layout)
     return SharedLinearLayout(offset_bases, block_bases, alignment), tuple(root_shape)
 
 

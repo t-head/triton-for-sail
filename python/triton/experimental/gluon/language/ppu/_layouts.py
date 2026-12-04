@@ -103,7 +103,6 @@ class PPUAIUSharedLayout(SharedLayout):
         super().__setattr__("cga_layout", _unwrap_if_constexpr(self.cga_layout))
         super().__setattr__("k_offset", _unwrap_if_constexpr(self.k_offset))
 
-
         if self.version_major != 1:
             raise ValueError("PPUAIUSharedLayout only supports version_major=1; "
                              "for version 2 use ppu0015.aiu.get_default_layout")
