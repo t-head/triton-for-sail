@@ -1978,8 +1978,8 @@ class _block_ptr:
         checked_dims = _canonicalize_block_ptr_boundary_check(boundary_check, len(self.block_shape))
         if self._is_aiu.value and not checked_dims and padding_option == "" and not volatile:
             result_type = block_type(self.base.type.element_ty, self._tile_shape())
-            return _semantic.aiu_load(self.base, self.offsets, self.shape, self.order, cache_modifier, eviction_policy,
-                                      result_type)
+            return _semantic.aiu_load(self.base, self.offsets, self.shape, self.strides, self.order, cache_modifier,
+                                      eviction_policy, result_type)
         ptrs, mask = self._materialize(boundary_check, _semantic=_semantic)
 
         if padding_option == "":
@@ -2669,18 +2669,23 @@ def store_tensor_descriptor(desc: tensor_descriptor_base, offsets: Sequence[cons
 
 @builtin
 def aiu_load(pointer, offsets=(0, 0), block_shape=(0, 0), shape=(0, 0), dtype=void, order=(1, 0), _semantic=None):
+    """Load a 2D AIU tile; dynamic strides must satisfy the target's layout constraints."""
     if _is_block_ptr(pointer):
         offsets = pointer.offsets
         block_shape = pointer.block_shape
         shape = pointer.shape
         dtype = pointer.base.type.element_ty
         order = pointer.order
+        strides = pointer.strides
         pointer = pointer.base
+    else:
+        strides = [1, 1]
+        strides[_unwrap_if_constexpr(order[1])] = shape[_unwrap_if_constexpr(order[0])]
 
     dtype = _unwrap_if_constexpr(dtype)
     block_shape = _unwrap_shape(block_shape)
     result_type = block_type(dtype, block_shape)
-    return _semantic.aiu_load(pointer, offsets, shape, order, "", "", result_type)
+    return _semantic.aiu_load(pointer, offsets, shape, strides, order, "", "", result_type)
 
 
 @_tensor_member_fn

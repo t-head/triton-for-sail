@@ -65,6 +65,7 @@ def AsyncAIUCopyGlobalToLocalOp : TT_PPUGPU_Op<"async_aiu_copy_global_to_local",
     Arg<TT_PtrType, "", [MemRead<GlobalMemory>]>:$src,
     Variadic<I32>:$coord,
     Variadic<I64>:$shape,
+    Variadic<I64>:$strides,
     Arg<TTG_MemDescType, "", GenericSharedWrite>:$result,
     DefaultValuedAttr<TT_CacheModifierAttr, "triton::CacheModifier::NONE">:$cache,
     DefaultValuedAttr<TT_EvictionPolicyAttr, "triton::EvictionPolicy::NORMAL">:$evict,
@@ -80,7 +81,7 @@ def AsyncAIUCopyGlobalToLocalOp : TT_PPUGPU_Op<"async_aiu_copy_global_to_local",
   // Note there are no commas between other, cacheModifier, and evictionPolicy,
   // due to limitations in MLIR's asm parser.
   let assemblyFormat = [{
-    $src `[` $coord `]` `[` $shape `]` $result
+    $src `[` $coord `]` `[` $shape `]` `[` $strides `]` $result
     oilist(`cacheModifier` `=` $cache | `evictionPolicy` `=` $evict)
     attr-dict `:` type($src) `->` type($result)
   }];
