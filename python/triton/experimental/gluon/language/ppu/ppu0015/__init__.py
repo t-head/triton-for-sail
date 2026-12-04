@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from ..._core import builtin, _unwrap_if_constexpr
 from .. import _ops
-from ..ppu0010 import aiu, async_copy, mbarrier
+from ..ppu0010 import async_copy, mbarrier
+from . import aiu
 
 __all__ = ["aiu", "async_copy", "mbarrier", "mma_v2", "mma_scaled"]
 

@@ -204,6 +204,40 @@ struct ConvertTritonGPUToLLVMPPU
     MLIRContext *context = &getContext();
     ModuleOp mod = getOperation();
     TargetInfo targetInfo(computeCapability);
+    if (computeCapability == 89) {
+      bool invalidSharedLayout = false;
+      auto checkType = [&](Type type, Operation *owner) {
+        auto mem = dyn_cast<triton::gpu::MemDescType>(type);
+        if (mem &&
+            isa<triton::gpu::SharedMemorySpaceAttr>(mem.getMemorySpace()) &&
+            !isa<triton::gpu::SharedLinearEncodingAttr>(mem.getEncoding()) &&
+            !triton::gpu::isPaddedEncoding(mem.getEncoding())) {
+          owner->emitError("PPU0015 TSM must be canonicalized to SharedLinear "
+                           "before LLVM lowering");
+          invalidSharedLayout = true;
+        }
+      };
+      mod.walk([&](Operation *op) {
+        for (Type type : op->getOperandTypes())
+          checkType(type, op);
+        for (Type type : op->getResultTypes())
+          checkType(type, op);
+        for (Region &region : op->getRegions())
+          for (Block &block : region)
+            for (BlockArgument arg : block.getArguments())
+              checkType(arg.getType(), op);
+        if (auto function = dyn_cast<triton::FuncOp>(op)) {
+          for (Type type : function.getFunctionType().getInputs())
+            checkType(type, op);
+          for (Type type : function.getFunctionType().getResults())
+            checkType(type, op);
+        }
+      });
+      if (invalidSharedLayout) {
+        signalPassFailure();
+        return;
+      }
+    }
 
     // Allocate shared memory and set barrier
     ModuleAllocation allocation(

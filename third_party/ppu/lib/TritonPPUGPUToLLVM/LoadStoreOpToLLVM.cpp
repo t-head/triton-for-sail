@@ -29,6 +29,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/TypeUtilities.h"
 
+#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "TritonPPUGPUToLLVM/TIXAsmFormat.h"
 
 #include "Dialect/TritonPPUGPU/IR/Dialect.h"
@@ -552,8 +553,13 @@ struct StoreOpConversion : public ConvertOpToLLVMPattern<triton::StoreOp>,
 
 struct AsyncAIUCopyGlobalToLocalOpConversion
     : public ConvertOpToLLVMPattern<
-          triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp> {
-  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+          triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp>,
+      public LoadStoreConversionBase {
+  AsyncAIUCopyGlobalToLocalOpConversion(
+      LLVMTypeConverter &converter, const ppu::TargetInfo &targetInfo,
+      ModuleAxisInfoAnalysis &axisAnalysisPass, PatternBenefit benefit)
+      : ConvertOpToLLVMPattern(converter, benefit),
+        LoadStoreConversionBase(targetInfo, axisAnalysisPass) {}
 
   LogicalResult
   PPUAIUV1Conversion(triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp op,
@@ -696,41 +702,42 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
   PPUAIUV2Conversion(triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp op,
                      OpAdaptor adaptor,
                      ConversionPatternRewriter &rewriter) const {
+    auto tensorType = op.getResult().getType();
+    int numWarps = ttg::lookupNumWarps(op);
+    if (numWarps <= 0 || op.getShape().size() != 2 || op.getCoord().size() != 2)
+      return rewriter.notifyMatchFailure(op,
+                                         "PPU0015 AIU copy requires a 2D tile");
+    auto strategy = LLVM::PPU::getPPU0015AIUCopyStrategy(tensorType, numWarps);
+    if (failed(strategy))
+      return rewriter.notifyMatchFailure(
+          op,
+          "PPU0015 AIU default copy plan does not match the physical shared "
+          "layout or is unsupported");
+    auto order = ttg::getOrder(tensorType);
+    auto &aiuLoad = *strategy;
+
     auto loc = op.getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
-    Type llvmElemTy =
-        typeConverter->convertType(op.getResult().getType().getElementType());
-
+    Type llvmElemTy = typeConverter->convertType(tensorType.getElementType());
     auto dstMemObj = LLVM::getSharedMemoryObjectFromStruct(
         loc, adaptor.getResult(), llvmElemTy, rewriter);
+    Value dstBase = dstMemObj.getShmemAffineBase(loc, rewriter, tensorType);
     auto voidTy = void_ty(op->getContext());
 
-    auto mod = op->getParentOfType<ModuleOp>();
-    int numWarps = ttg::lookupNumWarps(op);
-    int warpSize = ttg::TritonGPUDialect::getThreadsPerWarp(mod);
     Value warpID = mlir::triton::gpu::WarpIdOp::create(
         rewriter, loc, /*omitUniformHint=*/false);
     warpID = LLVM::PPU::toUniformB32(loc, rewriter, warpID);
 
     int elementSizeInBytes =
-        op.getResult().getType().getElementType().getIntOrFloatBitWidth() / 8;
-    int totalNumElements = product(op.getResult().getType().getShape());
-    int64_t size = totalNumElements * elementSizeInBytes;
+        tensorType.getElementType().getIntOrFloatBitWidth() / 8;
     int rank = op.getCoord().size();
 
-    /* AIU splite strategy
-     */
-    auto tensorType = op.getResult().getType();
-    auto resSharedLayout =
-        cast<ttg::PPUAIUSharedEncodingAttr>(tensorType.getEncoding());
-    auto aiuLoad = resSharedLayout.getAIUStrategy();
     unsigned cubeCElems = aiuLoad[0];
     unsigned cubeWElems = aiuLoad[1];
     unsigned swizzledBytes = aiuLoad[4];
     unsigned swizzledElems = swizzledBytes / elementSizeInBytes;
+    // The checked physical layout enforces the supported narrow-panel policy.
     unsigned aiuFactor = swizzledElems / cubeCElems;
-    assert((cubeCElems == 32 / elementSizeInBytes && aiuFactor == 2) ||
-           (cubeCElems != 32 / elementSizeInBytes && aiuFactor == 1));
     unsigned cubeElems = cubeWElems * cubeCElems * aiuFactor;
 
     unsigned warpCopyC = aiuLoad[2];
@@ -743,7 +750,6 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       swizzledMode = b.i32_val(1);
     }
 
-    auto order = resSharedLayout.getOrder();
     auto tileShape = tensorType.getShape();
     size_t tRank = tileShape.size();
     unsigned tileC = tileShape[tRank - 1];
@@ -823,8 +829,7 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       Value shMemOffsetCopies = b.i32_val(CopyElemsPerCTA * copyIdx);
       Value shMemOffsetWarps = b.mul(warpID, b.i32_val(cubeElems));
       Value shMemOffset = b.add(shMemOffsetCopies, shMemOffsetWarps);
-      Value shMemPtr =
-          b.gep(elemPtrTy, llvmElemTy, dstMemObj.getBase(), shMemOffset);
+      Value shMemPtr = b.gep(elemPtrTy, llvmElemTy, dstBase, shMemOffset);
 
       if (isNeedPred) {
         operands.push_back(tixBuilderAIU.newOperand(pred, "b"));
@@ -866,20 +871,19 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
            "cache modifiers not supported yet.");
     assert(op.getEvict() == triton::EvictionPolicy::NORMAL &&
            "eviction policy not supported yet.");
-    auto tensorType = op.getResult().getType();
-    if (auto resSharedLayout =
-            dyn_cast<ttg::PPUAIUSharedEncodingAttr>(tensorType.getEncoding())) {
-      if (resSharedLayout.isPPU0010()) {
-        return PPUAIUV1Conversion(op, adaptor, rewriter);
-      } else if (resSharedLayout.isPPU0015()) {
-        return PPUAIUV2Conversion(op, adaptor, rewriter);
-      } else {
-        assert(false && "Unsuppored AIU Load");
+    auto encoding = op.getResult().getType().getEncoding();
+    int computeCapability = targetInfo.getComputeCapability();
+    if (computeCapability == 89 && isa<ttg::SharedLinearEncodingAttr>(encoding))
+      return PPUAIUV2Conversion(op, adaptor, rewriter);
+    if (computeCapability == 80) {
+      if (auto shared = dyn_cast<ttg::PPUAIUSharedEncodingAttr>(encoding)) {
+        if (shared.isPPU0010())
+          return PPUAIUV1Conversion(op, adaptor, rewriter);
       }
-    } else {
-      assert(false && "Unsupported AIU shared layout");
     }
-    return failure();
+    return rewriter.notifyMatchFailure(
+        op, "AIU copy requires SharedLinear on cc89 or PPU0010 AIU shared "
+            "encoding on cc80");
   }
 };
 
@@ -1524,7 +1528,8 @@ void mlir::triton::ppu::populateLoadStoreOpToLLVMPatterns(
                                       axisInfoAnalysis, benefit);
   patterns.add<LoadOpConversion, StoreOpConversion>(
       typeConverter, targetInfo, computeCapability, axisInfoAnalysis, benefit);
-  patterns.add<AsyncAIUCopyGlobalToLocalOpConversion>(typeConverter, benefit);
+  patterns.add<AsyncAIUCopyGlobalToLocalOpConversion>(
+      typeConverter, targetInfo, axisInfoAnalysis, benefit);
   patterns.add<AsyncCommitGroupOpConversion, AsyncWaitOpConversion>(
       typeConverter, benefit);
 }

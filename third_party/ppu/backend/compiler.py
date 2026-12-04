@@ -348,6 +348,8 @@ class PPUBackend(BaseBackend):
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
 
+        if capability == 89:
+            ppu.passes.ttgpuir.add_canonicalize_shared_layouts(pm)
         pm.run(mod, 'make_ttgir')
         metadata["tensordesc_meta"] = mod.get_tensordesc_metadata()
         return mod
@@ -374,6 +376,8 @@ class PPUBackend(BaseBackend):
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
 
+        if capability == 89:
+            ppu.passes.ttgpuir.add_canonicalize_shared_layouts(pm)
         pm.run(mod, 'gluon_to_ttgir')
         metadata["tensordesc_meta"] = mod.get_tensordesc_metadata()
         return mod

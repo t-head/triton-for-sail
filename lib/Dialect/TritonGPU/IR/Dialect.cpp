@@ -1693,10 +1693,6 @@ bool PPUAIUSharedEncodingAttr::isPPU0010() const {
   return getVersionMajor() == 1;
 }
 
-bool PPUAIUSharedEncodingAttr::isPPU0015() const {
-  return getVersionMajor() == 2;
-}
-
 Attribute PPUAIUSharedEncodingAttr::parse(AsmParser &parser, Type type) {
   if (parser.parseLess().failed())
     return {};

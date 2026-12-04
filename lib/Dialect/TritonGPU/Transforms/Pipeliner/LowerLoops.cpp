@@ -154,6 +154,61 @@ static Value createAlloc(scf::ForOp &forOp, Operation *loadOp,
       loadOp->getLoc(), sharedEnc, distance);
 }
 
+static TypedValue<ttg::MemDescType>
+getLogicalView(OpBuilder &builder, TypedValue<ttg::MemDescType> root,
+               RankedTensorType tensorType) {
+  auto rootType = root.getType();
+  if (rootType.getShape() == tensorType.getShape())
+    return root;
+  auto viewType = ttg::MemDescType::get(
+      tensorType.getShape(), rootType.getElementType(), rootType.getEncoding(),
+      rootType.getMemorySpace(), rootType.getMutableMemory(),
+      rootType.getAllocShape());
+  return ttg::MemDescSubsliceOp::create(
+      builder, root.getLoc(), viewType, root,
+      SmallVector<int32_t>(tensorType.getRank(), 0));
+}
+
+static bool replacePPU0015LoadUses(OpBuilder &builder, OpResult load,
+                                   TypedValue<ttg::MemDescType> view,
+                                   TypedValue<ttg::AsyncTokenType> token = {}) {
+  auto module = load.getOwner()->getParentOfType<ModuleOp>();
+  auto target = module->getAttrOfType<StringAttr>(ttg::AttrTargetName);
+  if (!target || target.getValue() != "ppu:89")
+    return false;
+
+  SmallVector<ttg::LocalAllocOp> allocsToErase;
+  for (Operation *user : load.getUsers()) {
+    auto alloc = dyn_cast<ttg::LocalAllocOp>(user);
+    if (!alloc)
+      continue;
+    bool directLoads =
+        alloc.getType().getShape() == view.getType().getShape() &&
+        llvm::all_of(alloc.getResult().getUsers(), [](Operation *user) {
+          return isa<ttg::LocalLoadOp>(user);
+        });
+    // Only direct readers can change encoding without retagging SCF state.
+    if (alloc.getType() == view.getType() || directLoads) {
+      for (OpOperand &use :
+           llvm::make_early_inc_range(alloc.getResult().getUses())) {
+        use.set(view);
+        if (token)
+          if (auto localLoad = dyn_cast<ttg::LocalLoadOp>(use.getOwner()))
+            localLoad.getTokenMutable().assign(token);
+      }
+      allocsToErase.push_back(alloc);
+    }
+  }
+  for (auto alloc : allocsToErase)
+    alloc.erase();
+  if (!load.use_empty()) {
+    auto localLoad = ttg::LocalLoadOp::create(builder, load.getLoc(),
+                                              load.getType(), view, token);
+    load.replaceAllUsesWith(localLoad.getResult());
+  }
+  return true;
+}
+
 void createAsyncCopy(scf::ForOp forOp, tt::LoadOp loadOp, Value alloc,
                      Value insertIdx, Value extractIdx, int contiguity,
                      CoarseSchedule &schedule) {
@@ -170,7 +225,9 @@ void createAsyncCopy(scf::ForOp forOp, tt::LoadOp loadOp, Value alloc,
   Value other = loadOp.getOther();
 
   // Create async copy
-  Value view = createSingleBufferView(builder, alloc, insertIdx);
+  Value view =
+      getLogicalView(builder, createSingleBufferView(builder, alloc, insertIdx),
+                     cast<RankedTensorType>(loadOp->getResult(0).getType()));
   Operation *copy = ttg::AsyncCopyGlobalToLocalOp::create(
       builder, src, view, mask, other, loadOp.getCachePolicyAttr(),
       loadOp.getIsVolatile(), contiguity);
@@ -180,12 +237,16 @@ void createAsyncCopy(scf::ForOp forOp, tt::LoadOp loadOp, Value alloc,
   // Create wait and local load
   builder.setStageCluster(schedule[firstUse]);
   auto wait = ttg::AsyncWaitOp::create(builder, commit->getResult(0), 0);
-  auto viewLoad = createSingleBufferView(builder, alloc, extractIdx);
+  auto viewLoad = getLogicalView(
+      builder, createSingleBufferView(builder, alloc, extractIdx),
+      cast<RankedTensorType>(loadOp->getResult(0).getType()));
 
   if (!loadOp.getOther() || isZeroConst(loadOp.getOther())) {
     // If masking isn't required, load directly from shared
-    replaceUsesWithLocalLoad(builder, loadOp->getResult(0), viewLoad,
-                             wait.getResult());
+    if (!replacePPU0015LoadUses(builder, loadOp->getResult(0), viewLoad,
+                                wait.getResult()))
+      replaceUsesWithLocalLoad(builder, loadOp->getResult(0), viewLoad,
+                               wait.getResult());
   } else if (loadOp->use_begin() != loadOp->use_end()) {
     // Otherwise, create a select for non-zero other values as they are not
     // handled by AsyncCopyGlobalToLocalOp for now.
@@ -217,7 +278,9 @@ void createTMAAsyncCopy(
   builder.setStageCluster(schedule[loadOp]);
 
   // Create async copy
-  Value view = createSingleBufferView(builder, alloc, insertIdx);
+  Value view =
+      getLogicalView(builder, createSingleBufferView(builder, alloc, insertIdx),
+                     cast<RankedTensorType>(loadOp->getResult(0).getType()));
 
   Value pred = arith::ConstantIntOp::create(builder, 1, 1);
   createCopy(builder, desc, barrier, view, pred);
@@ -225,8 +288,11 @@ void createTMAAsyncCopy(
   // Create local load after the wait
   builder.setInsertionPointAfter(waitOp);
   builder.setStageCluster(schedule[firstUse]);
-  auto viewLoad = createSingleBufferView(builder, alloc, extractIdx);
-  replaceUsesWithLocalLoad(builder, loadOp->getResult(0), viewLoad);
+  auto viewLoad = getLogicalView(
+      builder, createSingleBufferView(builder, alloc, extractIdx),
+      cast<RankedTensorType>(loadOp->getResult(0).getType()));
+  if (!replacePPU0015LoadUses(builder, loadOp->getResult(0), viewLoad))
+    replaceUsesWithLocalLoad(builder, loadOp->getResult(0), viewLoad);
 
   schedule.erase(loadOp);
   loadOp->erase();
@@ -281,7 +347,9 @@ void createAIUAsyncCopy(scf::ForOp forOp, tt::AIULoadOp loadOp, Value alloc,
   ttg::MemDescType allocTy = cast<ttg::MemDescType>(alloc.getType());
 
   // Create async copy
-  Value view = createSingleBufferView(builder, alloc, insertIdx);
+  Value view =
+      getLogicalView(builder, createSingleBufferView(builder, alloc, insertIdx),
+                     cast<RankedTensorType>(loadOp->getResult(0).getType()));
   Operation *copy = triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp::create(
       builder, src, loadOp.getIndices(), loadOp.getShape(), view);
   Operation *commit =
@@ -290,7 +358,16 @@ void createAIUAsyncCopy(scf::ForOp forOp, tt::AIULoadOp loadOp, Value alloc,
   // Create wait and local load
   builder.setStageCluster(schedule[firstUse]);
   auto wait = ttg::AsyncWaitOp::create(builder, commit->getResult(0), 0);
-  auto viewLoad = createSingleBufferView(builder, alloc, extractIdx);
+  auto viewLoad = getLogicalView(
+      builder, createSingleBufferView(builder, alloc, extractIdx),
+      cast<RankedTensorType>(loadOp->getResult(0).getType()));
+
+  if (replacePPU0015LoadUses(builder, loadOp->getResult(0), viewLoad,
+                             wait.getResult())) {
+    schedule.erase(loadOp);
+    loadOp->erase();
+    return;
+  }
 
   // Remove redundant local_load -> local_alloc, but only if
   // we are not using the other value. AsyncAIUCopyGlobalToLocalOp does not
@@ -528,6 +605,8 @@ lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
           }
         } else {
           sharedEncoding = getSharedEncoding(&op);
+          if (!sharedEncoding)
+            return failure();
           // Do not create async loads for small loads (cp.async requires at
           // least 4 bytes)
           canUseAsyncCp =
@@ -582,6 +661,14 @@ lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
   // Convert scalar loads to be able to use async copy.
   for (auto op : scalarLoads) {
     convertScalarToTensorLoad(op, schedule, forOp);
+    auto module = forOp->getParentOfType<ModuleOp>();
+    auto target = module->getAttrOfType<StringAttr>(ttg::AttrTargetName);
+    if (target && target.getValue() == "ppu:89") {
+      auto sharedEncoding = getSharedEncoding(op);
+      if (!sharedEncoding)
+        return failure();
+      asyncLoads[op].sharedEncoding = sharedEncoding;
+    }
   }
 
   if (asyncLoads.empty())
@@ -756,7 +843,7 @@ Operation *hoistBufferOutOfLoop(scf::ForOp forOp, Operation *op,
   auto newType = triton::gpu::MemDescType::get(
       allocType.getShape(), allocType.getElementType(), allocType.getEncoding(),
       allocType.getMemorySpace(),
-      /*mutableMemory=*/true);
+      /*mutableMemory=*/true, allocType.getAllocShape());
   auto newAlloc = builder.clone(*op);
   newAlloc->getResult(0).setType(newType);
   builder.setStageCluster(schedule[op]);
