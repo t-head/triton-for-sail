@@ -1595,13 +1595,14 @@ SharedMemoryObject getSharedMemoryObjectFromStruct(Location loc,
                                                    Value llvmStruct,
                                                    Type elemTy,
                                                    RewriterBase &rewriter) {
-  auto b = TritonLLVMOpBuilder(loc, rewriter);
   ArrayRef<Type> types =
       cast<LLVM::LLVMStructType>(llvmStruct.getType()).getBody();
   SmallVector<Value> elems(types.size());
   for (unsigned i = 0; i < types.size(); ++i) {
     Type type = types[i];
-    elems[i] = b.extract_val(type, llvmStruct, i);
+    // Descriptor offsets must remain provable before LLVM optimization.
+    elems[i] = rewriter.createOrFold<LLVM::ExtractValueOp>(
+        loc, type, llvmStruct, ArrayRef<int64_t>{i});
   }
 
   // Determine how many bases there are by counting pointer types at the start.

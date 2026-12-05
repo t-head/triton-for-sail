@@ -78,3 +78,85 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.targ
     tt.return %0 : tensor<16x8xf32, #dot>
   }
 }
+
+// -----
+
+#mma = #ttg.ppu_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 16], vecSize = 2}>
+#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>
+#linear = #ttg.shared_linear<{offset = [[0, 1], [0, 2], [0, 4], [0, 8], [1, 0], [2, 0], [4, 0], [8, 0]], block = []}, alignment = 16>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:89", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @linear_root_ordinary_full
+  // CHECK-NOT: ppu.ldmatrix.swzl
+  // CHECK: ppu.ldmatrix.sync.aligned.m8n8.x4.shared.b16
+  tt.func private @linear_root_ordinary_full(%arg: !ttg.memdesc<16x16xf16, #linear, #smem>) -> tensor<16x16xf16, #dot> {
+    %0 = ttg.local_load %arg : !ttg.memdesc<16x16xf16, #linear, #smem> -> tensor<16x16xf16, #dot>
+    tt.return %0 : tensor<16x16xf16, #dot>
+  }
+}
+
+// -----
+
+#mma = #ttg.ppu_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 16], vecSize = 2}>
+#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>
+#linear = #ttg.shared_linear<{offset = [[8, 0], [0, 2], [0, 4], [1, 0], [2, 0], [4, 0], [0, 1], [0, 8], [0, 16]], block = []}, alignment = 128>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:89", "ttg.threads-per-warp" = 32 : i32} {
+  // The fixed PPU address layout would give lane 8 the unaligned head base+2.
+  // CHECK-LABEL: @linear_root_permuted_register_fallback
+  // CHECK-NOT: ppu.ldmatrix
+  // CHECK: nvvm.ldmatrix
+  // CHECK-NOT: ppu.ldmatrix
+  // CHECK: llvm.return
+  tt.func private @linear_root_permuted_register_fallback(%arg: !ttg.memdesc<16x16xf16, #linear, #smem, mutable, 16x32>) -> tensor<16x16xf16, #dot> {
+    %0 = ttg.local_load %arg : !ttg.memdesc<16x16xf16, #linear, #smem, mutable, 16x32> -> tensor<16x16xf16, #dot>
+    tt.return %0 : tensor<16x16xf16, #dot>
+  }
+}
+
+// -----
+
+// Pointer-valued local_load, adapted from Conversion/tritongpu_to_llvm.mlir.
+#blocked = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+#shared = #ttg.swizzled_shared<{vec = 2, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:89", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @shared_memory_pointers
+  // CHECK-NOT: ldmatrix
+  // CHECK: llvm.ptrtoint {{.*}} : !llvm.ptr<1> to i64
+  // CHECK: llvm.store {{.*}} : vector<2xi64>, !llvm.ptr<3>
+  // CHECK: llvm.load {{.*}} : !llvm.ptr<3> -> vector<2xi64>
+  // CHECK: llvm.inttoptr {{.*}} : i64 to !llvm.ptr<1>
+  // CHECK-NOT: ldmatrix
+  // CHECK: llvm.return
+  // LLVM-LABEL: @shared_memory_pointers(
+  // LLVM: load <2 x i64>, ptr addrspace(3)
+  // LLVM: inttoptr i64 {{.*}} to ptr addrspace(1)
+  tt.func private @shared_memory_pointers(%ptrs: tensor<256x!tt.ptr<i32>, #blocked>) -> tensor<256x!tt.ptr<i32>, #blocked> {
+    %alloc = ttg.local_alloc %ptrs : (tensor<256x!tt.ptr<i32>, #blocked>) -> !ttg.memdesc<256x!tt.ptr<i32>, #shared, #smem, mutable>
+    %loaded = ttg.local_load %alloc : !ttg.memdesc<256x!tt.ptr<i32>, #shared, #smem, mutable> -> tensor<256x!tt.ptr<i32>, #blocked>
+    tt.return %loaded : tensor<256x!tt.ptr<i32>, #blocked>
+  }
+}
+
+// -----
+
+// Rank two reaches the bulk reader's element-type guard on cc89.
+#blocked = #ttg.blocked<{sizePerThread = [1, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
+#linear = #ttg.shared_linear<{offset = [[0, 1], [0, 2], [0, 4], [0, 8], [1, 0], [2, 0], [4, 0], [8, 0]], block = []}, alignment = 128>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:89", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @shared_memory_pointers_2d
+  // CHECK-NOT: ldmatrix
+  // CHECK: llvm.load {{.*}} : !llvm.ptr<3> -> vector<2xi64>
+  // CHECK: llvm.inttoptr {{.*}} : i64 to !llvm.ptr<1>
+  // CHECK-NOT: ldmatrix
+  // CHECK: llvm.return
+  // LLVM-LABEL: @shared_memory_pointers_2d(
+  // LLVM: load <2 x i64>, ptr addrspace(3)
+  // LLVM: inttoptr i64 {{.*}} to ptr addrspace(1)
+  tt.func private @shared_memory_pointers_2d(%arg: !ttg.memdesc<16x16x!tt.ptr<i32>, #linear, #smem>) -> tensor<16x16x!tt.ptr<i32>, #blocked> {
+    %loaded = ttg.local_load %arg : !ttg.memdesc<16x16x!tt.ptr<i32>, #linear, #smem> -> tensor<16x16x!tt.ptr<i32>, #blocked>
+    tt.return %loaded : tensor<16x16x!tt.ptr<i32>, #blocked>
+  }
+}

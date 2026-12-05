@@ -705,14 +705,15 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     auto tensorType = op.getResult().getType();
     int numWarps = ttg::lookupNumWarps(op);
     if (numWarps <= 0 || op.getShape().size() != 2 || op.getCoord().size() != 2)
-      return rewriter.notifyMatchFailure(op,
-                                         "PPU0015 AIU copy requires a 2D tile");
+      return op.emitOpError(
+          "PPU0015 AIU copy requires a 2D tile and a positive warp count");
     auto strategy = LLVM::PPU::getPPU0015AIUCopyStrategy(tensorType, numWarps);
     if (failed(strategy))
-      return rewriter.notifyMatchFailure(
-          op,
-          "PPU0015 AIU default copy plan does not match the physical shared "
-          "layout or is unsupported");
+      return op.emitOpError(
+          "PPU0015 AIU copy has unsupported physical shared root or warp "
+          "count; "
+          "expected the default 64B/128B copy layout for this tile and warp "
+          "count (32B narrow panels require a 64B root)");
     auto order = ttg::getOrder(tensorType);
     auto &aiuLoad = *strategy;
 
@@ -721,6 +722,22 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     Type llvmElemTy = typeConverter->convertType(tensorType.getElementType());
     auto dstMemObj = LLVM::getSharedMemoryObjectFromStruct(
         loc, adaptor.getResult(), llvmElemTy, rewriter);
+    // Possible origins need a separate proof: addition need not preserve
+    // swizzle.
+    auto [offsetMask, blockMask] =
+        LLVM::SharedMemoryObject::getMaskSpanOffsetsAndBlocks(tensorType);
+    if (offsetMask != 0 || blockMask != 0) {
+      auto offsets = dstMemObj.getOffsets();
+      auto inRootOffsets =
+          ttg::dropPipeliningDim(ArrayRef(offsets), tensorType.getEncoding());
+      // Stage indexing already moves the base, not the in-root offset.
+      if (!llvm::all_of(inRootOffsets, [](Value offset) {
+            return matchPattern(offset, m_Zero());
+          }))
+        return op.emitOpError(
+            "PPU0015 AIU copy requires a provably zero in-root logical origin; "
+            "nonzero or unknown descriptor offsets are unsupported");
+    }
     Value dstBase = dstMemObj.getShmemAffineBase(loc, rewriter, tensorType);
     auto voidTy = void_ty(op->getContext());
 

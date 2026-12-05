@@ -227,10 +227,12 @@ LogicalResult lowerPPUBulkMatrix(Location loc, RankedTensorType tensorTy,
                                  const ppu::TargetInfo &targetInfo,
                                  const LLVMTypeConverter *typeConverter) {
   auto shared = dyn_cast<SharedLinearEncodingAttr>(memDescType.getEncoding());
-  unsigned bits = tensorTy.getElementTypeBitWidth();
   if (targetInfo.getComputeCapability() != 89 || !shared ||
-      tensorTy.getRank() != 2 || (bits != 8 && bits != 16 && bits != 32) ||
-      smemObj.getNumBases() != 1)
+      tensorTy.getRank() != 2 || smemObj.getNumBases() != 1 ||
+      !tensorTy.getElementType().isIntOrFloat())
+    return failure();
+  unsigned bits = tensorTy.getElementTypeBitWidth();
+  if (bits != 8 && bits != 16 && bits != 32)
     return failure();
   auto *ctx = rewriter.getContext();
   auto reg = StringAttr::get(ctx, "register");
@@ -414,6 +416,9 @@ LogicalResult lowerPPULdMatrix(
       return failure();
     }
     auto permutation = maybePermutation.value();
+    // PPU0015's fixed addresses and results do not implement this permutation.
+    if (targetInfo.getComputeCapability() == 89 && !permutation.isIdentity())
+      return failure();
     // Check if the action indeed allows us to divideLeft
     cvt = permutation.apply(cvt);
   }

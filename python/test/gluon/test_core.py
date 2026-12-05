@@ -2782,6 +2782,65 @@ def test_ppu_shared_linear_fp32_transpose(panel, operand_index, origin):
     assert "ppu.ldmatrix.swzl.sync.bulk.tensor.m8n8.x2.trans.b32" in compiled.asm["llir"]
 
 
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015")
+def test_ppu_shared_linear_register_permutation_fallback():
+    source = torch.arange(512, device="cuda", dtype=torch.float32).to(torch.float16).reshape(16, 32)
+    output = torch.empty((16, 16), device="cuda", dtype=torch.float16)
+    shared = ttgl.SharedLinearLayout([[8, 0], [0, 2], [0, 4], [1, 0], [2, 0], [4, 0], [0, 1], [0, 8], [0, 16]],
+                                     alignment=128)
+
+    @gluon.jit
+    def kernel(src, dst, SHARED: ttgl.constexpr):
+        blocked: ttgl.constexpr = ttgl.BlockedLayout([1, 2], [4, 8], [1, 1], [1, 0])
+        r = ttgl.arange(0, 16, layout=ttgl.SliceLayout(1, blocked))[:, None]
+        c = ttgl.arange(0, 32, layout=ttgl.SliceLayout(0, blocked))[None, :]
+        smem = ttgl.allocate_shared_memory(ttgl.float16, [16, 32], SHARED)
+        smem.store(ttgl.load(src + r * 32 + c))
+        view = smem.slice(0, 16, 1)
+        mma: ttgl.constexpr = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[1, 1], instr_shape=[16, 16],
+                                                      vec_size=2)
+        dot: ttgl.constexpr = ttgl.DotOperandLayout(parent=mma, operand_index=0, k_width=2)
+        values = ttgl.convert_layout(view.load(dot), blocked)
+        out_c = ttgl.arange(0, 16, layout=ttgl.SliceLayout(0, blocked))[None, :]
+        ttgl.store(dst + r * 16 + out_c, values)
+
+    compiled = kernel[(1, )](source, output, shared, num_warps=1)
+    torch.testing.assert_close(output, source[:, :16], atol=0, rtol=0)
+    assert "ppu.ldmatrix" not in compiled.asm["llir"]
+
+
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015")
+@pytest.mark.parametrize("linear", [False, True])
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("origin", [0, 16])
+def test_ppu_shared_linear_slice_transpose(linear, staged, origin):
+    source = torch.arange(512, device="cuda", dtype=torch.float32).to(torch.float16).reshape(16, 32)
+    output = torch.empty((16, 16), device="cuda", dtype=torch.float16)
+    if linear:
+        shared, _ = ppu0015.aiu.get_default_layout(1, [16, 16], 16)
+    else:
+        shared = ttgl.SwizzledSharedLayout(8, 2, 4, [1, 0])
+
+    @gluon.jit
+    def kernel(src, dst, stage, SHARED: ttgl.constexpr, STAGED: ttgl.constexpr, ORIGIN: ttgl.constexpr):
+        blocked: ttgl.constexpr = ttgl.BlockedLayout([1, 2], [4, 8], [1, 1], [1, 0])
+        if STAGED:
+            root = ttgl.allocate_shared_memory(ttgl.float16, [3, 16, 32], SHARED)
+            smem = root.index(stage)
+        else:
+            smem = ttgl.allocate_shared_memory(ttgl.float16, [16, 32], SHARED)
+        r = ttgl.arange(0, 16, layout=ttgl.SliceLayout(1, blocked))[:, None]
+        c = ttgl.arange(0, 32, layout=ttgl.SliceLayout(0, blocked))[None, :]
+        smem.store(ttgl.load(src + r * 32 + c))
+        view = smem.slice(ORIGIN, 16, 1).permute((1, 0))
+        values = view.load(blocked)
+        out_c = ttgl.arange(0, 16, layout=ttgl.SliceLayout(0, blocked))[None, :]
+        ttgl.store(dst + r * 16 + out_c, values)
+
+    kernel[(1, )](source, output, 2, shared, staged, origin, num_warps=1)
+    torch.testing.assert_close(output, source[:, origin:origin + 16].T, atol=0, rtol=0)
+
+
 @pytest.mark.skipif(not is_ppu(), reason="Requires PPU")
 @pytest.mark.parametrize("XBLOCK, YBLOCK, xnumel", [(32, 32, 20), (64, 64, 33), (64, 128, 17), (128, 128, 65)])
 @pytest.mark.parametrize("num_warps", [1, 2, 4, 8])

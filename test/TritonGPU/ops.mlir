@@ -171,6 +171,59 @@ module attributes {"ttg.target" = "gfx950", "ttg.num-ctas" = 1 : i32, "ttg.num-w
 
 // -----
 
+// Transpose preserves the full root even when the logical view is narrower.
+// CHECK-DAG: #[[$ROOT:[a-zA-Z0-9_]+]] = #ttg.shared_linear<{offset = {{\[\[0, 1\], \[0, 2\], \[0, 4\], \[0, 8\], \[0, 16\], \[1, 0\], \[2, 8\], \[4, 16\], \[8, 0\]\]}}{{.*}}alignment = 128>
+// CHECK-DAG: #[[$TRANS:[a-zA-Z0-9_]+]] = #ttg.shared_linear<{offset = {{\[\[1, 0\], \[2, 0\], \[4, 0\], \[8, 0\], \[16, 0\], \[0, 1\], \[8, 2\], \[16, 4\], \[0, 8\]\]}}{{.*}}alignment = 128>
+#root = #ttg.shared_linear<{offset = [[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [1, 0], [2, 8], [4, 16], [8, 0]], block = []}, alignment = 128>
+#trans = #ttg.shared_linear<{offset = [[1, 0], [2, 0], [4, 0], [8, 0], [16, 0], [0, 1], [8, 2], [16, 4], [0, 8]], block = []}, alignment = 128>
+#smem = #ttg.shared_memory
+module attributes {"ttg.target" = "ppu:89", "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @memdesc_shared_linear_full_root_trans
+  // CHECK: ttg.memdesc_trans
+  // CHECK-SAME: -> !ttg.memdesc<32x16xf16, #[[$TRANS]], #smem, mutable>
+  tt.func @memdesc_shared_linear_full_root_trans(%arg: !ttg.memdesc<16x32xf16, #root, #smem, mutable>) {
+    %transposed = ttg.memdesc_trans %arg {order = array<i32: 1, 0>} : !ttg.memdesc<16x32xf16, #root, #smem, mutable> -> !ttg.memdesc<32x16xf16, #trans, #smem, mutable>
+    tt.return
+  }
+
+  // CHECK-LABEL: @memdesc_shared_linear_slice_trans_twice
+  // CHECK: %[[VIEW:.*]] = ttg.memdesc_subslice %{{.*}}[0, 0]
+  // CHECK-SAME: -> !ttg.memdesc<16x16xf16, #[[$ROOT]], #smem, mutable, 16x32>
+  // CHECK: %[[T:.*]] = ttg.memdesc_trans %[[VIEW]]
+  // CHECK-SAME: -> !ttg.memdesc<16x16xf16, #[[$TRANS]], #smem, mutable, 32x16>
+  // CHECK: ttg.memdesc_trans %[[T]]
+  // CHECK-SAME: -> !ttg.memdesc<16x16xf16, #[[$ROOT]], #smem, mutable, 16x32>
+  tt.func @memdesc_shared_linear_slice_trans_twice(%arg: !ttg.memdesc<16x32xf16, #root, #smem, mutable>) {
+    %view = ttg.memdesc_subslice %arg [0, 0] : !ttg.memdesc<16x32xf16, #root, #smem, mutable> -> !ttg.memdesc<16x16xf16, #root, #smem, mutable, 16x32>
+    %transposed = ttg.memdesc_trans %view {order = array<i32: 1, 0>} : !ttg.memdesc<16x16xf16, #root, #smem, mutable, 16x32> -> !ttg.memdesc<16x16xf16, #trans, #smem, mutable, 32x16>
+    %back = ttg.memdesc_trans %transposed {order = array<i32: 1, 0>} : !ttg.memdesc<16x16xf16, #trans, #smem, mutable, 32x16> -> !ttg.memdesc<16x16xf16, #root, #smem, mutable, 16x32>
+    tt.return
+  }
+
+  // CHECK-LABEL: @memdesc_shared_linear_stage_slice_trans
+  // CHECK: %[[STAGE:.*]] = ttg.memdesc_index
+  // CHECK: %[[VIEW:.*]] = ttg.memdesc_subslice %[[STAGE]][0, 16]
+  // CHECK-SAME: -> !ttg.memdesc<16x16xf16, #[[$ROOT]], #smem, mutable, 16x32>
+  // CHECK: ttg.memdesc_trans %[[VIEW]]
+  // CHECK-SAME: -> !ttg.memdesc<16x16xf16, #[[$TRANS]], #smem, mutable, 32x16>
+  tt.func @memdesc_shared_linear_stage_slice_trans(%arg: !ttg.memdesc<3x16x32xf16, #root, #smem, mutable>, %index: i32) {
+    %stage = ttg.memdesc_index %arg[%index] : !ttg.memdesc<3x16x32xf16, #root, #smem, mutable> -> !ttg.memdesc<16x32xf16, #root, #smem, mutable>
+    %view = ttg.memdesc_subslice %stage [0, 16] : !ttg.memdesc<16x32xf16, #root, #smem, mutable> -> !ttg.memdesc<16x16xf16, #root, #smem, mutable, 16x32>
+    %transposed = ttg.memdesc_trans %view {order = array<i32: 1, 0>} : !ttg.memdesc<16x16xf16, #root, #smem, mutable, 16x32> -> !ttg.memdesc<16x16xf16, #trans, #smem, mutable, 32x16>
+    tt.return
+  }
+
+  // CHECK-LABEL: @memdesc_shared_linear_trans_alloc_prefix
+  // CHECK: ttg.memdesc_trans
+  // CHECK-SAME: -> !ttg.memdesc<16x16xf16, #[[$TRANS]], #smem, mutable, 3x32x16>
+  tt.func @memdesc_shared_linear_trans_alloc_prefix(%arg: !ttg.memdesc<16x16xf16, #root, #smem, mutable, 3x16x32>) {
+    %transposed = ttg.memdesc_trans %arg {order = array<i32: 1, 0>} : !ttg.memdesc<16x16xf16, #root, #smem, mutable, 3x16x32> -> !ttg.memdesc<16x16xf16, #trans, #smem, mutable, 3x32x16>
+    tt.return
+  }
+}
+
+// -----
+
 #shared = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = false, elementBitWidth = 16, rank = 4}>
 #shared1 = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = false, elementBitWidth = 16}>
 #shared2 = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = true, elementBitWidth = 32}>

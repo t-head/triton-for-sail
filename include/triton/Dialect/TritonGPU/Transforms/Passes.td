@@ -13,6 +13,7 @@ def TritonGPUPipeline : Pass<"tritongpu-pipeline", "mlir::ModuleOp"> {
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
+                           "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::scf::SCFDialect",
                            "mlir::arith::ArithDialect"];
 
@@ -76,6 +77,7 @@ def TritonGPUTestPipelineLowerLoop : Pass<"tritongpu-test-pipeline-lower-loop", 
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
+                           "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::scf::SCFDialect",
                            "mlir::arith::ArithDialect"];
 }

@@ -478,7 +478,8 @@ struct MemDescSubsliceOpConversion
     SmallVector<Value> offsetVals;
     for (auto [oldOffVal, opOff] :
          llvm::zip(smemObj.getOffsets(), opOffsetVals)) {
-      offsetVals.push_back(b.add(oldOffVal, b.i32_val(opOff)));
+      offsetVals.push_back(opOff == 0 ? oldOffVal
+                                      : b.add(oldOffVal, b.i32_val(opOff)));
     }
 
     // For PartitionedSharedEncoding we need to pick the right base at load

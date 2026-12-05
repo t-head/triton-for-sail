@@ -7,6 +7,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/LLVM.h"
@@ -187,9 +188,52 @@ public:
     return true;
   }
 
-  static bool tryMoveAfterWithDeps(Operation *op, Operation *anchorOp) {
+  static bool isSafeSharedLinearMove(Operation *op, Operation *anchorOp,
+                                     ArrayRef<Operation *> opsToMove) {
+    for (Operation *candidate : opsToMove) {
+      // Immutable allocations hide their effects until allocation analysis.
+      if (candidate != op &&
+          (candidate->getNumRegions() ||
+           isa<triton::gpu::LocalAllocOp, triton::gpu::LocalDeallocOp,
+               triton::gpu::BarrierOp>(candidate) ||
+           candidate->hasTrait<OpTrait::MemWaitOpTrait>() ||
+           !isMemoryEffectFree(candidate)))
+        return false;
+      for (Operation *user : candidate->getUsers()) {
+        Operation *ancestor = op->getBlock()->findAncestorOpInBlock(*user);
+        if (!ancestor ||
+            (!llvm::is_contained(opsToMove, ancestor) &&
+             (ancestor == anchorOp || !anchorOp->isBeforeInBlock(ancestor))))
+          return false;
+      }
+    }
+
+    Operation *first = op->isBeforeInBlock(anchorOp) ? op : anchorOp;
+    Operation *end = first == op ? anchorOp->getNextNode() : op;
+    // Without alias analysis, only cross known reads and pure operations.
+    for (Operation *crossed = first->getNextNode(); crossed != end;
+         crossed = crossed->getNextNode()) {
+      if (crossed->getNumRegions() ||
+          isa<triton::gpu::LocalAllocOp, triton::gpu::LocalDeallocOp,
+              triton::gpu::BarrierOp>(crossed) ||
+          crossed->hasTrait<OpTrait::MemWaitOpTrait>())
+        return false;
+      auto effects = getEffectsRecursively(crossed);
+      if (!effects || llvm::any_of(*effects, [](const auto &effect) {
+            return !isa<MemoryEffects::Read>(effect.getEffect());
+          }))
+        return false;
+    }
+    return true;
+  }
+
+  static bool tryMoveAfterWithDeps(Operation *op, Operation *anchorOp,
+                                   bool checkSharedLinearSafety = false) {
     SmallVector<Operation *> opsToMove;
     if (!collectOpsToMoveAfter(op, anchorOp, opsToMove))
+      return false;
+    if (checkSharedLinearSafety &&
+        !isSafeSharedLinearMove(op, anchorOp, opsToMove))
       return false;
 
     LDBG("Moving " << opsToMove.size() << " ops after anchorOp");
@@ -303,6 +347,8 @@ public:
     dumpIR("Stage5: reorder dot operand LocalLoads");
 
     // Stage6: move local_load right after previous dot
+    auto target = m->getAttrOfType<StringAttr>(triton::gpu::AttrTargetName);
+    bool isCC89 = target && target.getValue() == "ppu:89";
     m.walk([&](scf::ForOp forOp) {
       SmallVector<triton::DotOp> dotOps;
       // only work for local_load in loop.
@@ -316,33 +362,35 @@ public:
         auto dotOp = dotOps[i];
         Operation *anchorOp = dotOps[i - 1].getOperation();
 
-        auto AOp =
-            dotOp.getOperand(0).getDefiningOp<triton::gpu::LocalLoadOp>();
-        auto BOp =
-            dotOp.getOperand(1).getDefiningOp<triton::gpu::LocalLoadOp>();
-
-        if (BOp && BOp->hasOneUse()) {
-          mlir::triton::gpu::MemDescType memDescType = BOp.getSrc().getType();
-          Attribute srcLayout = memDescType.getEncoding();
-          if (auto sharedEnc =
-                  dyn_cast<mlir::triton::gpu::PPUAIUSharedEncodingAttr>(
-                      srcLayout)) {
-            if (!tryMoveAfterWithDeps(BOp, anchorOp)) {
-              LDBG("Skipping BOp: not safe to move");
-            }
+        auto tryMoveOperand = [&](unsigned opIdx) {
+          auto load =
+              dotOp.getOperand(opIdx).getDefiningOp<triton::gpu::LocalLoadOp>();
+          if (!load || !load->hasOneUse())
+            return;
+          auto srcType = load.getSrc().getType();
+          if (isa<triton::gpu::PPUAIUSharedEncodingAttr>(
+                  srcType.getEncoding())) {
+            tryMoveAfterWithDeps(load, anchorOp);
+            return;
           }
-        }
-        if (AOp && AOp->hasOneUse()) {
-          mlir::triton::gpu::MemDescType memDescType = AOp.getSrc().getType();
-          Attribute srcLayout = memDescType.getEncoding();
-          if (auto sharedEnc =
-                  dyn_cast<mlir::triton::gpu::PPUAIUSharedEncodingAttr>(
-                      srcLayout)) {
-            if (!tryMoveAfterWithDeps(AOp, anchorOp)) {
-              LDBG("Skipping AOp: not safe to move");
-            }
-          }
-        }
+          if (!isCC89 ||
+              !isa<triton::gpu::SharedLinearEncodingAttr>(
+                  srcType.getEncoding()) ||
+              !isa<triton::gpu::SharedMemorySpaceAttr>(
+                  srcType.getMemorySpace()))
+            return;
+          auto dotLayout = dyn_cast<triton::gpu::DotOperandEncodingAttr>(
+              load.getType().getEncoding());
+          auto mma = dyn_cast<triton::gpu::PPUMmaEncodingAttr>(
+              dotOp.getType().getEncoding());
+          if (!mma || mma.getVersionMajor() != 2 || !dotLayout ||
+              dotLayout.getParent() != mma || dotLayout.getOpIdx() != opIdx)
+            return;
+          tryMoveAfterWithDeps(load, anchorOp,
+                               /*checkSharedLinearSafety=*/true);
+        };
+        tryMoveOperand(1);
+        tryMoveOperand(0);
       }
     });
     dumpIR("Stage6: move LocalLoad right after previous DotOp");

@@ -27,6 +27,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "llvm/ADT/STLExtras.h"
@@ -174,14 +175,47 @@ public:
         return;
       }
       auto encoding = dyn_cast<SharedEncodingTrait>(mem.getEncoding());
-      if (!isa<SwizzledSharedEncodingAttr, SharedLinearEncodingAttr>(
-              mem.getEncoding())) {
+      if (!isa<SwizzledSharedEncodingAttr, SharedLinearEncodingAttr,
+               NVMMASharedEncodingAttr>(mem.getEncoding())) {
         owner->emitError("PPU0015 TSM requires a physical SharedLinear layout");
         invalid = true;
         converted[type] = type;
         return;
       }
+      if (auto nvmma = dyn_cast<NVMMASharedEncodingAttr>(mem.getEncoding())) {
+        auto rootShape = dropPipeliningDim(mem.getAllocShape(), nvmma);
+        FailureOr<triton::LinearLayout> physical = failure();
+        if (rootShape.size() >= 2 || nvmma.getSwizzlingByteWidth() == 0)
+          physical = nvmmaSharedToLinearLayout(rootShape, nvmma, TMAMode::Tiled,
+                                               /*disableSwizzle=*/false,
+                                               /*emitErrors=*/false);
+        int64_t physicalElems = product(getShapePerCTA(nvmma, rootShape));
+        if (nvmma.getFp4Padded())
+          physicalElems *= 2;
+        // Check root shape and FP4 holes before the fatal converter.
+        if (failed(physical) ||
+            !llvm::equal(rootShape, physical->getOutDimSizes()) ||
+            physical->getInDimSize(StringAttr::get(&getContext(), "offset")) !=
+                physicalElems) {
+          owner->emitError(
+              "PPU0015 cannot represent NVMMA shared allocation as "
+              "a physical SharedLinear layout without changing "
+              "its shape or storage size");
+          invalid = true;
+          converted[type] = type;
+          return;
+        }
+      }
       auto layout = toLinearLayout(mem);
+      if (failed(SharedLinearEncodingAttr::verify(
+              [&]() {
+                return owner->emitError("invalid PPU0015 shared layout: ");
+              },
+              layout, encoding.getAlignment()))) {
+        invalid = true;
+        converted[type] = type;
+        return;
+      }
       auto linear = SharedLinearEncodingAttr::get(&getContext(), layout,
                                                   encoding.getAlignment());
       converted[type] = MemDescType::get(
