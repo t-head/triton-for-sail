@@ -63,6 +63,74 @@ PPUAIUSharedEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
   return combineCtaCgaWithShape(ctaLayout, shared.getCGALayout(), shape);
 }
 
+FailureOr<LinearLayout>
+ppuAIUSharedToLinearLayout(ArrayRef<int64_t> shape, unsigned elementBitWidth,
+                           ArrayRef<unsigned> order, CGAEncodingAttr cgaLayout,
+                           ArrayRef<unsigned> strategy) {
+  if (shape.size() != 2 || order.size() != 2 || order[0] > 1 ||
+      order[1] != 1 - order[0] || strategy.size() != 5 || !cgaLayout ||
+      cgaLayout.getRank() != 2 ||
+      (elementBitWidth != 8 && elementBitWidth != 16 && elementBitWidth != 32))
+    return failure();
+  if (llvm::any_of(shape,
+                   [](int64_t size) {
+                     return size <= 0 || size > INT32_MAX ||
+                            !llvm::isPowerOf2_64(size);
+                   }) ||
+      llvm::any_of(strategy,
+                   [](unsigned size) { return !llvm::isPowerOf2_32(size); }))
+    return failure();
+
+  unsigned cubeC = strategy[0], cubeW = strategy[1];
+  unsigned warpC = strategy[2], warpW = strategy[3];
+  unsigned swizzledBytes = strategy[4];
+  if (swizzledBytes != 64 && swizzledBytes != 128)
+    return failure();
+  unsigned elemBytes = elementBitWidth / 8;
+  unsigned q = swizzledBytes / elemBytes;
+  int64_t logicalC = shape[order[0]], logicalW = shape[order[1]];
+  if (uint64_t(cubeW) * warpW != uint64_t(logicalW))
+    return failure();
+  if (logicalC < q) {
+    // Only the current writer's 32-byte, factor-two narrow panel is supported.
+    if (cubeC != logicalC || warpC != 1 || cubeC * elemBytes != 32 ||
+        swizzledBytes != 64)
+      return failure();
+  } else if (cubeC != q || logicalC % (uint64_t(q) * warpC) != 0) {
+    return failure();
+  }
+
+  SmallVector<int64_t> rootShape(shape);
+  rootShape[order[0]] = std::max<int64_t>(logicalC, q);
+  if (rootShape[0] > INT32_MAX / rootShape[1])
+    return failure();
+  MLIRContext *ctx = cgaLayout.getContext();
+  auto outDimNames = standardOutDimNames(ctx, 2);
+  auto cName = outDimNames[order[0]], wName = outDimNames[order[1]];
+  const auto &cga = cgaLayout.getLinearLayout();
+  // CGA partitioning must not crop the swizzle or split a physical panel.
+  if (rootShape[order[0]] / cga.getOutDimSize(cName) < q ||
+      logicalW / cga.getOutDimSize(wName) < cubeW ||
+      llvm::Log2_64(rootShape[0] * rootShape[1]) +
+              cga.getInDimSizeLog2(S("block")) >=
+          31)
+    return failure();
+
+  SmallVector<int64_t> panelShape(2);
+  panelShape[order[0]] = q;
+  panelShape[order[1]] = cubeW;
+  auto panel = SwizzledSharedEncodingAttr::get(
+      ctx, 16 / elemBytes, swizzledBytes == 128 ? 1 : 2, swizzledBytes / 16,
+      order, CGAEncodingAttr::get1CTALayout(ctx, 2));
+  auto ctaLayout =
+      panel.toLinearLayout(panelShape).sublayout({S("offset")}, outDimNames);
+  ctaLayout *= LinearLayout::identity1D(warpC, S("offset"), cName);
+  ctaLayout *= LinearLayout::identity1D(warpW, S("offset"), wName);
+  ctaLayout *= LinearLayout::identity1D(
+      rootShape[order[0]] / (uint64_t(q) * warpC), S("offset"), cName);
+  return combineCtaCgaWithShape(ctaLayout, cgaLayout, rootShape);
+}
+
 LinearLayout
 SwizzledSharedEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const {
   auto shared = *this;
@@ -755,6 +823,19 @@ LinearLayout chooseDotLdMatrixLayoutPPUMmaV2(DotOperandEncodingAttr dot,
       basesLane[4] = {8, 0};
     }
   }
+
+  unsigned outerDim = kOuter == S("dim0") ? 0 : 1;
+  unsigned innerDim = 1 - outerDim;
+  SmallVector<std::vector<int>> addressTiles;
+  for (unsigned laneBit : {3u, 4u})
+    if (basesLane[laneBit][0] < shape[outerDim] &&
+        basesLane[laneBit][1] < shape[innerDim])
+      addressTiles.push_back(basesLane[laneBit]);
+  // x1/x2 instructions consume a contiguous prefix of address-providing lanes.
+  basesLane[3] =
+      addressTiles.empty() ? std::vector<int>{0, 0} : addressTiles[0];
+  basesLane[4] =
+      addressTiles.size() < 2 ? std::vector<int>{0, 0} : addressTiles[1];
 
   int numTileCols = (8 * 16 / elemBitWidth) << (static_cast<int>(kX2));
   // Expand the `register` dimension so the size of columns matches `K`.

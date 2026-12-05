@@ -348,6 +348,8 @@ class PPUBackend(BaseBackend):
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
 
+        if capability == 89:
+            ppu.passes.ttgpuir.add_canonicalize_shared_layouts(pm)
         pm.run(mod, 'make_ttgir')
         metadata["tensordesc_meta"] = mod.get_tensordesc_metadata()
         return mod
@@ -374,6 +376,8 @@ class PPUBackend(BaseBackend):
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)
 
+        if capability == 89:
+            ppu.passes.ttgpuir.add_canonicalize_shared_layouts(pm)
         pm.run(mod, 'gluon_to_ttgir')
         metadata["tensordesc_meta"] = mod.get_tensordesc_metadata()
         return mod
@@ -395,6 +399,9 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_allocate_global_scratch_memory(pm)
         # instrumentation point here so we can override IRs above (e.g., ttir and ttgir)
         instrument(pm, point="ttgpuir-to-llvmir", context=mod.context)
+        if capability == 89:
+            # Instrumentation can introduce shared buffers after TTGIR canonicalization.
+            ppu.passes.ttgpuir.add_canonicalize_shared_layouts(pm)
         ppu.passes.ttgpuir.add_to_llvmir(pm, capability, is_enabled(options, "fpsan"))
         ppu.passes.ttgpuir.add_convert_libdevice_func_to_ppu(pm)
         passes.common.add_canonicalizer(pm)

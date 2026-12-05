@@ -160,6 +160,7 @@ inline void registerTritonDialects(mlir::DialectRegistry &registry) {
   mlir::registerTritonPPUGPUOptimizeNativeFp8DotB();
   mlir::registerTritonPPUGPUReorderInstructions();
   mlir::registerTritonPPUAIULoweringPass();
+  mlir::registerTritonPPUGPUCanonicalizeSharedLayouts();
 
   // PPU conversion passes. Registering these is what lets lit cover the PPU
   // lowering itself, including which local_load path an AIU shared layout

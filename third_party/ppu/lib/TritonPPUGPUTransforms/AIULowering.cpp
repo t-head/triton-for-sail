@@ -27,6 +27,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "llvm/ADT/STLExtras.h"
@@ -64,35 +65,59 @@ public:
     }
 
     auto mod = op->getParentOfType<ModuleOp>();
-    auto computeCapability = getPPUComputeCapability(mod);
-    unsigned version = (computeCapability == 80) ? 1 : 2;
-    auto loadStrategy =
-        LLVM::PPU::AIULoadStrategy(numWarps, tileW, tileC, elemBytes, version);
-    if (failed(loadStrategy)) {
+    auto target = mod->getAttrOfType<StringAttr>(AttrTargetName);
+    Attribute encoding;
+    SmallVector<int64_t> allocShape(tileShape);
+    if (target && target.getValue() == "ppu:89") {
+      auto sharedEncoding =
+          LLVM::PPU::getPPU0015SharedEncoding(tensorType, numWarps, order);
+      if (failed(sharedEncoding)) {
+        *encounteredInvalidLoad = true;
+        return op.emitError("unsupported PPU0015 AIU shared-memory layout");
+      }
+      encoding = *sharedEncoding;
+      allocShape = llvm::to_vector_of<int64_t>(
+          sharedEncoding->getLinearLayout().getOutDimSizes());
+    } else if (target && target.getValue() == "ppu:80") {
+      auto loadStrategy =
+          LLVM::PPU::AIULoadStrategy(numWarps, tileW, tileC, elemBytes, 1);
+      if (failed(loadStrategy)) {
+        *encounteredInvalidLoad = true;
+        return op.emitError()
+               << "unsupported AIU load tile for PPU AIU version 1"
+               << ": channel width is " << tileC * elemBytes
+               << " bytes and contiguous width is " << tileW << " elements";
+      }
+      encoding = PPUAIUSharedEncodingAttr::get(ctx, 1, *loadStrategy, order,
+                                               ctaLayout);
+    } else {
       *encounteredInvalidLoad = true;
-      return op.emitError()
-             << "unsupported AIU load tile for PPU AIU version " << version
-             << ": channel width is " << tileC * elemBytes
-             << " bytes and contiguous width is " << tileW << " elements";
+      return op.emitError("AIU load requires target ppu:80 or ppu:89");
     }
-    Attribute encoding = PPUAIUSharedEncodingAttr::get(
-        tensorType.getContext(), version, *loadStrategy, order, ctaLayout);
 
     MemDescType memDescType =
-        MemDescType::get(tensorType.getShape(), tensorType.getElementType(),
-                         encoding, sharedMemorySpace, /*mutableMemory=*/true);
+        MemDescType::get(allocShape, tensorType.getElementType(), encoding,
+                         sharedMemorySpace, /*mutableMemory=*/true);
     Value alloc = LocalAllocOp::create(rewriter, loc, memDescType, Value());
+    Value logicalView = alloc;
+    if (ArrayRef<int64_t>(allocShape) != tileShape) {
+      auto viewType = MemDescType::get(tileShape, tensorType.getElementType(),
+                                       encoding, sharedMemorySpace,
+                                       /*mutableMemory=*/true, allocShape);
+      logicalView = MemDescSubsliceOp::create(rewriter, loc, viewType, alloc,
+                                              SmallVector<int32_t>(rank, 0));
+    }
 
     Operation *copy = triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp::create(
-        rewriter, loc, op.getSrcPtr(), op.getIndices(), op.getShape(), alloc);
-
-    Value Zero = arith::ConstantIntOp::create(rewriter, loc, 0, 0);
+        rewriter, loc, op.getSrcPtr(), op.getIndices(), op.getShape(),
+        logicalView);
 
     Operation *commmit = triton::gpu::AsyncCommitGroupOp::create(
         rewriter, loc, copy->getResult(0));
     Operation *wait = triton::gpu::AsyncWaitOp::create(
         rewriter, loc, commmit->getResult(0), 0);
-    rewriter.replaceOpWithNewOp<LocalLoadOp>(op, op.getType(), alloc);
+    rewriter.replaceOpWithNewOp<LocalLoadOp>(op, op.getType(), logicalView,
+                                             wait->getResult(0));
     return success();
   }
 
@@ -105,6 +130,7 @@ private:
 } // namespace triton
 
 #define GEN_PASS_DEF_TRITONPPUAIULOWERINGPASS
+#define GEN_PASS_DEF_TRITONPPUGPUCANONICALIZESHAREDLAYOUTS
 #include "TritonPPUGPUTransforms/Passes.h.inc"
 
 class TritonPPUAIULoweringPass
@@ -124,6 +150,119 @@ public:
     if (applyPatternsGreedily(m, std::move(patterns)).failed() ||
         encounteredInvalidLoad)
       signalPassFailure();
+  }
+};
+
+class TritonPPUGPUCanonicalizeSharedLayouts
+    : public impl::TritonPPUGPUCanonicalizeSharedLayoutsBase<
+          TritonPPUGPUCanonicalizeSharedLayouts> {
+public:
+  void runOnOperation() override {
+    using namespace triton::gpu;
+    ModuleOp module = getOperation();
+    auto target = module->getAttrOfType<StringAttr>(AttrTargetName);
+    if (!target || target.getValue() != "ppu:89")
+      return;
+    DenseMap<Type, Type> converted;
+    bool invalid = false;
+    auto collect = [&](Type type, Operation *owner) {
+      auto mem = dyn_cast<MemDescType>(type);
+      if (!mem || !isa<SharedMemorySpaceAttr>(mem.getMemorySpace()) ||
+          converted.contains(type))
+        return;
+      if (isPaddedEncoding(mem.getEncoding())) {
+        converted[type] = type;
+        return;
+      }
+      auto encoding = dyn_cast<SharedEncodingTrait>(mem.getEncoding());
+      if (!isa<SwizzledSharedEncodingAttr, SharedLinearEncodingAttr,
+               NVMMASharedEncodingAttr>(mem.getEncoding())) {
+        owner->emitError("PPU0015 TSM requires a physical SharedLinear layout");
+        invalid = true;
+        converted[type] = type;
+        return;
+      }
+      if (auto nvmma = dyn_cast<NVMMASharedEncodingAttr>(mem.getEncoding())) {
+        auto rootShape = dropPipeliningDim(mem.getAllocShape(), nvmma);
+        FailureOr<triton::LinearLayout> physical = failure();
+        if (rootShape.size() >= 2 || nvmma.getSwizzlingByteWidth() == 0)
+          physical = nvmmaSharedToLinearLayout(rootShape, nvmma, TMAMode::Tiled,
+                                               /*disableSwizzle=*/false,
+                                               /*emitErrors=*/false);
+        int64_t physicalElems = product(getShapePerCTA(nvmma, rootShape));
+        if (nvmma.getFp4Padded())
+          physicalElems *= 2;
+        // Check root shape and FP4 holes before the fatal converter.
+        if (failed(physical) ||
+            !llvm::equal(rootShape, physical->getOutDimSizes()) ||
+            physical->getInDimSize(StringAttr::get(&getContext(), "offset")) !=
+                physicalElems) {
+          owner->emitError(
+              "PPU0015 cannot represent NVMMA shared allocation as "
+              "a physical SharedLinear layout without changing "
+              "its shape or storage size");
+          invalid = true;
+          converted[type] = type;
+          return;
+        }
+      }
+      auto layout = toLinearLayout(mem);
+      if (failed(SharedLinearEncodingAttr::verify(
+              [&]() {
+                return owner->emitError("invalid PPU0015 shared layout: ");
+              },
+              layout, encoding.getAlignment()))) {
+        invalid = true;
+        converted[type] = type;
+        return;
+      }
+      auto linear = SharedLinearEncodingAttr::get(&getContext(), layout,
+                                                  encoding.getAlignment());
+      converted[type] = MemDescType::get(
+          mem.getShape(), mem.getElementType(), linear, mem.getMemorySpace(),
+          mem.getMutableMemory(), mem.getAllocShape());
+    };
+    module.walk([&](Operation *op) {
+      for (Type type : op->getOperandTypes())
+        collect(type, op);
+      for (Type type : op->getResultTypes())
+        collect(type, op);
+      for (Region &region : op->getRegions())
+        for (Block &block : region)
+          for (BlockArgument arg : block.getArguments())
+            collect(arg.getType(), op);
+      if (auto function = dyn_cast<triton::FuncOp>(op)) {
+        for (Type type : function.getFunctionType().getInputs())
+          collect(type, op);
+        for (Type type : function.getFunctionType().getResults())
+          collect(type, op);
+      }
+    });
+    if (invalid) {
+      signalPassFailure();
+      return;
+    }
+    auto convert = [&](Type type) {
+      auto found = converted.find(type);
+      return found == converted.end() ? type : found->second;
+    };
+    module.walk([&](Operation *op) {
+      for (Value result : op->getResults())
+        result.setType(convert(result.getType()));
+      for (Region &region : op->getRegions())
+        for (Block &block : region)
+          for (BlockArgument arg : block.getArguments())
+            arg.setType(convert(arg.getType()));
+      if (auto function = dyn_cast<triton::FuncOp>(op)) {
+        SmallVector<Type> inputs, results;
+        for (Type type : function.getFunctionType().getInputs())
+          inputs.push_back(convert(type));
+        for (Type type : function.getFunctionType().getResults())
+          results.push_back(convert(type));
+        function.setFunctionType(
+            FunctionType::get(&getContext(), inputs, results));
+      }
+    });
   }
 };
 

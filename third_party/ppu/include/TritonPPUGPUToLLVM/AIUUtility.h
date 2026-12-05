@@ -26,6 +26,7 @@
 
 #include "mlir/Support/LogicalResult.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
+#include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 
 namespace mlir {
 namespace LLVM {
@@ -131,6 +132,58 @@ AIULoadStrategy(unsigned numWarps, unsigned xElems, unsigned channelElems,
   }
 
   return failure();
+}
+
+// The encoding describes the physical root, including narrow-panel padding.
+// Allocation dimensions must come from its layout, not the logical tile shape.
+inline FailureOr<triton::gpu::SharedLinearEncodingAttr>
+getPPU0015SharedEncoding(RankedTensorType tensorType, unsigned numWarps,
+                         ArrayRef<unsigned> order) {
+  if (tensorType.getRank() != 2 || order.size() != 2 || order[0] > 1 ||
+      order[1] != 1 - order[0] || !tensorType.getEncoding() ||
+      !tensorType.getElementType().isIntOrFloat())
+    return failure();
+  auto shape = tensorType.getShape();
+  unsigned bits = tensorType.getElementType().getIntOrFloatBitWidth();
+  auto strategy = AIULoadStrategy(numWarps, shape[order[1]], shape[order[0]],
+                                  bits / 8, /*version=*/2);
+  if (failed(strategy))
+    return failure();
+  auto layout = triton::gpu::ppuAIUSharedToLinearLayout(
+      shape, bits, order, triton::gpu::getCGALayout(tensorType.getEncoding()),
+      *strategy);
+  if (failed(layout))
+    return failure();
+  return triton::gpu::SharedLinearEncodingAttr::get(tensorType.getContext(),
+                                                    *layout, 128);
+}
+
+// The default hardware plan is local to the copy, never encoding metadata.
+inline FailureOr<SmallVector<unsigned>>
+getPPU0015AIUCopyStrategy(triton::gpu::MemDescType type, unsigned numWarps) {
+  auto shared =
+      dyn_cast<triton::gpu::SharedLinearEncodingAttr>(type.getEncoding());
+  if (!shared || type.getRank() != 2 || shared.getRank() != 2 ||
+      !type.getElementType().isIntOrFloat())
+    return failure();
+  // Reject malformed/cropped roots before toLinearLayout's shape assertions.
+  if (type.getAllocShape().size() < 2 ||
+      !llvm::equal(triton::gpu::dropPipeliningDim(type.getAllocShape(), shared),
+                   shared.getLinearLayout().getOutDimSizes()))
+    return failure();
+  auto order = triton::gpu::getOrder(type);
+  auto shape = type.getShape();
+  unsigned bits = type.getElementType().getIntOrFloatBitWidth();
+  auto strategy = AIULoadStrategy(numWarps, shape[order[1]], shape[order[0]],
+                                  bits / 8, /*version=*/2);
+  if (failed(strategy))
+    return failure();
+  auto expected = triton::gpu::ppuAIUSharedToLinearLayout(
+      shape, bits, order, shared.getCGALayout(), *strategy);
+  // Use the allocation root (and strip any stage dimension), not the view.
+  if (failed(expected) || *expected != triton::gpu::toLinearLayout(type))
+    return failure();
+  return *strategy;
 }
 
 } // namespace PPU

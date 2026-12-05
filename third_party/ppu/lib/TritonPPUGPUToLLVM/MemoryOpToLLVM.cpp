@@ -25,6 +25,7 @@
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TargetInfo.h"
 #include "TritonPPUGPUToLLVM/AIUUtility.h"
+#include "TritonPPUGPUToLLVM/TIXAsmFormat.h"
 #include "Utility.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
@@ -35,6 +36,7 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Tools/LayoutUtils.h"
+#include <array>
 
 namespace SharedToDotOperandPPUAIUV1 {
 Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
@@ -47,15 +49,6 @@ Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
 namespace SharedToDotOperandPPUAIUV1m8 {
 Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
                     Location loc, Value tensor, DotOperandEncodingAttr encoding,
-                    const SharedMemoryObject &smemObj,
-                    const LLVMTypeConverter *typeConverter, Value thread,
-                    ArrayRef<unsigned> aiuLoad);
-}
-
-namespace SharedToDotOperandPPUAIUV2 {
-Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
-                    Location loc, Value tensor,
-                    DotOperandEncodingAttr bEncoding,
                     const SharedMemoryObject &smemObj,
                     const LLVMTypeConverter *typeConverter, Value thread,
                     ArrayRef<unsigned> aiuLoad);
@@ -121,14 +114,210 @@ LogicalResult lowerLdStMatrix(
   return failure();
 }
 
+struct PPUBulkMatrixPlan {
+  unsigned swizzleBytes;
+  bool transpose;
+  unsigned lbo;
+  unsigned sbo;
+  std::array<unsigned, 4> resultWords;
+};
+
+int64_t swizzlePPUMatrixOffset(int64_t offset, unsigned swizzleBytes) {
+  return offset ^ (((offset >> 7) & (swizzleBytes / 16 - 1)) << 4);
+}
+
+std::optional<PPUBulkMatrixPlan>
+matchPPUBulkMatrixPacket(const LinearLayout &addresses, unsigned firstReg,
+                         unsigned elemBytes, uint64_t affineMaskBytes,
+                         unsigned alignment) {
+  auto *ctx = (*addresses.getInDimNames().begin()).getContext();
+  auto reg = StringAttr::get(ctx, "register");
+  auto lane = StringAttr::get(ctx, "lane");
+  auto warp = StringAttr::get(ctx, "warp");
+  unsigned elementsPerWord = 4 / elemBytes;
+  auto address = [&](unsigned word, unsigned laneId, unsigned warpId,
+                     unsigned element = 0) -> int64_t {
+    unsigned registerId = firstReg + word * elementsPerWord + element;
+    auto point = addresses.apply({{reg, int32_t(registerId)},
+                                  {lane, int32_t(laneId)},
+                                  {warp, int32_t(warpId)}});
+    return int64_t(point[0].second) * elemBytes;
+  };
+  for (bool transpose : {false, true}) {
+    if (transpose && elemBytes == 1)
+      continue;
+    for (unsigned swizzleBytes : {128u, 64u}) {
+      if (alignment < swizzleBytes)
+        continue;
+      std::array<unsigned, 4> permutation = {0, 1, 2, 3};
+      do {
+        int64_t base = address(permutation[0], 0, 0);
+        int64_t frame = base & -int64_t(swizzleBytes);
+        int64_t column = base - frame;
+        int64_t heads[4] = {};
+        bool valid = true;
+        for (unsigned word = 0; word < 4; ++word) {
+          int64_t offset = address(permutation[word], 0, 0) - frame;
+          if (offset < 0) {
+            valid = false;
+            break;
+          }
+          heads[word] = swizzlePPUMatrixOffset(offset, swizzleBytes) - column;
+          valid &= heads[word] >= 0 && heads[word] % 16 == 0;
+        }
+        if (!valid || heads[0] != 0 || heads[3] != heads[1] + heads[2])
+          continue;
+        uint64_t packetMask = 0;
+        uint64_t columnMask = 0;
+        for (unsigned warpId = 0;
+             valid && warpId < addresses.getInDimSize(warp); ++warpId) {
+          int64_t warpBase = address(permutation[0], 0, warpId);
+          int64_t warpFrame = warpBase & -int64_t(swizzleBytes);
+          int64_t warpColumn = warpBase - warpFrame;
+          for (unsigned word = 0; valid && word < 4; ++word) {
+            for (unsigned laneId = 0; valid && laneId < 32; ++laneId) {
+              for (unsigned h = 0; h < elementsPerWord; ++h) {
+                int64_t offset;
+                if (transpose && elemBytes == 4) {
+                  offset = (laneId % 4 + 4 * (word / 2)) * swizzleBytes +
+                           (laneId / 4 + 8 * (word % 2)) * 4;
+                } else {
+                  unsigned row = transpose ? 2 * (laneId % 4) + h : laneId / 4;
+                  unsigned col = transpose ? 2 * (laneId / 4)
+                                           : 4 * (laneId % 4) + h * elemBytes;
+                  offset = heads[word] + row * swizzleBytes + col;
+                }
+                int64_t expected =
+                    warpFrame +
+                    swizzlePPUMatrixOffset(warpColumn + offset, swizzleBytes);
+                int64_t actual = address(permutation[word], laneId, warpId, h);
+                if (expected != actual) {
+                  valid = false;
+                  break;
+                }
+                packetMask |= actual ^ warpBase;
+                columnMask |= offset & (swizzleBytes - 1);
+              }
+            }
+          }
+        }
+        // Subview origins may change column phase, but cannot cut a packet.
+        if (!valid || (affineMaskBytes & columnMask) ||
+            (affineMaskBytes & packetMask & ~uint64_t(swizzleBytes - 1)))
+          continue;
+        unsigned lbo = heads[2] / 16;
+        unsigned sbo = heads[1] / 16;
+        if (transpose && elemBytes == 4) {
+          lbo = swizzleBytes == 128 ? 512 : 1;
+          sbo = 32;
+        }
+        return PPUBulkMatrixPlan{swizzleBytes, transpose, lbo, sbo,
+                                 permutation};
+      } while (std::next_permutation(permutation.begin(), permutation.end()));
+    }
+  }
+  return std::nullopt;
+}
+
+LogicalResult lowerPPUBulkMatrix(Location loc, RankedTensorType tensorTy,
+                                 MemDescType memDescType,
+                                 const SharedMemoryObject &smemObj,
+                                 Value &result,
+                                 ConversionPatternRewriter &rewriter,
+                                 const ppu::TargetInfo &targetInfo,
+                                 const LLVMTypeConverter *typeConverter) {
+  auto shared = dyn_cast<SharedLinearEncodingAttr>(memDescType.getEncoding());
+  if (targetInfo.getComputeCapability() != 89 || !shared ||
+      tensorTy.getRank() != 2 || smemObj.getNumBases() != 1 ||
+      !tensorTy.getElementType().isIntOrFloat())
+    return failure();
+  unsigned bits = tensorTy.getElementTypeBitWidth();
+  if (bits != 8 && bits != 16 && bits != 32)
+    return failure();
+  auto *ctx = rewriter.getContext();
+  auto reg = StringAttr::get(ctx, "register");
+  auto lane = StringAttr::get(ctx, "lane");
+  auto warp = StringAttr::get(ctx, "warp");
+  auto block = StringAttr::get(ctx, "block");
+  auto layout = toLinearLayout(tensorTy).removeZeroBasesAlongDim(reg);
+  auto conversion = layout.invertAndCompose(toLinearLayout(memDescType));
+  auto quotient = conversion.quotient({block});
+  if (!quotient)
+    return failure();
+  auto addresses = *quotient;
+  unsigned elemBytes = bits / 8;
+  unsigned elementsPerWord = 32 / bits;
+  unsigned step = 4 * elementsPerWord;
+  if (addresses.getInDimSize(lane) != 32 || addresses.getInDimSize(reg) % step)
+    return failure();
+  uint64_t affineMask = smemObj.getMaskSpanOffsets(memDescType) * elemBytes;
+  SmallVector<PPUBulkMatrixPlan> plans;
+  for (unsigned i = 0; i < addresses.getInDimSize(reg); i += step) {
+    auto plan = matchPPUBulkMatrixPacket(addresses, i, elemBytes, affineMask,
+                                         shared.getAlignment());
+    if (!plan)
+      return failure();
+    plans.push_back(*plan);
+  }
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  auto warpId = getLaneAndWarpId(rewriter, loc).second;
+  warpId = LLVM::PPU::toUniformB32(loc, rewriter, warpId);
+  auto affineOffset = smemObj.getShmemOffset(loc, rewriter, memDescType);
+  Type llvmElemTy = typeConverter->convertType(tensorTy.getElementType());
+  SmallVector<Value> values(addresses.getInDimSize(reg));
+  for (auto [packet, plan] : llvm::enumerate(plans)) {
+    unsigned first = packet * step;
+    auto baseOffset =
+        applyLinearLayout(
+            loc, rewriter, addresses,
+            {{reg, b.i32_val(first + plan.resultWords[0] * elementsPerWord)},
+             {lane, b.i32_val(0)},
+             {warp, warpId}})[0]
+            .second;
+    baseOffset = b.xor_(baseOffset, affineOffset);
+    auto base = b.gep(smemObj.getBase().getType(), llvmElemTy,
+                      smemObj.getBase(), baseOffset);
+    auto baseDiv16 = b.lshr(b.ptrtoint(i64_ty, base), b.i64_val(4));
+    triton::ppu::TIXBuilder assembly;
+    auto outputs = assembly.newListOperand(4, "=r");
+    auto pointer = assembly.newAddrOperand(baseDiv16, "r");
+    auto lbo = assembly.newOperand(b.i32_val(plan.lbo), "r");
+    auto sbo = assembly.newOperand(b.i32_val(plan.sbo), "r");
+    auto mode = assembly.newOperand(b.i32_val(plan.swizzleBytes == 64), "r");
+    auto instruction =
+        assembly.create("ppu.ldmatrix.swzl.sync.bulk.tensor.m8n8.x4")
+            ->o("trans", plan.transpose)
+            .o("b16");
+    if (bits == 32 && plan.transpose)
+      instruction = *assembly.create(
+          "ppu.ldmatrix.swzl.sync.bulk.tensor.m8n8.x2.trans.b32");
+    instruction(outputs, pointer, lbo, sbo, mode);
+    auto packetTy =
+        LLVM::LLVMStructType::getLiteral(ctx, SmallVector<Type>(4, i32_ty));
+    Value loaded = assembly.launch(rewriter, loc, packetTy);
+    for (unsigned word = 0; word < 4; ++word) {
+      auto packed = b.bitcast(b.extract_val(i32_ty, loaded, word),
+                              vec_ty(llvmElemTy, elementsPerWord));
+      for (unsigned h = 0; h < elementsPerWord; ++h)
+        values[first + plan.resultWords[word] * elementsPerWord + h] =
+            b.extract_element(llvmElemTy, packed, b.i32_val(h));
+    }
+  }
+  result = packLLElements(loc, typeConverter, values, rewriter,
+                          typeConverter->convertType(tensorTy));
+  return success();
+}
+
 LogicalResult lowerPPULdMatrix(
     Location loc, RankedTensorType tensorTy, MemDescType memDescType,
     bool transpose, Value &src, // Output for ldmatrix
-    Value smemBase, Type llvmElemTy, ConversionPatternRewriter &rewriter,
-    const ppu::TargetInfo &targetInfo, const LLVMTypeConverter *typeConverter,
+    const SharedMemoryObject &smemObj, Type llvmElemTy,
+    ConversionPatternRewriter &rewriter, const ppu::TargetInfo &targetInfo,
+    const LLVMTypeConverter *typeConverter,
     std::pair<size_t, Type> *const llvmOpCount = nullptr) {
   // Lower load via ppu.ldmatrix
-  if (!targetInfo.supportLdMatrix())
+  if (!targetInfo.supportLdMatrix() ||
+      isPaddedEncoding(memDescType.getEncoding()))
     return failure();
 
   bool isPPU0010 = false;
@@ -177,8 +366,12 @@ LogicalResult lowerPPULdMatrix(
   assert(llvmOpCount == nullptr && "NYI");
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   auto *ctx = tensorTy.getContext();
-  auto memL = toLinearLayout(memDescType.getShape(), memDescType.getEncoding());
-  auto cvt = minimalCvtLayout(memDescType, tensorTy);
+  auto smemBase = smemObj.getBase();
+  auto registerLayout = toLinearLayout(tensorTy);
+  if (isPPU0015)
+    registerLayout = registerLayout.removeZeroBasesAlongDim(
+        StringAttr::get(ctx, "register"));
+  auto cvt = minimalCvtLayout(toLinearLayout(memDescType), registerLayout);
 
   auto S = [ctx](StringRef v) { return StringAttr::get(ctx, v); };
   auto kReg = S("register");
@@ -223,6 +416,9 @@ LogicalResult lowerPPULdMatrix(
       return failure();
     }
     auto permutation = maybePermutation.value();
+    // PPU0015's fixed addresses and results do not implement this permutation.
+    if (targetInfo.getComputeCapability() == 89 && !permutation.isIdentity())
+      return failure();
     // Check if the action indeed allows us to divideLeft
     cvt = permutation.apply(cvt);
   }
@@ -286,8 +482,7 @@ LogicalResult lowerPPULdMatrix(
 
   LinearLayout addrLayout = choosePPULdMatrixLayout(dotEnc, shape, transpose,
                                                     bitwidth, Opb8bLdmatrix);
-  LinearLayout sharedLayout =
-      triton::gpu::toLinearLayout(shape, memDescType.getEncoding());
+  LinearLayout sharedLayout = triton::gpu::toLinearLayout(memDescType);
   LinearLayout regToSharedLayout = addrLayout.invertAndCompose(sharedLayout);
   std::optional<int32_t> maxVecElems = 8 * 16 / bitwidth;
   auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
@@ -297,9 +492,15 @@ LogicalResult lowerPPULdMatrix(
                                      {kWarp, warpId},
                                      {kBlock, b.i32_val(0)}})[0]
                       .second;
+  regBase = b.xor_(regBase, smemObj.getShmemOffset(loc, rewriter, memDescType));
 
   // Elements per op
   auto nVecs = 1 << vec;
+  if (isPPU0015) {
+    int kMatrices = std::min<int64_t>(2, shape[kOrder] / (8 * 16 / bitwidth));
+    int outerMatrices = std::min<int64_t>(2, shape[nonKOrder] / 8);
+    nVecs = std::min(nVecs, kMatrices * outerMatrices);
+  }
   bool useLDmatx2 = false;
   if (useM8MMA) {
     const int vecElems =
@@ -320,10 +521,8 @@ LogicalResult lowerPPULdMatrix(
     auto vecAddr = b.gep(smemPtrTy, llvmElemTy, smemBase, offset,
                          LLVM::GEPNoWrapFlags::inbounds);
     Type packedTy = vec_ty(llvmElemTy, 32 / bitwidth);
-    Type matTy = nVecs == 1
-                     ? i32_ty
-                     : static_cast<Type>(LLVM::LLVMStructType::getLiteral(
-                           ctx, SmallVector<Type>(nVecs, i32_ty)));
+    Type matTy =
+        LLVM::LLVMStructType::getLiteral(ctx, SmallVector<Type>(nVecs, i32_ty));
     auto ldmatrixOp = triton::ppugpu::PPULoadMatrixOp::create(
         rewriter, loc, matTy, vecAddr,
         /*needTrans=*/transpose, Opb8bLdmatrix);
@@ -333,7 +532,7 @@ LogicalResult lowerPPULdMatrix(
 
     // Extract result into srcVals
     bool needExchange = false;
-    if (isPPU0015 && dotEnc && dotEnc.getOpIdx() == 1) {
+    if (isPPU0015 && dotEnc && dotEnc.getOpIdx() == 1 && nVecs == 4) {
       needExchange = true;
     }
     if (needExchange) {
@@ -353,7 +552,7 @@ LogicalResult lowerPPULdMatrix(
       }
     } else {
       for (int j = 0; j < nVecs; j++) {
-        Value output = nVecs == 1 ? res : b.extract_val(i32_ty, res, j);
+        Value output = b.extract_val(i32_ty, res, j);
         output = b.bitcast(output, vec_ty(llvmElemTy, elemsPerVec));
         for (int k = 0; k < elemsPerVec; k++) {
           srcVals.push_back(
@@ -368,7 +567,7 @@ LogicalResult lowerPPULdMatrix(
   // so drop the broadcast registers. Identity for an injective layout.
   auto removeBroadcast =
       actionRemoveBroadcastedRegs(triton::gpu::toLinearLayout(tensorTy));
-  if (!removeBroadcast.isIdentity())
+  if (!isPPU0015 && !removeBroadcast.isIdentity())
     srcVals = removeBroadcast.apply(srcVals);
 
   // The type converter owns the result struct's shape. Packing against a
@@ -401,11 +600,12 @@ public:
     Type llvmElemTy = typeConverter->convertType(dstTy.getElementType());
     auto smemObj = LLVM::getSharedMemoryObjectFromStruct(
         op.getLoc(), adaptor.getSrc(), llvmElemTy, rewriter);
-    Value smemBase = smemObj.getBase();
     Attribute srcLayout = memDescType.getEncoding();
 
-    // Try to lower to ppu.ldmatrix.swzl for AIU load
     if (auto sharedEnc = dyn_cast<PPUAIUSharedEncodingAttr>(srcLayout)) {
+      if (targetInfo.getComputeCapability() != 80 || !sharedEnc.isPPU0010())
+        return rewriter.notifyMatchFailure(
+            op, "legacy AIU layout requires PPU0010");
       Attribute dstLayout = dstTy.getEncoding();
       if (isa<DotOperandEncodingAttr>(dstLayout) &&
           isa<PPUMmaEncodingAttr>(
@@ -418,13 +618,18 @@ public:
       }
     }
 
-    // Try to lower to ppu.ldmatrix
-    bool lowered = false;
     Value val;
+    if (succeeded(lowerPPUBulkMatrix(op.getLoc(), dstTy, memDescType, smemObj,
+                                     val, rewriter, targetInfo,
+                                     getTypeConverter()))) {
+      rewriter.replaceOp(op, val);
+      return success();
+    }
+    bool lowered = false;
     for (bool transpose : {false, true}) {
       lowered = lowerPPULdMatrix(op.getLoc(), dstTy, memDescType, transpose,
-                                 val, smemBase, llvmElemTy, rewriter,
-                                 targetInfo, getTypeConverter())
+                                 val, smemObj, llvmElemTy, rewriter, targetInfo,
+                                 getTypeConverter())
                     .succeeded();
       if (lowered) {
         rewriter.replaceOp(op, val);
@@ -543,10 +748,6 @@ public:
             getTypeConverter(), getThreadId(rewriter, loc), aiuLoad);
       } else if (mmaEncoding.isPPU0010() && isM8MMA) {
         res = SharedToDotOperandPPUAIUV1m8::convertLayout(
-            dotEnc.getOpIdx(), rewriter, loc, src, dotEnc, smemObj,
-            getTypeConverter(), getThreadId(rewriter, loc), aiuLoad);
-      } else if (mmaEncoding.isPPU0015()) {
-        res = SharedToDotOperandPPUAIUV2::convertLayout(
             dotEnc.getOpIdx(), rewriter, loc, src, dotEnc, smemObj,
             getTypeConverter(), getThreadId(rewriter, loc), aiuLoad);
       } else {

@@ -78,7 +78,7 @@ class PPUAIUSharedLayout(SharedLayout):
     Represents a shared memory layout suitable for PPU AIU operations.
 
     Args:
-        version_major (int): AIU generation, 1 = PPU0010, 2 = PPU0015.
+        version_major (int): AIU generation, must be 1 (PPU0010).
         aiu_strategy (List[int]): AIU load strategy vector computed from the
             tile shape / element width (see ``AIUUtility.h`` for more).
         order (List[int]): Memory order, fastest-varying dim first.
@@ -88,7 +88,6 @@ class PPUAIUSharedLayout(SharedLayout):
     Current supported versions:
 
     - 1: PPU0010
-    - 2: PPU0015
 
     """
     version_major: int
@@ -104,9 +103,9 @@ class PPUAIUSharedLayout(SharedLayout):
         super().__setattr__("cga_layout", _unwrap_if_constexpr(self.cga_layout))
         super().__setattr__("k_offset", _unwrap_if_constexpr(self.k_offset))
 
-
-        assert self.version_major in (1, 2), \
-            f"PPUAIUSharedLayout version_major must be 1 or 2, got {self.version_major}"
+        if self.version_major != 1:
+            raise ValueError("PPUAIUSharedLayout only supports version_major=1; "
+                             "for version 2 use ppu0015.aiu.get_default_layout")
 
     @staticmethod
     def get_default_for(num_warps, shape, element_bitwidth, version_major, order=None, cga_layout=None, k_offset=0):
@@ -115,6 +114,10 @@ class PPUAIUSharedLayout(SharedLayout):
         backend (host-side ``AIULoadStrategy``).
         """
 
+        version_major = _unwrap_if_constexpr(version_major)
+        if version_major != 1:
+            raise ValueError("PPUAIUSharedLayout only supports version_major=1; "
+                             "for version 2 use ppu0015.aiu.get_default_layout")
         shape = [_unwrap_if_constexpr(s) for s in shape]
         rank = len(shape)
         assert rank >= 2, f"AIU load requires a tile of rank >= 2, got {rank}"
@@ -131,7 +134,6 @@ class PPUAIUSharedLayout(SharedLayout):
 
         element_bitwidth = _unwrap_if_constexpr(element_bitwidth)
         num_warps = _unwrap_if_constexpr(num_warps)
-        version_major = _unwrap_if_constexpr(version_major)
         elem_bytes = element_bitwidth // 8
         strategy = compute_aiu_load_strategy(num_warps, tile_w, tile_c, elem_bytes, version_major)
         if strategy is None:
