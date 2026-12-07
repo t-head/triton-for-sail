@@ -18,8 +18,9 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32, "ttg.thr
     %one = arith.constant 1 : i32
     %rows = arith.constant 16 : i64
     %cols = arith.constant 32 : i64
+    %stride_one = arith.constant 1 : i64
     scf.for %i = %zero to %end step %one : i32 {
-      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 2 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64) -> tensor<16x32xf16, #blocked>
+      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols, %cols, %stride_one) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 2 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64, i64, i64) -> tensor<16x32xf16, #blocked>
       %alloc = ttg.local_alloc %value {loop.stage = 1 : i32, loop.cluster = 1 : i32} : (tensor<16x32xf16, #blocked>) -> !ttg.memdesc<16x32xf16, #shared, #smem>
       %read = ttg.local_load %alloc {loop.stage = 2 : i32, loop.cluster = 0 : i32} : !ttg.memdesc<16x32xf16, #shared, #smem> -> tensor<16x32xf16, #blocked>
       "use"(%read) {loop.stage = 2 : i32, loop.cluster = 0 : i32} : (tensor<16x32xf16, #blocked>) -> ()
@@ -51,8 +52,9 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32, "ttg.thr
     %one = arith.constant 1 : i32
     %rows = arith.constant 16 : i64
     %cols = arith.constant 32 : i64
+    %stride_one = arith.constant 1 : i64
     scf.for %i = %zero to %end step %one : i32 {
-      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 1 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64) -> tensor<16x32xf16, #blocked>
+      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols, %cols, %stride_one) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 1 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64, i64, i64) -> tensor<16x32xf16, #blocked>
       %alloc = ttg.local_alloc %value {loop.stage = 1 : i32, loop.cluster = 0 : i32} : (tensor<16x32xf16, #blocked>) -> !ttg.memdesc<16x32xf16, #shared, #smem>
       %read = ttg.local_load %alloc {loop.stage = 1 : i32, loop.cluster = 0 : i32} : !ttg.memdesc<16x32xf16, #shared, #smem> -> tensor<16x32xf16, #blocked>
       "use"(%read) {loop.stage = 1 : i32, loop.cluster = 0 : i32} : (tensor<16x32xf16, #blocked>) -> ()
@@ -78,8 +80,9 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32, "ttg.thr
     %one = arith.constant 1 : i32
     %rows = arith.constant 16 : i64
     %cols = arith.constant 32 : i64
+    %stride_one = arith.constant 1 : i64
     scf.for %i = %zero to %end step %one : i32 {
-      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 2 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64) -> tensor<16x32xf16, #blocked>
+      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols, %cols, %stride_one) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 2 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64, i64, i64) -> tensor<16x32xf16, #blocked>
       %alloc = ttg.local_alloc %value {loop.stage = 1 : i32, loop.cluster = 1 : i32} : (tensor<16x32xf16, #blocked>) -> !ttg.memdesc<16x32xf16, #shared, #smem, mutable>
       %read = ttg.local_load %alloc {loop.stage = 2 : i32, loop.cluster = 0 : i32} : !ttg.memdesc<16x32xf16, #shared, #smem, mutable> -> tensor<16x32xf16, #blocked>
       "use"(%read) {loop.stage = 2 : i32, loop.cluster = 0 : i32} : (tensor<16x32xf16, #blocked>) -> ()
@@ -105,8 +108,9 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32, "ttg.thr
     %one = arith.constant 1 : i32
     %rows = arith.constant 16 : i64
     %cols = arith.constant 32 : i64
+    %stride_one = arith.constant 1 : i64
     scf.for %i = %zero to %end step %one : i32 {
-      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 0 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64) -> tensor<16x32xf16, #blocked>
+      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols, %cols, %stride_one) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 0 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64, i64, i64) -> tensor<16x32xf16, #blocked>
       %alloc = ttg.local_alloc %value {loop.stage = 1 : i32, loop.cluster = 2 : i32} : (tensor<16x32xf16, #blocked>) -> !ttg.memdesc<16x32xf16, #shared, #smem>
       %read = ttg.local_load %alloc {loop.stage = 2 : i32, loop.cluster = 1 : i32} : !ttg.memdesc<16x32xf16, #shared, #smem> -> tensor<16x32xf16, #blocked>
       "use"(%read) {loop.stage = 2 : i32, loop.cluster = 1 : i32} : (tensor<16x32xf16, #blocked>) -> ()
@@ -133,8 +137,9 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32, "ttg.thr
     %one = arith.constant 1 : i32
     %rows = arith.constant 16 : i64
     %cols = arith.constant 32 : i64
+    %stride_one = arith.constant 1 : i64
     scf.for %i = %zero to %end step %one : i32 {
-      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 2 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64) -> tensor<16x32xf16, #blocked>
+      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols, %cols, %stride_one) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 2 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64, i64, i64) -> tensor<16x32xf16, #blocked>
       %alloc = ttg.local_alloc %value {loop.stage = 1 : i32, loop.cluster = 1 : i32} : (tensor<16x32xf16, #blocked>) -> !ttg.memdesc<16x32xf16, #shared, #smem>
       %early = ttg.local_load %alloc {loop.stage = 1 : i32, loop.cluster = 1 : i32} : !ttg.memdesc<16x32xf16, #shared, #smem> -> tensor<16x32xf16, #blocked>
       "use"(%early) {loop.stage = 1 : i32, loop.cluster = 1 : i32} : (tensor<16x32xf16, #blocked>) -> ()
@@ -227,8 +232,9 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32, "ttg.thr
     %one = arith.constant 1 : i32
     %rows = arith.constant 16 : i64
     %cols = arith.constant 32 : i64
+    %stride_one = arith.constant 1 : i64
     scf.for %i = %zero to %end step %one : i32 {
-      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 2 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64) -> tensor<16x32xf16, #blocked>
+      %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols, %cols, %stride_one) {order = array<i32: 1, 0>, loop.stage = 0 : i32, loop.cluster = 2 : i32} : (!tt.ptr<f16>, i32, i32, i64, i64, i64, i64) -> tensor<16x32xf16, #blocked>
       %alloc = ttg.local_alloc %value {loop.stage = 1 : i32, loop.cluster = 1 : i32} : (tensor<16x32xf16, #blocked>) -> !ttg.memdesc<16x32xf16, #shared, #smem>
       %trans = ttg.memdesc_trans %alloc {order = array<i32: 1, 0>, loop.stage = 1 : i32, loop.cluster = 1 : i32} : !ttg.memdesc<16x32xf16, #shared, #smem> -> !ttg.memdesc<32x16xf16, #trans, #smem>
       %read = ttg.local_load %trans {loop.stage = 2 : i32, loop.cluster = 0 : i32} : !ttg.memdesc<32x16xf16, #trans, #smem> -> tensor<32x16xf16, #blocked>

@@ -2655,20 +2655,23 @@ def test_ppu_mma_scaled_v2(M, N, K):
 
 
 @pytest.mark.skipif(not (is_ppu_0010() or is_ppu_0015()), reason="Requires PPU0010/PPU0015)")
-@pytest.mark.parametrize("BM, BN", [(32, 32), (64, 64), (128, 64), (64, 128), (128, 128)])
+@pytest.mark.parametrize("BM, BN", [(16, 16), (16, 32), (32, 16), (32, 32), (64, 64), (128, 64), (64, 128), (128, 128)])
 @pytest.mark.parametrize("num_warps", [1, 2, 4, 8])
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
-def test_ppu_aiu_load(BM, BN, num_warps, dtype):
-    M, N = BM * 2, BN * 2
+@pytest.mark.parametrize("order", [(1, 0), (0, 1)])
+def test_ppu_aiu_load(BM, BN, num_warps, dtype, order):
+    M, N = BM * 3, BN * 3
     a = torch.randn(M, N, device="cuda", dtype=dtype)
-    out = torch.empty_like(a)
+    if order == (0, 1):
+        a = a.T.contiguous().T
+    out = torch.empty((M, N), device="cuda", dtype=dtype)
     bw = 16 if dtype == torch.float16 else 32
     version_major = 1 if is_ppu_0010() else 2
     if version_major == 1:
-        aiu_lay = PPUAIUSharedLayout.get_default_for(num_warps, [BM, BN], bw, version_major=1)
+        aiu_lay = PPUAIUSharedLayout.get_default_for(num_warps, [BM, BN], bw, version_major=1, order=order)
         root_shape = (BM, BN)
     else:
-        aiu_lay, root_shape = ppu0015.aiu.get_default_layout(num_warps, [BM, BN], bw)
+        aiu_lay, root_shape = ppu0015.aiu.get_default_layout(num_warps, [BM, BN], bw, order=order)
     ttgl_dtype = ttgl.float16 if dtype == torch.float16 else ttgl.float32
 
     @gluon.jit

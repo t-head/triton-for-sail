@@ -110,7 +110,7 @@ public:
 
     Operation *copy = triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp::create(
         rewriter, loc, op.getSrcPtr(), op.getIndices(), op.getShape(),
-        logicalView);
+        op.getStrides(), logicalView);
 
     Operation *commmit = triton::gpu::AsyncCommitGroupOp::create(
         rewriter, loc, copy->getResult(0));

@@ -355,6 +355,7 @@ struct RewriteLoadPattern : OpConversionPattern<triton::DescriptorLoadOp> {
             rewriter, loc, transOp.getResult().getType(), desc.base,
             llvm::to_vector(llvm::reverse(i32Offsets)),
             llvm::to_vector(llvm::reverse(desc.shape)),
+            llvm::to_vector(llvm::reverse(desc.strides)),
             llvm::to_vector(llvm::reverse(order)), triton::CacheModifier::NONE,
             triton::EvictionPolicy::NORMAL);
         newLoad->setAttrs(filterSegmentSizes(op->getAttrs()));
@@ -363,7 +364,7 @@ struct RewriteLoadPattern : OpConversionPattern<triton::DescriptorLoadOp> {
       } else {
         auto newLoad = triton::AIULoadOp::create(
             rewriter, loc, op.getResult().getType(), desc.base, i32Offsets,
-            desc.shape, order, triton::CacheModifier::NONE,
+            desc.shape, desc.strides, order, triton::CacheModifier::NONE,
             triton::EvictionPolicy::NORMAL);
         newLoad->setAttrs(filterSegmentSizes(op->getAttrs()));
         result = newLoad.getResult();

@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -1047,12 +1048,26 @@ void init_gluon_ir(py::module_ &m) {
              llvm::append_range(results, wait.getResults());
              return results;
            })
-      .def("create_async_aiu_copy_global_to_local",
-           [](GluonOpBuilder &self, Value smem, Value ptr,
-              std::vector<Value> &coord, std::vector<Value> &shape) {
-             self.create<ttpg::AsyncAIUCopyGlobalToLocalOp>(ptr, coord, shape,
-                                                            smem);
-           })
+      .def(
+          "create_async_aiu_copy_global_to_local",
+          [](GluonOpBuilder &self, Value smem, Value ptr,
+             std::vector<Value> &coord, std::vector<Value> &shape,
+             std::optional<std::vector<Value>> strides) {
+            if (!strides) {
+              auto order =
+                  ttg::getOrder(cast<ttg::MemDescType>(smem.getType()));
+              if (order.size() != 2 || shape.size() != 2)
+                throw std::invalid_argument(
+                    "AIU loads require a two-dimensional tensor");
+              Value one = self.create<arith::ConstantIntOp>(1, 64);
+              strides = std::vector<Value>(2, one);
+              (*strides)[order[1]] = shape[order[0]];
+            }
+            self.create<ttpg::AsyncAIUCopyGlobalToLocalOp>(ptr, coord, shape,
+                                                           *strides, smem);
+          },
+          py::arg("smem"), py::arg("ptr"), py::arg("coord"), py::arg("shape"),
+          py::arg("strides").none())
       // FIXME: PPU BarrierOp lowering is unsupported; these APIs temporarily
       // reuse NVIDIA IR operations.
       .def("create_ppu_mbarrier_init",

@@ -33,6 +33,55 @@ def test_dynamic_instrumentation_and_dialect_loading():
     assert not instrument("context", point="load-dialects", backend="test")
 
 
+@pytest.mark.parametrize("order", [(1, 0), (0, 1)])
+@pytest.mark.parametrize("explicit_strides", [False, True])
+def test_ppu_aiu_gluon_stride_binding(order, explicit_strides, tmp_path):
+    from triton._C import libtriton
+    if not hasattr(libtriton, "ppu"):
+        pytest.skip("Requires the PPU compiler backend")
+    from triton._C.libtriton import gluon_ir, ir, ppu
+    from triton.experimental.gluon.language.ppu.ppu0015.aiu import get_default_layout
+
+    context = ir.context()
+    ir.load_dialects(context)
+    ppu.load_dialects(context)
+    layout, root = get_default_layout(1, [16, 16], 16, order=order)
+    bases = str(layout.offset_bases)
+    source = tmp_path / "aiu-binding.mlir"
+    source.write_text(f'''
+#linear = #ttg.shared_linear<{{offset = {bases}, block = []}}, alignment = 128>
+#smem = #ttg.shared_memory
+module {{
+  tt.func private @copy(%ptr: !tt.ptr<f16>, %view: !ttg.memdesc<16x16xf16, #linear, #smem, mutable, {root[0]}x{root[1]}>) {{
+    tt.return
+  }}
+}}
+''')
+    mod = ir.parse_mlir_module(str(source), context)
+    mod.context = context
+    blocks = []
+    mod.walk(lambda op: blocks.append(op.get_block()) if op.get_name() == "tt.return" else None)
+    block = blocks[0]
+    builder = gluon_ir.GluonOpBuilder(context)
+    builder.set_insertion_point_to_start(block)
+    zero = builder.get_int32(0)
+    shape = [builder.get_int64(48), builder.get_int64(80)]
+    expected = [96, 1] if order == (1, 0) else [1, 64]
+    strides = [builder.get_int64(value) for value in expected] if explicit_strides else None
+    builder.create_async_aiu_copy_global_to_local(block.get_argument(1), block.get_argument(0), [zero, zero], shape,
+                                                  strides)
+    if not explicit_strides:
+        expected = [80, 1] if order == (1, 0) else [1, 48]
+    copies = []
+    mod.walk(lambda op: copies.append(op) if op.get_name() == "ttpg.async_aiu_copy_global_to_local" else None)
+    assert len(copies) == 1
+    assert copies[0].get_num_operands() == 8
+    constants = {}
+    mod.walk(lambda op: constants.update({op.get_result(0).id(): op.get_constant_value()})
+             if op.get_name() == "arith.constant" else None)
+    assert [constants[copies[0].get_operand(i).id()] for i in (5, 6)] == expected
+
+
 @pytest.mark.parametrize("capability", [80, 89])
 def test_ppu_proton_shared_buffer_before_llvm(capability, monkeypatch, tmp_path):
     from triton._C import libtriton

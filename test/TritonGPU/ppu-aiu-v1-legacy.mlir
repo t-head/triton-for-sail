@@ -1,6 +1,6 @@
 // RUN: triton-opt %s -split-input-file -tritonppugpu-canonicalize-shared-layouts | FileCheck %s --check-prefix=LAYOUT
-// RUN: triton-opt %s -split-input-file -tritonppugpu-canonicalize-shared-layouts -allocate-shared-memory-ppu='compute-capability=80' -convert-triton-gpu-to-llvm-ppu='compute-capability=80' -convert-ppu-gpu-to-llvm | FileCheck %s --check-prefix=LOWER
-// RUN: triton-opt %s -split-input-file -tritonppugpu-canonicalize-shared-layouts -allocate-shared-memory-ppu='compute-capability=80' -convert-triton-gpu-to-llvm-ppu='compute-capability=80' -convert-ppu-gpu-to-llvm | mlir-translate -split-input-file -mlir-to-llvmir | FileCheck %s --check-prefix=LLVM
+// RUN: triton-opt %s -split-input-file -tritonppugpu-canonicalize-shared-layouts -allocate-shared-memory-ppu='compute-capability=80' -convert-triton-gpu-to-llvm-ppu='compute-capability=80' -convert-ppu-gpu-to-llvm -verify-diagnostics | FileCheck %s --check-prefix=LOWER
+// RUN: triton-opt %s -split-input-file -tritonppugpu-canonicalize-shared-layouts -allocate-shared-memory-ppu='compute-capability=80' -convert-triton-gpu-to-llvm-ppu='compute-capability=80' -convert-ppu-gpu-to-llvm -verify-diagnostics | mlir-translate -split-input-file -mlir-to-llvmir | FileCheck %s --check-prefix=LLVM
 
 #mma = #ttg.ppu_mma<{versionMajor = 1, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 16], vecSize = 2}>
 #dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>
@@ -42,5 +42,71 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     %alloc = ttg.local_alloc %ptrs : (tensor<256x!tt.ptr<i32>, #blocked>) -> !ttg.memdesc<256x!tt.ptr<i32>, #shared, #smem, mutable>
     %loaded = ttg.local_load %alloc : !ttg.memdesc<256x!tt.ptr<i32>, #shared, #smem, mutable> -> tensor<256x!tt.ptr<i32>, #blocked>
     tt.return %loaded : tensor<256x!tt.ptr<i32>, #blocked>
+  }
+}
+
+// -----
+
+#aiu = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [16, 16, 1, 1, 1], order = [1, 0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:80", "ttg.threads-per-warp" = 32 : i32} {
+  // LAYOUT-LABEL: @reject_legacy_negative_row_stride
+  // LAYOUT: async_aiu_copy_global_to_local
+  tt.func @reject_legacy_negative_row_stride(%ptr: !tt.ptr<f16>) {
+    %zero = arith.constant 0 : i32
+    %extent = arith.constant 16 : i64
+    %stride_one = arith.constant 1 : i64
+    %row_stride = arith.constant -16 : i64
+    %root = ttg.local_alloc : () -> !ttg.memdesc<16x16xf16, #aiu, #smem, mutable>
+    // expected-error @+2 {{PPU0010 AIU loads require dense rows and a unit contiguous stride}}
+    // expected-error @+1 {{failed to legalize operation 'ttpg.async_aiu_copy_global_to_local' that was explicitly marked illegal}}
+    %token = ttpg.async_aiu_copy_global_to_local %ptr[%zero, %zero][%extent, %extent][%row_stride, %stride_one] %root : !tt.ptr<f16> -> !ttg.memdesc<16x16xf16, #aiu, #smem, mutable>
+    %group = ttg.async_commit_group tokens %token
+    ttg.async_wait %group {num = 0 : i32}
+    tt.return
+  }
+}
+
+// -----
+
+#aiu = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [16, 16, 1, 1, 1], order = [1, 0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:80", "ttg.threads-per-warp" = 32 : i32} {
+  // LAYOUT-LABEL: @reject_legacy_negative_row_unknown_width
+  // LAYOUT: async_aiu_copy_global_to_local
+  tt.func @reject_legacy_negative_row_unknown_width(%ptr: !tt.ptr<f16>, %cols: i64) {
+    %zero = arith.constant 0 : i32
+    %rows = arith.constant 16 : i64
+    %stride_one = arith.constant 1 : i64
+    %row_stride = arith.constant -16 : i64
+    %root = ttg.local_alloc : () -> !ttg.memdesc<16x16xf16, #aiu, #smem, mutable>
+    // expected-error @+2 {{PPU0010 AIU loads require dense rows and a unit contiguous stride}}
+    // expected-error @+1 {{failed to legalize operation 'ttpg.async_aiu_copy_global_to_local' that was explicitly marked illegal}}
+    %token = ttpg.async_aiu_copy_global_to_local %ptr[%zero, %zero][%rows, %cols][%row_stride, %stride_one] %root : !tt.ptr<f16> -> !ttg.memdesc<16x16xf16, #aiu, #smem, mutable>
+    %group = ttg.async_commit_group tokens %token
+    ttg.async_wait %group {num = 0 : i32}
+    tt.return
+  }
+}
+
+// -----
+
+#aiu = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [16, 16, 1, 1, 1], order = [1, 0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:80", "ttg.threads-per-warp" = 32 : i32} {
+  // LAYOUT-LABEL: @reject_legacy_nondense_row_stride
+  // LAYOUT: async_aiu_copy_global_to_local
+  tt.func @reject_legacy_nondense_row_stride(%ptr: !tt.ptr<f16>) {
+    %zero = arith.constant 0 : i32
+    %extent = arith.constant 16 : i64
+    %stride_one = arith.constant 1 : i64
+    %row_stride = arith.constant 32 : i64
+    %root = ttg.local_alloc : () -> !ttg.memdesc<16x16xf16, #aiu, #smem, mutable>
+    // expected-error @+2 {{PPU0010 AIU loads require dense rows and a unit contiguous stride}}
+    // expected-error @+1 {{failed to legalize operation 'ttpg.async_aiu_copy_global_to_local' that was explicitly marked illegal}}
+    %token = ttpg.async_aiu_copy_global_to_local %ptr[%zero, %zero][%extent, %extent][%row_stride, %stride_one] %root : !tt.ptr<f16> -> !ttg.memdesc<16x16xf16, #aiu, #smem, mutable>
+    %group = ttg.async_commit_group tokens %token
+    ttg.async_wait %group {num = 0 : i32}
+    tt.return
   }
 }

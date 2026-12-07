@@ -16,7 +16,8 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.targ
   tt.func @narrow_aiu_root(%ptr: !tt.ptr<f16>) -> tensor<16x16xf16, #blocked> {
     %zero = arith.constant 0 : i32
     %extent = arith.constant 16 : i64
-    %value = "tt.aiu_load"(%ptr, %zero, %zero, %extent, %extent) {order = array<i32: 1, 0>} : (!tt.ptr<f16>, i32, i32, i64, i64) -> tensor<16x16xf16, #blocked>
+    %stride_one = arith.constant 1 : i64
+    %value = "tt.aiu_load"(%ptr, %zero, %zero, %extent, %extent, %extent, %stride_one) {order = array<i32: 1, 0>} : (!tt.ptr<f16>, i32, i32, i64, i64, i64, i64) -> tensor<16x16xf16, #blocked>
     tt.return %value : tensor<16x16xf16, #blocked>
   }
 }
@@ -37,7 +38,8 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     %zero = arith.constant 0 : i32
     %rows = arith.constant 64 : i64
     %cols = arith.constant 128 : i64
-    %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols) {order = array<i32: 1, 0>} : (!tt.ptr<bf16>, i32, i32, i64, i64) -> tensor<64x128xbf16, #blocked>
+    %stride_one = arith.constant 1 : i64
+    %value = "tt.aiu_load"(%ptr, %zero, %zero, %rows, %cols, %cols, %stride_one) {order = array<i32: 1, 0>} : (!tt.ptr<bf16>, i32, i32, i64, i64, i64, i64) -> tensor<64x128xbf16, #blocked>
     tt.return %value : tensor<64x128xbf16, #blocked>
   }
 }

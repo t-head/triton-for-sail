@@ -384,6 +384,7 @@ class AutotuneListener(Protocol):
 class autotuning_knobs(base_knobs):
     cache: env_bool = env_bool("TRITON_CACHE_AUTOTUNING")
     print: env_bool = env_bool("TRITON_PRINT_AUTOTUNING")
+    prune: env_bool = env_bool("TRITON_AUTOTUNE_PRUNE")
     listener: Union[AutotuneListener, None] = None
 
 

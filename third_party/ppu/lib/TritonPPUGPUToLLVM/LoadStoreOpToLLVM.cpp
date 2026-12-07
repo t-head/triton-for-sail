@@ -25,6 +25,7 @@
 #include "TargetInfo.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/TypeUtilities.h"
@@ -821,7 +822,6 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
           "$14;";
     }
     Value predW = b.icmp_ult(warpIdxM, b.i32_val(warpCopyW));
-    auto i32Ty = IntegerType::get(op.getContext(), 32);
     for (unsigned copyIdx = 0; copyIdx * swizzledElemsCTA < tileC; copyIdx++) {
       Value copiesLoc = b.i32_val(copyIdx * swizzledElemsCTA);
       Value warpsLoc = b.mul(warpIdxN, b.i32_val(swizzledElems));
@@ -829,8 +829,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       Value pred = b.and_(predC, predW);
 
       Value tensorStrideW =
-          b.mul(b.trunc(i32Ty, dimC), b.i32_val(elementSizeInBytes));
-      Value tensorStrideN = b.mul(b.trunc(i32Ty, dimW), tensorStrideW);
+          b.mul(adaptor.getStrides()[order[1]], b.i64_val(elementSizeInBytes));
+      Value tensorStrideN = b.mul(dimW, tensorStrideW);
 #if 1
       Value startW = b.add(coordW, b.mul(warpIdxM, b.i32_val(cubeWElems)));
       Value copyZOff = b.mul(b.i32_val(copyIdx), b.i32_val(swizzledElemsCTA));
@@ -860,8 +860,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       operands.push_back(tixBuilderAIU.newOperand(cubeC, "r"));
       operands.push_back(tixBuilderAIU.newOperand(cubeW, "r"));
       operands.push_back(tixBuilderAIU.newOperand(cubeN, "r"));
-      operands.push_back(tixBuilderAIU.newOperand(tensorStrideW, "r"));
-      operands.push_back(tixBuilderAIU.newOperand(tensorStrideN, "r"));
+      operands.push_back(tixBuilderAIU.newOperand(tensorStrideW, "l"));
+      operands.push_back(tixBuilderAIU.newOperand(tensorStrideN, "l"));
       operands.push_back(tixBuilderAIU.newOperand(startC, "r"));
       operands.push_back(tixBuilderAIU.newOperand(startW, "r"));
       operands.push_back(tixBuilderAIU.newOperand(startN, "r"));
@@ -888,19 +888,51 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
            "cache modifiers not supported yet.");
     assert(op.getEvict() == triton::EvictionPolicy::NORMAL &&
            "eviction policy not supported yet.");
-    auto encoding = op.getResult().getType().getEncoding();
+    auto tensorType = op.getResult().getType();
+    auto encoding = tensorType.getEncoding();
     int computeCapability = targetInfo.getComputeCapability();
-    if (computeCapability == 89 && isa<ttg::SharedLinearEncodingAttr>(encoding))
-      return PPUAIUV2Conversion(op, adaptor, rewriter);
-    if (computeCapability == 80) {
-      if (auto shared = dyn_cast<ttg::PPUAIUSharedEncodingAttr>(encoding)) {
-        if (shared.isPPU0010())
-          return PPUAIUV1Conversion(op, adaptor, rewriter);
-      }
+    auto legacy = dyn_cast<ttg::PPUAIUSharedEncodingAttr>(encoding);
+    bool isPPU0010 = computeCapability == 80 && legacy && legacy.isPPU0010();
+    bool isPPU0015 =
+        computeCapability == 89 && isa<ttg::SharedLinearEncodingAttr>(encoding);
+    if (!isPPU0010 && !isPPU0015)
+      return rewriter.notifyMatchFailure(
+          op, "AIU copy requires SharedLinear on cc89 or PPU0010 AIU shared "
+              "encoding on cc80");
+
+    auto order = ttg::getOrder(tensorType);
+    if (order.size() != 2 || op.getShape().size() != 2 ||
+        op.getStrides().size() != 2)
+      return op.emitError("AIU loads require a two-dimensional tensor");
+    if (!tensorType.getElementType().isIntOrFloat())
+      return op.emitError("AIU loads require 8-, 16-, or 32-bit elements");
+    unsigned elemBytes =
+        tensorType.getElementType().getIntOrFloatBitWidth() / 8;
+    if (elemBytes != 1 && elemBytes != 2 && elemBytes != 4)
+      return op.emitError("AIU loads require 8-, 16-, or 32-bit elements");
+    auto inner = getConstantIntValue(op.getStrides()[order[0]]);
+    auto row = getConstantIntValue(op.getStrides()[order[1]]);
+    bool invalid = inner && *inner != 1;
+    if (isPPU0010) {
+      if (row && *row < 0)
+        invalid = true;
+      auto length = getConstantIntValue(op.getShape()[order[0]]);
+      if (row && length)
+        invalid |= *row != *length;
+    } else if (row) {
+      constexpr int64_t maxRowStrideBytes = (int64_t{1} << 40) - 1;
+      invalid |= *row <= 0 || *row > maxRowStrideBytes / elemBytes;
     }
-    return rewriter.notifyMatchFailure(
-        op, "AIU copy requires SharedLinear on cc89 or PPU0010 AIU shared "
-            "encoding on cc80");
+    if (invalid)
+      return op.emitError(
+          isPPU0010
+              ? "PPU0010 AIU loads require dense rows and a unit contiguous "
+                "stride"
+              : "AIU loads require a unit contiguous stride and a positive "
+                "row byte stride fitting in 40 bits");
+    if (isPPU0010)
+      return PPUAIUV1Conversion(op, adaptor, rewriter);
+    return PPUAIUV2Conversion(op, adaptor, rewriter);
   }
 };
 

@@ -423,7 +423,8 @@ void createAIUAsyncCopy(scf::ForOp forOp, tt::AIULoadOp loadOp, Value alloc,
       getLogicalView(builder, createSingleBufferView(builder, alloc, insertIdx),
                      cast<RankedTensorType>(loadOp->getResult(0).getType()));
   Operation *copy = triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp::create(
-      builder, src, loadOp.getIndices(), loadOp.getShape(), view);
+      builder, src, loadOp.getIndices(), loadOp.getShape(), loadOp.getStrides(),
+      view);
   Operation *commit =
       ttg::AsyncCommitGroupOp::create(builder, copy->getResult(0));
 
