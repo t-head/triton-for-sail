@@ -84,7 +84,8 @@ public:
     Value alloc = LocalAllocOp::create(rewriter, loc, memDescType, Value());
 
     Operation *copy = triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp::create(
-        rewriter, loc, op.getSrcPtr(), op.getIndices(), op.getShape(), alloc);
+        rewriter, loc, op.getSrcPtr(), op.getIndices(), op.getShape(),
+        op.getStrides(), alloc);
 
     Value Zero = arith::ConstantIntOp::create(rewriter, loc, 0, 0);
 

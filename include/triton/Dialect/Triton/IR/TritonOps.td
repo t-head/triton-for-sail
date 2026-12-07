@@ -1464,6 +1464,7 @@ def TT_AIULoadOp : TT_Op<"aiu_load", [
     TT_PtrLike:$src_ptr,
     Variadic<I32>:$indices,
     Variadic<I64>:$shape,
+    Variadic<I64>:$strides,
     DefaultValuedAttr<DenseI32ArrayAttr, "::llvm::ArrayRef<int32_t>{1, 0}">:$order,
     DefaultValuedAttr<TT_CacheModifierAttr, "::mlir::triton::CacheModifier::NONE">:$cache,
     DefaultValuedAttr<TT_EvictionPolicyAttr, "::mlir::triton::EvictionPolicy::NORMAL">:$evict
@@ -1472,7 +1473,7 @@ def TT_AIULoadOp : TT_Op<"aiu_load", [
   let results = (outs TT_Tensor:$result);
 
   let assemblyFormat = [{
-    $src_ptr `[` $indices `]` `[` $shape `]` `[` $order `]`
+    $src_ptr `[` $indices `]` `[` $shape `]` `[` $strides `]` `[` $order `]`
     oilist(
       `cacheModifier` `=` $cache |
       `evictionPolicy` `=` $evict
