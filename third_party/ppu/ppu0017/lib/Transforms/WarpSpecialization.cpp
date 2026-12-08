@@ -111,8 +111,12 @@ public:
       }
       // Clear async_task.
     }
-    if (!success)
+    if (!success) {
+      funcOp.emitError("warp specialization failed: no valid partition "
+                       "configuration found for 2 or 3 warp groups");
       signalPassFailure();
+      return;
+    }
 
     ppu::doCodePartition(funcOp, numStages);
     if (dumpIntermediateSteps) {

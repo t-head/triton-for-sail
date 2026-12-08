@@ -81,7 +81,7 @@ class HggcUtils(object):
 
     def __init__(self):
         mod = compile_module_from_src(
-            src=Path(os.path.join(dirname, "driver.c")).read_text(),
+            src=f"// Linked driver: {lib_name}\n" + Path(os.path.join(dirname, "driver.c")).read_text(),
             name="hggc_utils",
             library_dirs=library_dirs(),
             include_dirs=include_dirs,

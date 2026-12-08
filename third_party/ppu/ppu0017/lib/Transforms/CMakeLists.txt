@@ -16,6 +16,8 @@ add_triton_library(PPU0017Transforms
   PPU0017TransformsIncGen
 
   LINK_LIBS PUBLIC
+  PPUWSIR
+  TritonPPUGPUIR
   TritonIR
   TritonGPUIR
   MLIRTransformUtils
