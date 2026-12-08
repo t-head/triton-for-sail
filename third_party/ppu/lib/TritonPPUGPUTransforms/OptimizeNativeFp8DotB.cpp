@@ -65,7 +65,7 @@ bool isNativeFp8DotBConversion(ConvertLayoutOp cvtOp) {
     return false;
   auto dstDotOp =
       dyn_cast<triton::gpu::DotOperandEncodingAttr>(dstType.getEncoding());
-  if (!dstDotOp || !cvtNeedsSharedMemory(srcType, dstType))
+  if (!dstDotOp || !cvtNeedsSharedMemory(cvtOp))
     return false;
   auto ppuMma =
       dyn_cast<triton::gpu::PPUMmaEncodingAttr>(dstDotOp.getParent());
