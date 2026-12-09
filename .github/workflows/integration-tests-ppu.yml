@@ -40,9 +40,10 @@ jobs:
           nproc_per_node: 1
           node_selector: "board-type=${{ matrix.runner }}"
           namespace: ppu-sched
-          # Mount NAS so the pod can hand test results back to the runner:
-          #   host /wl_nas -> pod /mnt/wl_nas  (runner sees NAS at /wl_nas, pod at /mnt/wl_nas)
-          host_volumes: /nas_aisw:/nas_aisw,/wl_nas:/mnt/wl_nas
+          # NAS roots are mounted read-only by cluster-run policy; the result
+          # hand-off directory lives outside the run working directory, so it
+          # needs an explicit read-write declaration (host /wl_nas -> pod /mnt/wl_nas).
+          host_volumes: /wl_nas/devops/triton-ci/${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.runner }}:/mnt/wl_nas/devops/triton-ci/${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.runner }}:rw
           extra_env: BOARD_TYPE=${{ matrix.runner }}
           timeout_minutes: 300
           command: |
