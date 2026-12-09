@@ -56,14 +56,14 @@ void init_triton_ppu_passes_ttgpuir(py::module &&m) {
 }
 
 static std::unique_ptr<mlir::Pass>
-createTritonGPUFenceInsertionWrapper(int32_t capability) {
+createTritonPPUGPUFenceInsertionWrapper(int32_t capability) {
   mlir::TritonPPUGPUFenceInsertionOptions options;
   options.computeCapability = capability;
   return mlir::createTritonPPUGPUFenceInsertion(options);
 }
 
 static std::unique_ptr<mlir::Pass>
-createTritonGPUProxyFenceInsertionWrapper(int32_t capability) {
+createTritonPPUGPUProxyFenceInsertionWrapper(int32_t capability) {
   mlir::TritonPPUGPUProxyFenceInsertionOptions options;
   options.computeCapability = capability;
   return mlir::createTritonPPUGPUProxyFenceInsertion(options);
@@ -72,9 +72,9 @@ createTritonGPUProxyFenceInsertionWrapper(int32_t capability) {
 void init_triton_ppu_passes_ttppugpuir(py::module &&m) {
   ADD_PASS_WRAPPER_0("add_plan_cta", mlir::createTritonPPUGPUPlanCTAPass);
   ADD_PASS_WRAPPER_1("add_fence_insertion",
-                     createTritonGPUFenceInsertionWrapper, int32_t);
+                     createTritonPPUGPUFenceInsertionWrapper, int32_t);
   ADD_PASS_WRAPPER_1("add_proxy_fence_insertion",
-                     createTritonGPUProxyFenceInsertionWrapper, int32_t);
+                     createTritonPPUGPUProxyFenceInsertionWrapper, int32_t);
   ADD_PASS_WRAPPER_0("add_tma_lowering",
                      mlir::createTritonPPUGPUTMALoweringPass);
   ADD_PASS_WRAPPER_0("add_aiu_lowering", mlir::createTritonPPUAIULoweringPass);

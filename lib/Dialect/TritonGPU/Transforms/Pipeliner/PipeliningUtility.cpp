@@ -297,6 +297,26 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     arriveBarrier.getPredMutable().assign(mask);
     return op;
   }
+  if (auto waitBarrier = dyn_cast<ttpg::WaitBarrierOp>(op)) {
+    rewriter.setInsertionPoint(waitBarrier);
+    Value mask = pred;
+    Value currentPred = waitBarrier.getPred();
+    if (currentPred) {
+      mask = getPredMask(rewriter, currentPred.getType(), currentPred, pred);
+    }
+    waitBarrier.getPredMutable().assign(mask);
+    return op;
+  }
+  if (auto arriveBarrier = dyn_cast<ttpg::ArriveBarrierOp>(op)) {
+    rewriter.setInsertionPoint(arriveBarrier);
+    Value mask = pred;
+    Value currentPred = arriveBarrier.getPred();
+    if (currentPred) {
+      mask = getPredMask(rewriter, currentPred.getType(), currentPred, pred);
+    }
+    arriveBarrier.getPredMutable().assign(mask);
+    return op;
+  }
   if (auto commit = dyn_cast<ttng::TCGen5CommitOp>(op)) {
     rewriter.setInsertionPoint(commit);
     Value mask = pred;
@@ -666,7 +686,8 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
       op->emitError() << "unrecognized tma load type";
       llvm::report_fatal_error("unrecognized tma load type");
     }
-    return ttng::getEncodingFromDescriptor(op, ty, desc);
+    return isPPUTarget(op) ? ttpg::getEncodingFromDescriptor(op, ty, desc)
+                           : ttng::getEncodingFromDescriptor(op, ty, desc);
   }
 
   if (isAIULoad(op)) {
@@ -775,17 +796,20 @@ allocTMABuffers(scf::ForOp forOp,
     // loop-carried value. That would save us from allocating another buffer
     // just for the init value
     auto loc = op.getLoc();
+    bool isPPU = isPPUTarget(op);
+    int tmaSizeBytes = isPPU ? ttpg::TMA_SIZE_BYTES : ttng::TMA_SIZE_BYTES;
+    int tmaAlign = isPPU ? ttpg::TMA_ALIGN : ttng::TMA_ALIGN;
     Value alloc = triton::gpu::GlobalScratchAllocOp::create(
         rewriter, loc, triton::getPointerType(rewriter.getI8Type()),
-        maxStage * ttng::TMA_SIZE_BYTES, ttng::TMA_ALIGN);
+        maxStage * tmaSizeBytes, tmaAlign);
     tmaBufferMapping[op.getOperation()] = alloc;
   });
 }
 
 static Value subviewTMADescriptor(OpBuilder &builder, Location loc, Value alloc,
-                                  Value counter) {
+                                  Value counter, int tmaSizeBytes) {
   Value tmaSizeVal =
-      arith::ConstantIntOp::create(builder, loc, ttng::TMA_SIZE_BYTES, 32);
+      arith::ConstantIntOp::create(builder, loc, tmaSizeBytes, 32);
   Value offset = arith::MulIOp::create(builder, loc, tmaSizeVal, counter);
   return triton::AddPtrOp::create(builder, loc, alloc.getType(), alloc, offset);
 }
@@ -811,8 +835,10 @@ static LogicalResult rewriteTMABufferUpdates(
                                       schedule);
 
     BlockArgument counter = tmaCounters[iOp];
-    Value nextBuf =
-        subviewTMADescriptor(builder, builder.getLoc(), alloc, counter);
+    int tmaSizeBytes = isPPUTarget(makeDescOp) ? ttpg::TMA_SIZE_BYTES
+                                               : ttng::TMA_SIZE_BYTES;
+    Value nextBuf = subviewTMADescriptor(builder, builder.getLoc(), alloc,
+                                         counter, tmaSizeBytes);
     Value nextDesc;
     if (isPPUTarget(makeDescOp)) {
       if (failed(ttpg::createTMADesc(nextBuf, makeDescOp, builder)))

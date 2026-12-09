@@ -120,7 +120,9 @@ bool hasWGMMA(ModuleOp module) {
 bool hasTMAStore(ModuleOp module) {
   bool hasTMAStore = false;
   module.walk([&](Operation *op) {
-    if (isa<AsyncTMACopyLocalToGlobalOp, TMAStoreWaitOp>(op)) {
+    if (isa<AsyncTMACopyLocalToGlobalOp, TMAStoreWaitOp,
+            mlir::triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp,
+            mlir::triton::ppu_gpu::TMAStoreWaitOp>(op)) {
       hasTMAStore = true;
     }
   });
@@ -195,7 +197,7 @@ bool isBarrier(triton::gpu::LocalAllocOp op) {
   SetVector<Operation *> forwardSlice;
   ForwardSliceOptions options;
   options.filter = [&](Operation *op) {
-    if (isa<InitBarrierOp>(op)) {
+    if (isa<InitBarrierOp, mlir::triton::ppu_gpu::InitBarrierOp>(op)) {
       foundInitBarrier = true;
       return false;
     }

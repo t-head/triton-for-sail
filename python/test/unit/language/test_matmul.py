@@ -812,8 +812,11 @@ def test_blocked_scale_mxfp(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE_
                               and ttgir.count(f"ttg.local_alloc : () -> !ttg.memdesc<{NUM_STAGES}x{BLOCK_K}x{BLOCK_N}"))
 
         if load_pipelined and USE_2D_SCALE_LOAD:
-            # If load is pipelined and tmem_copy is used,  MMA pipelining should also kick in
-            assert "ttng.wait_barrier" in ttgir
+            if is_ppu():
+                assert "ttpg.warp_group_dot_wait" in ttgir
+            else:
+                # If load is pipelined and tmem_copy is used,  MMA pipelining should also kick in
+                assert "ttng.wait_barrier" in ttgir
         elif not load_pipelined:
             # The behavior of load pipelining seems to depend on the size of input tensors.
             # In this test, it fails to pipeline the RHS tensor when N is not a multiple of 128. Pipelining of the LHS tensor

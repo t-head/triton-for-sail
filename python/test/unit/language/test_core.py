@@ -5515,13 +5515,16 @@ def test_poison_return(device):
 # -----------------------
 
 
+_num_threads = tl.extra.ppu.num_threads if is_ppu() else tl.extra.cuda.num_threads
+
+
 def test_num_threads(device):
     if is_hip():
         pytest.skip("test_num_threads is not supported in HIP")
 
     @triton.jit
     def kernel(Out):
-        num_threads: tl.constexpr = tl.extra.cuda.num_threads()
+        num_threads: tl.constexpr = _num_threads()
         offs = tl.arange(0, num_threads)
         tl.store(Out + offs, 1)
 

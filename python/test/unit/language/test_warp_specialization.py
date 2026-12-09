@@ -7,12 +7,16 @@ import triton.language as tl
 from triton._internal_testing import is_hip, is_hopper, is_blackwell, is_ppu
 from triton.tools.tensor_descriptor import TensorDescriptor
 
-if not is_hip() and torch.cuda.is_available() and torch.cuda.get_device_capability()[0] in [9, 10]:
+acblas = None
+cublas = None
+if is_ppu() and torch.cuda.is_available() and torch.cuda.get_device_capability()[0] in [9, 10]:
+    from triton._C.libtriton import ppu
+    acblas_workspace = torch.empty(32 * 1024 * 1024, device="cuda", dtype=torch.uint8)
+    acblas = ppu.acblas.AcblasLt(acblas_workspace)
+elif not is_hip() and torch.cuda.is_available() and torch.cuda.get_device_capability()[0] in [9, 10]:
     from triton._C.libtriton import nvidia
     cublas_workspace = torch.empty(32 * 1024 * 1024, device="cuda", dtype=torch.uint8)
     cublas = nvidia.cublas.CublasLt(cublas_workspace)
-else:
-    cublas = None
 
 
 def is_ppu17():
@@ -293,7 +297,10 @@ def test_warp_specialize_tma_matmul(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_S
         assert "ttg.warp_specialize" in ttgir
 
     ref_out = torch.empty((M, N), dtype=dtype, device=device)
-    cublas.matmul(A, B, ref_out)
+    if is_ppu():
+        acblas.matmul(A, B, ref_out)
+    else:
+        cublas.matmul(A, B, ref_out)
     torch.testing.assert_close(ref_out.to(torch.float16), C.to(torch.float16), atol=0.03, rtol=0.03)
 
 
@@ -399,7 +406,10 @@ def test_warp_specialize_tma_matmul_persistent(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE
         assert "ttg.warp_specialize" in ttgir
 
     ref_out = torch.empty((M, N), dtype=dtype, device=device)
-    cublas.matmul(A, B, ref_out)
+    if is_ppu():
+        acblas.matmul(A, B, ref_out)
+    else:
+        cublas.matmul(A, B, ref_out)
     torch.testing.assert_close(ref_out.to(torch.float16), C.to(torch.float16), atol=0.03, rtol=0.03)
 
 
