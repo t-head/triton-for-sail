@@ -110,7 +110,7 @@ bool hasWGMMA(ModuleOp module) {
     if (isa<WarpGroupDotOp, WarpGroupDotWaitOp,
             mlir::triton::ppu_gpu::WarpGroupDotOp,
             mlir::triton::ppu_gpu::WarpGroupDotScaledOp,
-            mlir::triton::nvidia_gpu::WarpGroupDotWaitOp>(op)) {
+            mlir::triton::ppu_gpu::WarpGroupDotWaitOp>(op)) {
       hasWGMMA = true;
     }
   });

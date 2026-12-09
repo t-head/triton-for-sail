@@ -727,14 +727,6 @@ private:
             MemEffectsOpInfo::Effects{/*.rw =*/MemEffectsOpInfo::Effects::Read,
                                       /*.buf =*/wgmmaScaledOp.getB(),
                                       /*.operandName =*/"B"});
-        info->operandEffects.emplace_back(
-            MemEffectsOpInfo::Effects{/*.rw =*/MemEffectsOpInfo::Effects::Read,
-                                      /*.buf =*/wgmmaScaledOp.getAScale(),
-                                      /*.operandName =*/"AScale"});
-        info->operandEffects.emplace_back(
-            MemEffectsOpInfo::Effects{/*.rw =*/MemEffectsOpInfo::Effects::Read,
-                                      /*.buf =*/wgmmaScaledOp.getBScale(),
-                                      /*.operandName =*/"BScale"});
       }
     }
     return info;

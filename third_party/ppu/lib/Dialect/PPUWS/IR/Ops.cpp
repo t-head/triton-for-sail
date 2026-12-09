@@ -161,7 +161,13 @@ ParseResult WarpGroupOp::parse(OpAsmParser &p, OperationState &result) {
 
   result.addAttribute(getNumWarpsAttrName(result.name),
                       p.getBuilder().getDenseI32ArrayAttr(partitionNumWarps));
-
+  if (!result.regions.empty() && !result.regions.front()->empty()) {
+    Block &firstBlock = result.regions.front()->front();
+    if (!firstBlock.empty()) {
+      if (auto yield = dyn_cast<WarpGroupYieldOp>(&firstBlock.back()))
+        result.addTypes(yield->getOperandTypes());
+    }
+  }
   return success();
 }
 

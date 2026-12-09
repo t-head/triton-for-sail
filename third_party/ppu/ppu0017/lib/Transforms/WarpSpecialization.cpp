@@ -60,8 +60,19 @@ public:
       return;
 
     int numWarps = mlir::triton::gpu::lookupNumWarps(funcOp);
-    if (numWarps != 4)
+    auto moduleOp = funcOp->getParentOfType<ModuleOp>();
+    if (numWarps != 4 ||
+        mlir::triton::gpu::TritonGPUDialect::getNumCTAs(moduleOp) != 1)
       return;
+
+    for (auto forOp : loops) {
+      int64_t loopNumStages = numStages;
+      if (auto attr = forOp->getAttrOfType<IntegerAttr>(
+              mlir::triton::kNumStagesAttrName))
+        loopNumStages = attr.getInt();
+      if (loopNumStages <= 0)
+        return;
+    }
 
     // FIXME: skip warpspec if there is else block. Need to improve
     // CodePartitioning to correctly handle channels in else block.
@@ -77,7 +88,6 @@ public:
       return;
 
     OpBuilder builder(funcOp);
-    auto moduleOp = funcOp->getParentOfType<ModuleOp>();
     unsigned numWarpGroups = 3;
     // FIXME: skip data partitioning with on-host TMA.
     bool success = false;
@@ -127,6 +137,8 @@ public:
     ppu::doTokenLowering(funcOp, numWarpGroups - 1);
     // Clear num_stages to disable SWP.
     funcOp->walk([&](scf::ForOp forOp) {
+      if (!forOp->getParentOfType<mlir::triton::gpu::WarpSpecializeOp>())
+        return;
       forOp->setAttr(mlir::triton::kNumStagesAttrName,
                      builder.getI32IntegerAttr(0));
     });
