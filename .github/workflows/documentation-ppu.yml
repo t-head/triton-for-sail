@@ -1,0 +1,110 @@
+name: Documentation PPU
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 9 * * *"
+
+permissions:
+  contents: read
+
+env:
+  PPU_IMAGE: download.t-head.cn/docker_release/pytorch:sdk2.2.0-2.13.0-ubuntu24.04-hggcrt3-py312-20261005
+
+jobs:
+  build-docs:
+    if: github.repository == 't-head/triton-for-sail'
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: "true"
+
+      - name: Build docs
+        id: build-docs
+        uses: t-head/ci-infra/cluster-run@main
+        with:
+          image: ${{ env.PPU_IMAGE }}
+          nnodes: 0
+          nproc_per_node: 1
+          node_selector: "board-type=ZW-M890P"
+          namespace: ppu-sched
+          # NAS roots are mounted read-only by cluster-run policy; the docs
+          # hand-off directory needs an explicit read-write declaration
+          # (host /wl_nas -> pod /mnt/wl_nas).
+          host_volumes: /wl_nas/devops/triton-docs/${{ github.run_id }}/${{ github.run_attempt }}:/mnt/wl_nas/devops/triton-docs/${{ github.run_id }}/${{ github.run_attempt }}:rw
+          timeout_minutes: 150
+          command: |
+            cd /workspace/source
+            # Fix: image bakes in PIP_INDEX_URL pointing to unreachable internal server
+            unset PIP_INDEX_URL
+            # Fix: image bakes in git insteadOf redirecting github.com to unreachable internal gerrit
+            git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
+            # PPU SDK is pre-installed in the docker image
+            source /usr/local/PPU_SDK/envsetup.sh
+            # Uninstall any image-bundled triton before building from source
+            for pkg in $(pip list --format=freeze 2>/dev/null | grep -iE '^[^=]*triton[^=]*=' | cut -d= -f1); do
+              pip uninstall -y "$pkg" || true
+            done
+            if python -c "import triton" 2>/dev/null; then
+              SP=$(python -c "import sys; print(next((p for p in sys.path if p.endswith('site-packages')), ''))" 2>/dev/null || true)
+              if [ -n "$SP" ]; then
+                rm -rf "$SP"/triton "$SP"/triton-*.dist-info "$SP"/triton-*.egg-info "$SP"/__editable__*triton* "$SP"/*triton*.pth 2>/dev/null || true
+              fi
+              if python -c "import triton" 2>/dev/null; then
+                echo "[FATAL] image-bundled triton could NOT be removed"; exit 1
+              fi
+            fi
+            # ── Triton dep cache: copy pre-seeded LLVM/deps from NAS to ~/.triton ──
+            TRITON_DEP_CACHE=/mnt/wl_nas/cache/triton
+            _llvm=$( (python3 -c "import json;print(json.load(open('cmake/llvm-info.json'))['llvm_hash'])" 2>/dev/null || cat cmake/llvm-hash.txt 2>/dev/null) | cut -c1-8)
+            _dep=$(cat cmake/*.json cmake/*.txt 2>/dev/null | sha256sum | cut -c1-8)
+            _src=$TRITON_DEP_CACHE/llvm-${_llvm}-${_dep}
+            _dst=${TRITON_HOME:-$HOME}/.triton
+            if [ -n "$_llvm" ] && [ -f "$_src/SEEDED_BY" ] && [ -d "$_src/.triton" ]; then
+              echo "[triton-cache] copy $_src/.triton -> $_dst"
+              mkdir -p "$_dst"
+              if cp -a "$_src/.triton/." "$_dst/"; then
+                find "$_dst/llvm" -maxdepth 1 -type l -delete 2>/dev/null || true
+              else
+                echo "[triton-cache] copy failed, fallback to download"
+                rm -rf "$_dst"
+              fi
+            else
+              echo "[triton-cache] no cache for llvm-${_llvm}-${_dep}, skip"
+            fi
+            # Cap build parallelism to avoid OOM during LLVM/C++ compile
+            export MAX_JOBS=16
+            # Render tutorial code without executing it (no NVIDIA GPU here)
+            export TRITON_DOCS_EXECUTE_EXAMPLES=0
+            # conf.py's setup() does the single triton source build (pip install -e ../)
+            make docs-requirements docs-only || { echo "[FATAL] docs build failed"; exit 1; }
+            NAS_DOC_DIR="/mnt/wl_nas/devops/triton-docs/${{ github.run_id }}/${{ github.run_attempt }}"
+            mkdir -p "$NAS_DOC_DIR"
+            cp -r docs/_build/html/main "$NAS_DOC_DIR/html" || { echo "[FATAL] failed to copy docs to NAS"; exit 1; }
+          cleanup_policy: always
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: /wl_nas/devops/triton-docs/${{ github.run_id }}/${{ github.run_attempt }}/html
+
+  deploy-docs:
+    needs: build-docs
+    runs-on: k8s-runner-group-cpu-thead
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
