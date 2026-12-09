@@ -82,14 +82,288 @@ module {{
     assert [constants[copies[0].get_operand(i).id()] for i in (5, 6)] == expected
 
 
-@pytest.mark.parametrize("capability", [80, 89])
-def test_ppu_proton_shared_buffer_before_llvm(capability, monkeypatch, tmp_path):
+@pytest.fixture
+def ppu_compiler(monkeypatch):
     from triton._C import libtriton
     if not hasattr(libtriton, "ppu"):
         pytest.skip("Requires the PPU compiler backend")
-    from triton._C.libtriton import ir, passes, ppu, proton
-    from triton.backends.ppu.compiler import HGGCOptions, PPUBackend
+    from triton.backends.ppu import compiler
 
+    # Exercise explicit compiler targets without requiring a PPU runtime/device.
+    monkeypatch.setattr(compiler, "is_ppu_device", lambda: True)
+    monkeypatch.setattr(compiler.knobs.runtime, "override_arch", None)
+    return compiler
+
+
+@pytest.mark.parametrize("reader_plan", [0, 1])
+def test_ppu_bulk_reader_plan_layout_fold(reader_plan, ppu_compiler, tmp_path):
+    from triton._C.libtriton import ir, passes, ppu
+
+    context = ir.context()
+    ir.load_dialects(context)
+    ppu.load_dialects(context)
+    source = tmp_path / "reader-fold.mlir"
+    source.write_text(f'''
+#src = #ttg.blocked<{{sizePerThread = [1, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}}>
+#dst = #ttg.blocked<{{sizePerThread = [2, 1], threadsPerWarp = [8, 4], warpsPerCTA = [1, 1], order = [0, 1]}}>
+#shared = #ttg.swizzled_shared<{{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}}>
+#smem = #ttg.shared_memory
+module attributes {{"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32,
+                   "ttg.threads-per-warp" = 32 : i32, ttg.target = "ppu:89"}} {{
+  tt.func @fold(%mem: !ttg.memdesc<32x32xf16, #shared, #smem, mutable>) -> tensor<32x32xf16, #dst> {{
+    %load = ttg.local_load %mem {{ppu.bulk_reader_plan = {reader_plan} : i32}} : !ttg.memdesc<32x32xf16, #shared, #smem, mutable> -> tensor<32x32xf16, #src>
+    %converted = ttg.convert_layout %load : tensor<32x32xf16, #src> -> tensor<32x32xf16, #dst>
+    tt.return %converted : tensor<32x32xf16, #dst>
+  }}
+}}
+''')
+    mod = ir.parse_mlir_module(str(source), context)
+    mod.context = context
+    pm = ir.pass_manager(context)
+    passes.common.add_canonicalizer(pm)
+    pm.run(mod, "reader_layout_fold")
+    text = str(mod)
+    assert "ttg.convert_layout" not in text
+    returned = next(line for line in text.splitlines() if "tt.return " in line).split("tt.return ")[1].split(" :")[0]
+    load = next(line for line in text.splitlines() if f"{returned} = ttg.local_load " in line)
+    assert f"ppu.bulk_reader_plan = {reader_plan} : i32" in load
+
+
+@pytest.mark.parametrize("operand", [0, 1])
+@pytest.mark.parametrize("alignment", [16, 128])
+@pytest.mark.parametrize("reader_plan", [0, 1])
+def test_ppu_reader_ordinary_swizzle_plan(operand, alignment, reader_plan, ppu_compiler, tmp_path):
+    from triton._C.libtriton import ir, ppu
+
+    context = ir.context()
+    ir.load_dialects(context)
+    ppu.load_dialects(context)
+    source = tmp_path / "ordinary-reader.mlir"
+    source.write_text(f'''
+#mma = #ttg.ppu_mma<{{versionMajor = 2, versionMinor = 0, warpsPerCTA = [2, 2], instrShape = [16, 16], vecSize = 2}}>
+#dot = #ttg.dot_op<{{opIdx = {operand}, parent = #mma, kWidth = 2}}>
+#shared = #ttg.shared_linear<{{offset = [[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [0, 32], [0, 64], [1, 8], [2, 16], [4, 32], [8, 0], [16, 0], [32, 0], [64, 0]], block = []}}, alignment = {alignment}>
+#smem = #ttg.shared_memory
+module attributes {{"ttg.num-warps" = 4 : i32, "ttg.num-ctas" = 1 : i32,
+                   "ttg.threads-per-warp" = 32 : i32, ttg.target = "ppu:89"}} {{
+  tt.func @read(%mem: !ttg.memdesc<128x128xf16, #shared, #smem, mutable>) -> tensor<128x128xf16, #dot> {{
+    %values = ttg.local_load %mem : !ttg.memdesc<128x128xf16, #shared, #smem, mutable> -> tensor<128x128xf16, #dot>
+    tt.return %values : tensor<128x128xf16, #dot>
+  }}
+}}
+''')
+    mod = ir.parse_mlir_module(str(source), context)
+    mod.context = context
+    loads = []
+    mod.walk(lambda op: loads.append(op) if op.get_name() == "ttg.local_load" else None)
+    load = loads[0]
+    info = ppu._inspect_shared_reader_plan(
+        load.get_operand(0).get_type(),
+        load.get_result(0).get_type(), 0, reader_plan)
+    assert len(info) == 5
+    assert info[0] in (64, 128)
+    assert info[1] > 0
+    assert info[2] > 0
+    assert info[3] == 1
+    assert info[4] == reader_plan
+    assert ppu._inspect_shared_reader_plan(load.get_operand(0).get_type(), load.get_result(0).get_type(), 2, 0) == []
+
+
+@pytest.mark.parametrize("alignment", [16, 128])
+@pytest.mark.parametrize("reader_plan", [0, 1])
+def test_ppu_reader_alignment_cost(alignment, reader_plan, ppu_compiler, tmp_path):
+    from triton._C.libtriton import ir, ppu
+
+    context = ir.context()
+    ir.load_dialects(context)
+    ppu.load_dialects(context)
+    source = tmp_path / "reader-alignment.mlir"
+    source.write_text(f'''
+#mma = #ttg.ppu_mma<{{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 16], vecSize = 2}}>
+#dot = #ttg.dot_op<{{opIdx = 0, parent = #mma, kWidth = 2}}>
+#shared = #ttg.shared_linear<{{offset = [[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [1, 0], [2, 8], [4, 16], [8, 0]], block = []}}, alignment = {alignment}>
+#smem = #ttg.shared_memory
+module attributes {{"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32,
+                   "ttg.threads-per-warp" = 32 : i32, ttg.target = "ppu:89"}} {{
+  tt.func @read(%mem: !ttg.memdesc<16x32xf16, #shared, #smem, mutable>) -> tensor<16x32xf16, #dot> {{
+    %values = ttg.local_load %mem : !ttg.memdesc<16x32xf16, #shared, #smem, mutable> -> tensor<16x32xf16, #dot>
+    tt.return %values : tensor<16x32xf16, #dot>
+  }}
+}}
+''')
+    mod = ir.parse_mlir_module(str(source), context)
+    mod.context = context
+    loads = []
+    mod.walk(lambda op: loads.append(op) if op.get_name() == "ttg.local_load" else None)
+    load = loads[0]
+    info = ppu._inspect_shared_reader_plan(
+        load.get_operand(0).get_type(),
+        load.get_result(0).get_type(), 0, reader_plan)
+    assert info[:4] == [64, 2, 0, 0]
+    assert info[4] == (reader_plan == 1 or alignment == 128)
+
+
+@pytest.mark.parametrize("reader_plan", [0, 1])
+def test_ppu_reader_equivalent_encoding(reader_plan, ppu_compiler, tmp_path):
+    from triton._C.libtriton import ir, ppu
+
+    context = ir.context()
+    ir.load_dialects(context)
+    ppu.load_dialects(context)
+    source = tmp_path / "equivalent-reader.mlir"
+    source.write_text('''
+#mma = #ttg.ppu_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 16], vecSize = 2}>
+#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>
+#linear = #ttg.shared_linear<{offset = [[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [1, 0], [2, 8], [4, 16], [8, 0]], block = []}, alignment = 16>
+#swizzled = #ttg.swizzled_shared<{vec = 8, perPhase = 2, maxPhase = 4, order = [1, 0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32,
+                   "ttg.threads-per-warp" = 32 : i32, ttg.target = "ppu:89"} {
+  tt.func @linear(%mem: !ttg.memdesc<16x32xf16, #linear, #smem, mutable>) -> tensor<16x32xf16, #dot> {
+    %values = ttg.local_load %mem : !ttg.memdesc<16x32xf16, #linear, #smem, mutable> -> tensor<16x32xf16, #dot>
+    tt.return %values : tensor<16x32xf16, #dot>
+  }
+  tt.func @swizzled(%mem: !ttg.memdesc<16x32xf16, #swizzled, #smem, mutable>) -> tensor<16x32xf16, #dot> {
+    %values = ttg.local_load %mem : !ttg.memdesc<16x32xf16, #swizzled, #smem, mutable> -> tensor<16x32xf16, #dot>
+    tt.return %values : tensor<16x32xf16, #dot>
+  }
+}
+''')
+    mod = ir.parse_mlir_module(str(source), context)
+    mod.context = context
+    loads = []
+    mod.walk(lambda op: loads.append(op) if op.get_name() == "ttg.local_load" else None)
+    infos = [
+        ppu._inspect_shared_reader_plan(op.get_operand(0).get_type(),
+                                        op.get_result(0).get_type(), 0, reader_plan) for op in loads
+    ]
+    assert infos == [[64, 2, 0, 0, reader_plan]] * 2
+
+
+@pytest.mark.parametrize("reader_plan", [0, 1])
+def test_ppu_reader_equivalent_target(reader_plan, ppu_compiler, tmp_path):
+    from triton._C.libtriton import ir, ppu
+
+    context = ir.context()
+    ir.load_dialects(context)
+    ppu.load_dialects(context)
+    source = tmp_path / "equivalent-target.mlir"
+    source.write_text('''
+#mma = #ttg.ppu_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 16], vecSize = 2}>
+#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>
+#registers = #ttg.linear<{register = [[0, 1], [8, 0], [0, 8], [0, 16]], lane = [[0, 2], [0, 4], [1, 0], [2, 0], [4, 0]], warp = [], block = []}>
+#shared = #ttg.shared_linear<{offset = [[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [1, 0], [2, 8], [4, 16], [8, 0]], block = []}, alignment = 128>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32,
+                   "ttg.threads-per-warp" = 32 : i32, ttg.target = "ppu:89"} {
+  tt.func @dot(%mem: !ttg.memdesc<16x32xf16, #shared, #smem, mutable>) -> tensor<16x32xf16, #dot> {
+    %values = ttg.local_load %mem : !ttg.memdesc<16x32xf16, #shared, #smem, mutable> -> tensor<16x32xf16, #dot>
+    tt.return %values : tensor<16x32xf16, #dot>
+  }
+  tt.func @registers(%mem: !ttg.memdesc<16x32xf16, #shared, #smem, mutable>) -> tensor<16x32xf16, #registers> {
+    %values = ttg.local_load %mem : !ttg.memdesc<16x32xf16, #shared, #smem, mutable> -> tensor<16x32xf16, #registers>
+    tt.return %values : tensor<16x32xf16, #registers>
+  }
+}
+''')
+    mod = ir.parse_mlir_module(str(source), context)
+    mod.context = context
+    loads = []
+    mod.walk(lambda op: loads.append(op) if op.get_name() == "ttg.local_load" else None)
+    infos = [
+        ppu._inspect_shared_reader_plan(op.get_operand(0).get_type(),
+                                        op.get_result(0).get_type(), 0, reader_plan) for op in loads
+    ]
+    assert infos == [[64, 2, 0, 0, 1]] * 2
+
+
+@pytest.mark.parametrize("capability", [80, 89])
+def test_ppu_bulk_reader_plan_parse(capability, ppu_compiler):
+    from triton.backends.compiler import GPUTarget
+
+    backend = ppu_compiler.PPUBackend(GPUTarget("cuda", capability, 32))
+    default = backend.parse_options({})
+    assert default.arch == f"sm{capability}"
+    assert type(default.ppu_bulk_reader_plan) is int
+    assert default.ppu_bulk_reader_plan == 0
+    assert backend.parse_options({"ppu_bulk_reader_plan": 0}) == default
+    assert ppu_compiler.HGGCOptions().ppu_bulk_reader_plan == 0
+
+    if capability == 89:
+        assert backend.parse_options({"ppu_bulk_reader_plan": 1}).ppu_bulk_reader_plan == 1
+    else:
+        with pytest.raises(ValueError, match=r"requires sm89 \(PPU0015\)"):
+            backend.parse_options({"ppu_bulk_reader_plan": 1})
+
+    # The parsed architecture, including overrides, determines eligibility.
+    assert backend.parse_options({"arch": "sm89", "ppu_bulk_reader_plan": 1}).ppu_bulk_reader_plan == 1
+    with pytest.raises(ValueError, match=r"requires sm89 \(PPU0015\)"):
+        backend.parse_options({"arch": "sm80", "ppu_bulk_reader_plan": 1})
+    with pytest.raises(ValueError, match=r"requires sm89 \(PPU0015\)"):
+        ppu_compiler.HGGCOptions(arch="sm80", ppu_bulk_reader_plan=1)
+
+
+@pytest.mark.parametrize("capability", [80, 89])
+def test_ppu_bulk_reader_plan_hash(capability, ppu_compiler):
+    from triton.backends.compiler import GPUTarget
+
+    backend = ppu_compiler.PPUBackend(GPUTarget("cuda", capability, 32))
+    # Use this existing file so hashing does not depend on an installed libdevice.
+    opts = {"extern_libs": {"libdevice": __file__}}
+    default = backend.parse_options(opts)
+    zero = backend.parse_options({**opts, "ppu_bulk_reader_plan": 0})
+    assert default.hash() == zero.hash()
+    if capability == 89:
+        one = backend.parse_options({**opts, "ppu_bulk_reader_plan": 1})
+        assert one.hash() != zero.hash()
+
+
+@pytest.mark.parametrize("capability", [80, 89])
+@pytest.mark.parametrize("value", [
+    -1,
+    2,
+    True,
+    False,
+    0.0,
+    1.0,
+    "0",
+    "1",
+    None,
+    pytest.param(type("IntSubclass", (int, ), {})(1), id="int-subclass"),
+])
+def test_ppu_bulk_reader_plan_bad_value(capability, value, ppu_compiler):
+    from triton.backends.compiler import GPUTarget
+
+    backend = ppu_compiler.PPUBackend(GPUTarget("cuda", capability, 32))
+    with pytest.raises(ValueError, match="ppu_bulk_reader_plan must be an integer equal to 0 or 1"):
+        backend.parse_options({"ppu_bulk_reader_plan": value})
+    with pytest.raises(ValueError, match="ppu_bulk_reader_plan must be an integer equal to 0 or 1"):
+        ppu_compiler.HGGCOptions(arch=f"sm{capability}", ppu_bulk_reader_plan=value)
+
+
+@pytest.mark.parametrize("capability", [80, 89])
+def test_ppu_bulk_reader_plan_binding(capability, ppu_compiler):
+    context = ppu_compiler.ir.context()
+    default_pm = ppu_compiler.ir.pass_manager(context)
+    zero_pm = ppu_compiler.ir.pass_manager(context)
+    add_to_llvmir = ppu_compiler.ppu.passes.ttgpuir.add_to_llvmir
+    add_to_llvmir(default_pm, capability, False)
+    add_to_llvmir(zero_pm, capability, False, 0)
+    assert default_pm.get_pipeline_str() == zero_pm.get_pipeline_str()
+    if capability == 89:
+        one_pm = ppu_compiler.ir.pass_manager(context)
+        add_to_llvmir(one_pm, capability, False, 1)
+        assert one_pm.get_pipeline_str() != zero_pm.get_pipeline_str()
+
+
+@pytest.mark.parametrize("capability, bulk_reader_plan", [(80, 0), (89, 0), (89, 1)])
+def test_ppu_proton_shared_buffer_before_llvm(capability, bulk_reader_plan, ppu_compiler, monkeypatch, tmp_path):
+    from triton._C.libtriton import ir, passes, ppu, proton
+    from triton.backends.compiler import GPUTarget
+
+    backend = ppu_compiler.PPUBackend(GPUTarget("cuda", capability, 32))
+    options = backend.parse_options({"ppu_bulk_reader_plan": 1} if bulk_reader_plan else {})
+    assert options.ppu_bulk_reader_plan == bulk_reader_plan
     context = ir.context()
     ir.load_dialects(context)
     ppu.load_dialects(context)
@@ -130,9 +404,10 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.num-ctas" = 1 : i32,
     class BeforeLLVM(Exception):
         pass
 
-    def check_before_llvm(pm, compute_capability, is_fpsan):
+    def check_before_llvm(pm, compute_capability, is_fpsan, ppu_bulk_reader_plan):
         assert compute_capability == capability
         assert not is_fpsan
+        assert ppu_bulk_reader_plan == bulk_reader_plan
         canonicalize = "tritonppugpu-canonicalize-shared-layouts"
         expected_pipeline = instrumentation_pipeline
         assert canonicalize not in expected_pipeline
@@ -162,7 +437,7 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.num-ctas" = 1 : i32,
     register_instrumentation(point="ttgpuir-to-llvmir", backend="ppu", callback=add_proton_passes)
     try:
         with pytest.raises(BeforeLLVM):
-            PPUBackend.make_llir(None, mod, {}, HGGCOptions(), capability)
+            backend.make_llir(mod, {}, options, capability)
     finally:
         unregister_instrumentation(point="ttgpuir-to-llvmir", backend="ppu")
 

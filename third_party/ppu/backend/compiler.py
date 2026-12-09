@@ -182,8 +182,14 @@ class HGGCOptions:
     instrumentation_mode: str = ""
     fpsan_homomorphic_casts: bool = False
     ppu_hint: Tuple[str] = ()
+    ppu_bulk_reader_plan: int = 0
 
     def __post_init__(self):
+        if type(self.ppu_bulk_reader_plan) is not int or self.ppu_bulk_reader_plan not in (0, 1):
+            raise ValueError("ppu_bulk_reader_plan must be an integer equal to 0 or 1")
+        if self.ppu_bulk_reader_plan == 1 and self.arch != "sm89":
+            raise ValueError("ppu_bulk_reader_plan=1 requires sm89 (PPU0015)")
+
         default_libdir = Path(__file__).parent / 'lib'
         extern_libs = {} if self.extern_libs is None else dict(self.extern_libs)
         if not extern_libs.get('libdevice', None):
@@ -233,7 +239,11 @@ class PPUBackend(BaseBackend):
             raise ValueError("launch_pdl is unsupported on PPU")
 
         args = {'arch': knobs.runtime.override_arch or f"sm{self.target.arch}"}
-        args.update({k: opts[k] for k in HGGCOptions.__dataclass_fields__.keys() if k in opts if opts[k] is not None})
+        args.update({
+            k: opts[k]
+            for k in HGGCOptions.__dataclass_fields__.keys()
+            if k in opts and (opts[k] is not None or k == "ppu_bulk_reader_plan")
+        })
         if args.get("instrumentation_mode", ""):
             # Instrumentation can require more registers than the user-specified limit.
             args["maxnreg"] = None
@@ -402,7 +412,7 @@ class PPUBackend(BaseBackend):
         if capability == 89:
             # Instrumentation can introduce shared buffers after TTGIR canonicalization.
             ppu.passes.ttgpuir.add_canonicalize_shared_layouts(pm)
-        ppu.passes.ttgpuir.add_to_llvmir(pm, capability, is_enabled(options, "fpsan"))
+        ppu.passes.ttgpuir.add_to_llvmir(pm, capability, is_enabled(options, "fpsan"), options.ppu_bulk_reader_plan)
         ppu.passes.ttgpuir.add_convert_libdevice_func_to_ppu(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)

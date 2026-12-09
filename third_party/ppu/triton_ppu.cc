@@ -28,6 +28,7 @@
 #include "TritonPPUGPUToLLVM/Passes.h"
 #include "TritonPPUGPUTransforms/Passes.h"
 #include "acblas_instance.h"
+#include "lib/TritonPPUGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/NVVM/NVVMToLLVMIRTranslation.h"
 #include "passes.h"
@@ -47,11 +48,19 @@ void init_triton_ppu_passes_ttgpuir(py::module_ &m) {
                                              int32_t capability) {
     pm.addPass(mlir::triton::createAllocateSharedMemoryPPUPass(capability));
   });
-  m.def("add_to_llvmir", [](mlir::PassManager &pm, int32_t capability,
-                            bool isFpSanInstrumented) {
-    pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(
-        capability, isFpSanInstrumented));
-  });
+  m.def(
+      "add_to_llvmir",
+      [](mlir::PassManager &pm, int32_t capability, bool isFpSanInstrumented,
+         int32_t bulkReaderPlan) {
+        if (bulkReaderPlan < 0 || bulkReaderPlan > 1)
+          throw py::value_error("PPU bulk reader plan must be 0 or 1");
+        if (capability != 89 && bulkReaderPlan != 0)
+          throw py::value_error("Bulk reader tuning requires PPU0015");
+        pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(
+            capability, isFpSanInstrumented, bulkReaderPlan));
+      },
+      py::arg("pm"), py::arg("capability"), py::arg("isFpSanInstrumented"),
+      py::arg("bulkReaderPlan") = 0);
   ADD_PASS_WRAPPER_0("add_canonicalize_shared_layouts",
                      mlir::createTritonPPUGPUCanonicalizeSharedLayouts);
   ADD_PASS_WRAPPER_0("add_accelerate_matmul",
@@ -119,6 +128,15 @@ static void checkMatmulConstraints(const std::string &A_dtype,
 }
 
 void init_triton_ppu(py::module_ &m) {
+  m.def("_inspect_shared_reader_plan",
+        [](mlir::Type source, mlir::Type target, uint64_t affineMask,
+           int32_t readerPlan) {
+          if (readerPlan != 0 && readerPlan != 1)
+            throw py::value_error("reader plan must be 0 or 1");
+          auto info = mlir::triton::ppu::inspectSharedReaderPlan(
+              source, target, affineMask, readerPlan);
+          return std::vector<unsigned>(info.begin(), info.end());
+        });
   auto passes = m.def_submodule("passes");
   auto ttgpuir_m = passes.def_submodule("ttgpuir");
   init_triton_ppu_passes_ttgpuir(ttgpuir_m);

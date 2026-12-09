@@ -2706,14 +2706,15 @@ def test_ppu_aiu_load(BM, BN, num_warps, dtype, order):
 @pytest.mark.parametrize("aiu_writer", [False, True])
 @pytest.mark.parametrize("read_rows, read_cols", [(8, 8), (8, 16), (16, 8), (16, 16)])
 @pytest.mark.parametrize("operand_index", [0, 1])
-def test_ppu_shared_linear_writer_reader_combinations(aiu_writer, read_rows, read_cols, operand_index):
+@pytest.mark.parametrize("reader_plan", [-1, 0, 1])
+def test_ppu_shared_linear_writer_reader_combinations(aiu_writer, read_rows, read_cols, operand_index, reader_plan):
     source = torch.arange(256, device="cuda", dtype=torch.float32).to(torch.float16).reshape(16, 16)
     output = torch.empty((read_rows, read_cols), device="cuda", dtype=torch.float16)
     shared, root_shape = ppu0015.aiu.get_default_layout(1, [16, 16], 16)
 
     @gluon.jit
     def kernel(src, dst, SHARED: ttgl.constexpr, ROOT: ttgl.constexpr, AIU: ttgl.constexpr, ROWS: ttgl.constexpr,
-               COLS: ttgl.constexpr, OPERAND: ttgl.constexpr):
+               COLS: ttgl.constexpr, OPERAND: ttgl.constexpr, READER_PLAN: ttgl.constexpr):
         blocked: ttgl.constexpr = ttgl.BlockedLayout([1, 2], [4, 8], [1, 1], [1, 0])
         smem = ttgl.allocate_shared_memory(ttgl.float16, ROOT, SHARED)
         smem = smem.slice(0, 16, 0).slice(0, 16, 1)
@@ -2729,18 +2730,123 @@ def test_ppu_shared_linear_writer_reader_combinations(aiu_writer, read_rows, rea
         mma: ttgl.constexpr = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[1, 1], instr_shape=[16, 16],
                                                       vec_size=2)
         dot: ttgl.constexpr = ttgl.DotOperandLayout(parent=mma, operand_index=OPERAND, k_width=2)
-        values = ttgl.convert_layout(view.load(dot), blocked)
+        values = ttgl.convert_layout(view.load(dot, reader_plan=READER_PLAN), blocked)
         r = ttgl.arange(0, ROWS, layout=ttgl.SliceLayout(1, blocked))[:, None]
         c = ttgl.arange(0, COLS, layout=ttgl.SliceLayout(0, blocked))[None, :]
         ttgl.store(dst + r * COLS + c, values)
 
     compiled = kernel[(1, )](source, output, shared, root_shape, aiu_writer, read_rows, read_cols, operand_index,
-                             num_warps=1)
+                             reader_plan, num_warps=1)
+    assert ("ppu.bulk_reader_plan" in compiled.asm["ttgir"]) == (reader_plan >= 0)
     torch.testing.assert_close(output, source[:read_rows, :read_cols], atol=0, rtol=0)
     assert "#ttg.ppu_aiu_shared" not in compiled.asm["ttgir"]
     assert "#ttg.swizzled_shared" not in compiled.asm["ttgir"]
     assert "ppu.ldmatrix" in compiled.asm["llir"]
     assert ("ppu.ldmatrix.swzl" in compiled.asm["llir"]) == (read_rows == 16 and read_cols == 16)
+
+
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015")
+@pytest.mark.parametrize("num_warps", [1, 4, 8])
+@pytest.mark.parametrize("operand", [0, 1])
+@pytest.mark.parametrize("async_writer", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_ppu_reader_ordinary_swizzle(num_warps, operand, async_writer, dtype):
+    source = (torch.arange(128 * 128, device="cuda", dtype=torch.int32) + 0x2000).to(torch.int16).view(dtype).reshape(
+        128, 128)
+    output = torch.empty_like(source)
+    warps = (1, 1) if num_warps == 1 else (num_warps // 2, 2)
+
+    @gluon.jit
+    def kernel(src, dst, WARPS: ttgl.constexpr, OPERAND: ttgl.constexpr, ASYNC: ttgl.constexpr):
+        blocked: ttgl.constexpr = ttgl.BlockedLayout([1, 8], [2, 16], [WARPS[0] * WARPS[1], 1], [1, 0])
+        shared: ttgl.constexpr = ttgl.SwizzledSharedLayout(8, 1, 8, [1, 0])
+        smem = ttgl.allocate_shared_memory(src.dtype.element_ty, [128, 128], shared)
+        r = ttgl.arange(0, 128, layout=ttgl.SliceLayout(1, blocked))[:, None]
+        c = ttgl.arange(0, 128, layout=ttgl.SliceLayout(0, blocked))[None, :]
+        ptrs = src + r * 128 + c
+        if ASYNC:
+            ppu0015.async_copy.async_load(smem, ptrs)
+            ppu0015.async_copy.commit_group()
+            ppu0015.async_copy.wait_group(0)
+        else:
+            smem.store(ttgl.load(ptrs))
+        mma: ttgl.constexpr = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=WARPS, instr_shape=[16, 16],
+                                                      vec_size=2)
+        dot: ttgl.constexpr = ttgl.DotOperandLayout(parent=mma, operand_index=OPERAND, k_width=2)
+        values = ttgl.convert_layout(smem.load(dot, reader_plan=1), blocked)
+        ttgl.store(dst + r * 128 + c, values)
+
+    compiled = kernel[(1, )](source, output, warps, operand, async_writer, num_warps=num_warps)
+    torch.testing.assert_close(output, source, atol=0, rtol=0)
+    assert "ppu.cp.async.aiu" not in compiled.asm["llir"]
+    assert "ppu.ldmatrix.swzl" in compiled.asm["llir"]
+    assert "llvm.nvvm.shfl" in compiled.asm["llir"]
+    assert "alignment = 16" in compiled.asm["ttgir"]
+
+
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015")
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.float32])
+@pytest.mark.parametrize("operand", [0, 1])
+def test_ppu_reader_ordinary_swizzle_word_types(dtype, operand):
+    if dtype == torch.uint8:
+        generator = torch.Generator().manual_seed(53)
+        source = torch.randint(0, 256, (128, 128), generator=generator, dtype=dtype).to("cuda")
+    else:
+        source = (torch.arange(128 * 128, device="cuda", dtype=torch.int32) + 0x3f000000).view(dtype).reshape(128, 128)
+    output = torch.empty_like(source)
+    width = 32 // (source.element_size() * 8)
+
+    @gluon.jit
+    def kernel(src, dst, OPERAND: ttgl.constexpr, WIDTH: ttgl.constexpr):
+        blocked: ttgl.constexpr = ttgl.BlockedLayout([1, 8], [2, 16], [4, 1], [1, 0])
+        shared: ttgl.constexpr = ttgl.SwizzledSharedLayout(8, 1, 8, [1, 0])
+        smem = ttgl.allocate_shared_memory(src.dtype.element_ty, [128, 128], shared)
+        r = ttgl.arange(0, 128, layout=ttgl.SliceLayout(1, blocked))[:, None]
+        c = ttgl.arange(0, 128, layout=ttgl.SliceLayout(0, blocked))[None, :]
+        ppu0015.async_copy.async_load(smem, src + r * 128 + c)
+        ppu0015.async_copy.commit_group()
+        ppu0015.async_copy.wait_group(0)
+        mma: ttgl.constexpr = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[2, 2], instr_shape=[16, 16],
+                                                      vec_size=2)
+        dot: ttgl.constexpr = ttgl.DotOperandLayout(parent=mma, operand_index=OPERAND, k_width=WIDTH)
+        values = ttgl.convert_layout(smem.load(dot, reader_plan=1), blocked)
+        ttgl.store(dst + r * 128 + c, values)
+
+    compiled = kernel[(1, )](source, output, operand, width, num_warps=4)
+    torch.testing.assert_close(output, source, atol=0, rtol=0)
+    assert "ppu.cp.async.aiu" not in compiled.asm["llir"]
+    assert "ppu.ldmatrix.swzl" in compiled.asm["llir"]
+
+
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015")
+@pytest.mark.parametrize("xor_lanes", [False, True])
+def test_ppu_reader_generic_destination(xor_lanes):
+    source = (torch.arange(128 * 128, device="cuda", dtype=torch.int32) + 0x2000).to(torch.int16).view(
+        torch.float16).reshape(128, 128)
+    output = torch.empty_like(source)
+    lanes = [[0, 6] if xor_lanes else [0, 2], [0, 4], [1, 0], [2, 0], [4, 0]]
+    layout = ttgl.DistributedLinearLayout(
+        reg_bases=[[0, 1], [8, 0], [0, 8], [0, 16], [0, 32], [0, 64], [32, 0], [64, 0]], lane_bases=lanes,
+        warp_bases=[[0, 0], [16, 0]], block_bases=[], shape=[128, 128])
+
+    @gluon.jit
+    def kernel(src, dst, LAYOUT: ttgl.constexpr):
+        blocked: ttgl.constexpr = ttgl.BlockedLayout([1, 8], [2, 16], [4, 1], [1, 0])
+        shared: ttgl.constexpr = ttgl.SwizzledSharedLayout(8, 1, 8, [1, 0])
+        smem = ttgl.allocate_shared_memory(ttgl.float16, [128, 128], shared)
+        r = ttgl.arange(0, 128, layout=ttgl.SliceLayout(1, blocked))[:, None]
+        c = ttgl.arange(0, 128, layout=ttgl.SliceLayout(0, blocked))[None, :]
+        ppu0015.async_copy.async_load(smem, src + r * 128 + c)
+        ppu0015.async_copy.commit_group()
+        ppu0015.async_copy.wait_group(0)
+        values = ttgl.convert_layout(smem.load(LAYOUT, reader_plan=1), blocked)
+        ttgl.store(dst + r * 128 + c, values)
+
+    compiled = kernel[(1, )](source, output, layout, num_warps=4)
+    torch.testing.assert_close(output, source, atol=0, rtol=0)
+    assert "#ttg.dot_op" not in compiled.asm["ttgir"]
+    assert "ppu.cp.async.aiu" not in compiled.asm["llir"]
+    assert "ppu.ldmatrix.swzl" in compiled.asm["llir"]
 
 
 @pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015")
@@ -2786,7 +2892,7 @@ def test_ppu_shared_linear_fp32_transpose(panel, operand_index, origin):
 
 
 @pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015")
-def test_ppu_shared_linear_register_permutation_fallback():
+def test_ppu_shared_linear_register_permutation_routing():
     source = torch.arange(512, device="cuda", dtype=torch.float32).to(torch.float16).reshape(16, 32)
     output = torch.empty((16, 16), device="cuda", dtype=torch.float16)
     shared = ttgl.SharedLinearLayout([[8, 0], [0, 2], [0, 4], [1, 0], [2, 0], [4, 0], [0, 1], [0, 8], [0, 16]],
@@ -2809,7 +2915,7 @@ def test_ppu_shared_linear_register_permutation_fallback():
 
     compiled = kernel[(1, )](source, output, shared, num_warps=1)
     torch.testing.assert_close(output, source[:, :16], atol=0, rtol=0)
-    assert "ppu.ldmatrix" not in compiled.asm["llir"]
+    assert "ppu.ldmatrix" in compiled.asm["llir"]
 
 
 @pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015")

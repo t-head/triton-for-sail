@@ -2367,4 +2367,255 @@ void handleArgPtrDatatype(triton::FuncOp funcOp, LLVM::LLVMFuncOp &llvmFuncOp) {
   }
 }
 
+std::optional<SmallVector<WarpShuffleAction>>
+decomposeWarpLocalRouting(const LinearLayout &routing) {
+  if (routing.getNumInDims() < 3 || routing.getNumInDims() > 4 ||
+      routing.getNumInDims() != routing.getNumOutDims())
+    return std::nullopt;
+
+  auto *ctx = (*routing.getInDimNames().begin()).getContext();
+  auto kReg = StringAttr::get(ctx, "register");
+  auto kLane = StringAttr::get(ctx, "lane");
+  auto kWarp = StringAttr::get(ctx, "warp");
+  auto kBlock = StringAttr::get(ctx, "block");
+  SmallVector<StringAttr> dimensions{kReg, kLane, kWarp};
+  if (routing.hasInDim(kBlock))
+    dimensions.push_back(kBlock);
+  for (auto dim : dimensions) {
+    if (!routing.hasInDim(dim) || !routing.hasOutDim(dim))
+      return std::nullopt;
+    unsigned inBits = routing.getInDimSizeLog2(dim);
+    // LinearLayout sizes/bases use int32_t. Avoid signed size shifts at bit 31.
+    if (inBits > 30 || inBits != routing.getOutDimSizeLog2(dim))
+      return std::nullopt;
+  }
+
+  unsigned regBits = routing.getInDimSizeLog2(kReg);
+  constexpr unsigned laneBits = 5;
+  // Use small integer rows rather than flattening LinearLayout into an int32_t
+  // dimension. Larger matrices are deliberately unsupported; real register
+  // counts already have LinearLayout's int32_t size constraint.
+  if (routing.getInDimSizeLog2(kLane) != laneBits || regBits > 32 - laneBits ||
+      !triton::squareSublayoutIsIdentity(routing, {kWarp}) ||
+      (routing.hasInDim(kBlock) && !routing.isTrivialOver({kBlock})))
+    return std::nullopt;
+  for (auto dim : {kReg, kLane})
+    for (unsigned bit = 0; bit < routing.getInDimSizeLog2(dim); ++bit)
+      if (routing.getBasis(dim, bit, kWarp))
+        return std::nullopt;
+  unsigned numBits = regBits + laneBits;
+
+  // Matrix rows are source/output bits and columns are target/input bits.
+  // Normalize both coordinates to register bits low, lane bits high, regardless
+  // of the layout's dimension order. Individual bases are matrix columns.
+  SmallVector<uint32_t> matrix(numBits, 0);
+  unsigned col = 0;
+  for (auto dim : {kReg, kLane}) {
+    for (unsigned bit = 0; bit < routing.getInDimSizeLog2(dim); ++bit, ++col) {
+      uint32_t basis = routing.getBasis(dim, bit, kReg) |
+                       (uint32_t(routing.getBasis(dim, bit, kLane)) << regBits);
+      for (unsigned row = 0; row < numBits; ++row)
+        matrix[row] |= ((basis >> row) & 1u) << col;
+    }
+  }
+
+  auto reduced = matrix;
+  SmallVector<WarpShuffleAction> actions;
+  auto xorRow = [&](unsigned target, unsigned control) {
+    reduced[target] ^= reduced[control];
+    actions.push_back({target, control});
+  };
+  for (unsigned pivotCol = 0; pivotCol < numBits; ++pivotCol) {
+    unsigned pivotRow = pivotCol;
+    while (pivotRow < numBits &&
+           !(reduced[pivotRow] & (uint32_t{1} << pivotCol)))
+      ++pivotRow;
+    if (pivotRow == numBits)
+      return std::nullopt;
+    if (pivotRow != pivotCol) {
+      // A swap is three self-inverse XOR transvections, not a separate action.
+      xorRow(pivotCol, pivotRow);
+      xorRow(pivotRow, pivotCol);
+      xorRow(pivotCol, pivotRow);
+    }
+    for (unsigned row = 0; row < numBits; ++row)
+      if (row != pivotCol && (reduced[row] & (uint32_t{1} << pivotCol)))
+        xorRow(row, pivotCol);
+  }
+
+  // Elimination gives Ek * ... * E1 * R = I. Each Ei is self-inverse, so
+  // R = E1 * ... * Ek. Verify this exact order by right-multiplying identity;
+  // M * E(target, control) XORs column target into column control.
+  SmallVector<uint32_t> composed(numBits);
+  for (unsigned bit = 0; bit < numBits; ++bit) {
+    composed[bit] = uint32_t{1} << bit;
+    if (reduced[bit] != composed[bit])
+      return std::nullopt;
+  }
+  for (const auto &action : actions)
+    for (auto &row : composed)
+      row ^= ((row >> action.targetBit) & 1u) << action.controlBit;
+  if (composed != matrix)
+    return std::nullopt;
+  SmallVector<WarpShuffleAction> result;
+  for (unsigned bit = 0; bit < routing.getInDimSizeLog2(kWarp); ++bit) {
+    uint32_t constant =
+        routing.getBasis(kWarp, bit, kReg) |
+        (uint32_t(routing.getBasis(kWarp, bit, kLane)) << regBits);
+    for (unsigned target = 0; target < numBits; ++target)
+      if (constant & (uint32_t(1) << target))
+        result.push_back({target, numBits + bit});
+  }
+  result.append(actions);
+  return result;
+}
+
+namespace {
+
+// TargetInfo handles scalar widths up to 32 bits and 64 bits. For other widths,
+// shuffle each 32-bit piece without packing different register values together.
+Value shuffleWarpLocalValue(Location loc, RewriterBase &rewriter, Value value,
+                            llvm::function_ref<Value(Value)> shuffle) {
+  Type type = value.getType();
+  if (!isa<IntegerType, FloatType>(type))
+    return shuffle(value);
+  unsigned bitwidth = type.getIntOrFloatBitWidth();
+  if (bitwidth <= 32 || bitwidth == 64)
+    return shuffle(value);
+
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  Type integerTy = rewriter.getIntegerType(bitwidth);
+  Value bits = isa<IntegerType>(type) ? value : b.bitcast(value, integerTy);
+  auto constant = [&](unsigned v) -> Value {
+    return LLVM::ConstantOp::create(rewriter, loc, integerTy,
+                                    rewriter.getIntegerAttr(integerTy, v));
+  };
+  Value result = constant(0);
+  unsigned numChunks = (bitwidth - 1) / 32 + 1;
+  for (unsigned chunk = 0; chunk < numChunks; ++chunk) {
+    unsigned shift = chunk * 32;
+    Value part = shift == 0 ? bits : b.lshr(bits, constant(shift));
+    part = shuffle(b.trunc(i32_ty, part));
+    part = b.zext(integerTy, part);
+    if (shift != 0)
+      part = b.shl(part, constant(shift));
+    // The integer type discards padding in the last, possibly partial chunk.
+    result = b.or_(result, part);
+  }
+  return isa<IntegerType>(type) ? result : b.bitcast(result, type);
+}
+
+} // namespace
+
+SmallVector<Value> applyWarpLocalRouting(Location loc, RewriterBase &rewriter,
+                                         ArrayRef<Value> values,
+                                         ArrayRef<WarpShuffleAction> actions,
+                                         const TargetInfoBase &targetInfo) {
+  if (!llvm::isPowerOf2_64(values.size()))
+    llvm::report_fatal_error("warp-local routing requires a power-of-two "
+                             "nonempty register array");
+  unsigned regBits = llvm::Log2_64(values.size());
+  if (regBits > 27)
+    llvm::report_fatal_error("warp-local routing exceeds 32 coordinate bits");
+  for (Value value : values)
+    if (!value || value.getType() != values.front().getType())
+      llvm::report_fatal_error("warp-local routing requires nonnull values "
+                               "with one common type");
+  for (const auto &action : actions)
+    if (action.targetBit == action.controlBit ||
+        action.targetBit >= regBits + 5 || action.controlBit >= regBits + 36)
+      llvm::report_fatal_error("invalid warp-local routing action");
+
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  SmallVector<Value> current(values.begin(), values.end());
+  Value laneId;
+  Value warpId;
+  auto getLane = [&]() -> Value {
+    if (!laneId)
+      laneId = b.and_(getThreadId(rewriter, loc), b.i32_val(31));
+    return laneId;
+  };
+  SmallVector<unsigned> laneBases{1, 2, 4, 8, 16};
+  SmallVector<unsigned> warpBias(31, 0);
+  auto flushLaneRouting = [&]() {
+    bool identity = true;
+    for (unsigned bit = 0; bit < 5; ++bit)
+      identity &= laneBases[bit] == (1u << bit);
+    if (identity &&
+        llvm::all_of(warpBias, [](unsigned value) { return value == 0; }))
+      return;
+    Value index = b.i32_val(0);
+    for (unsigned bit = 0; bit < 5; ++bit) {
+      Value enabled =
+          b.icmp_ne(b.and_(getLane(), b.i32_val(1u << bit)), b.i32_val(0));
+      index = b.xor_(
+          index, b.select(enabled, b.i32_val(laneBases[bit]), b.i32_val(0)));
+    }
+    for (unsigned bit = 0; bit < warpBias.size(); ++bit) {
+      if (!warpBias[bit])
+        continue;
+      if (!warpId)
+        warpId = getLaneAndWarpId(rewriter, loc).second;
+      Value enabled =
+          b.icmp_ne(b.and_(warpId, b.i32_val(1u << bit)), b.i32_val(0));
+      index = b.xor_(index,
+                     b.select(enabled, b.i32_val(warpBias[bit]), b.i32_val(0)));
+    }
+    for (Value &value : current)
+      value = shuffleWarpLocalValue(loc, rewriter, value, [&](Value input) {
+        return targetInfo.shuffleIdx(rewriter, loc, input, index);
+      });
+    laneBases = {1, 2, 4, 8, 16};
+    std::fill(warpBias.begin(), warpBias.end(), 0);
+  };
+  // Register-only operations commute with pending lane-only routing.
+  for (const auto &action : actions) {
+    unsigned target = action.targetBit;
+    unsigned control = action.controlBit;
+    if (target >= regBits && control >= regBits) {
+      if (control >= regBits + 5)
+        warpBias[control - regBits - 5] ^= laneBases[target - regBits];
+      else
+        laneBases[control - regBits] ^= laneBases[target - regBits];
+      continue;
+    }
+    if ((target < regBits && control >= regBits && control < regBits + 5) ||
+        (target >= regBits && control < regBits))
+      flushLaneRouting();
+    SmallVector<Value> next(current.size());
+    if (control >= regBits + 5) {
+      if (!warpId)
+        warpId = getLaneAndWarpId(rewriter, loc).second;
+      Value warpBit = b.and_(b.lshr(warpId, b.i32_val(control - regBits - 5)),
+                             b.i32_val(1));
+      Value enabled = b.icmp_ne(warpBit, b.i32_val(0));
+      for (unsigned r = 0; r < current.size(); ++r)
+        next[r] = b.select(enabled, current[r ^ (1u << target)], current[r]);
+    } else if (target < regBits && control < regBits) {
+      for (unsigned r = 0; r < current.size(); ++r)
+        next[r] = current[r ^ (((r >> control) & 1u) << target)];
+    } else if (target < regBits) {
+      Value laneBit =
+          b.icmp_ne(b.and_(getLane(), b.i32_val(1u << (control - regBits))),
+                    b.i32_val(0));
+      for (unsigned r = 0; r < current.size(); ++r)
+        next[r] = b.select(laneBit, current[r ^ (1u << target)], current[r]);
+    } else if (control < regBits) {
+      unsigned mask = 1u << (target - regBits);
+      for (unsigned r = 0; r < current.size(); ++r) {
+        next[r] = current[r];
+        // This condition is on a static register index, never on a lane.
+        if ((r >> control) & 1u)
+          next[r] = shuffleWarpLocalValue(
+              loc, rewriter, current[r], [&](Value value) {
+                return targetInfo.shuffleXor(rewriter, loc, value, mask);
+              });
+      }
+    }
+    current = std::move(next);
+  }
+  flushLaneRouting();
+  return current;
+}
+
 } // namespace mlir

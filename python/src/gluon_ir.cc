@@ -907,10 +907,20 @@ void init_gluon_ir(py::module_ &m) {
           [](GluonOpBuilder &self, Value memDesc, Value value, Value mbarrier) {
             self.create<ttng::AsyncSharedStoreOp>(value, memDesc, mbarrier);
           })
-      .def("create_local_load",
-           [](GluonOpBuilder &self, Type resultTy, Value memDesc) -> Value {
-             return self.create<ttg::LocalLoadOp>(resultTy, memDesc);
-           })
+      .def(
+          "create_local_load",
+          [](GluonOpBuilder &self, Type resultTy, Value memDesc,
+             int32_t readerPlan) -> Value {
+            check(readerPlan >= -1 && readerPlan <= 1,
+                  "readerPlan must be -1, 0, or 1");
+            Value result = self.create<ttg::LocalLoadOp>(resultTy, memDesc);
+            if (readerPlan >= 0)
+              result.getDefiningOp()->setAttr(
+                  "ppu.bulk_reader_plan",
+                  self.getBuilder().getI32IntegerAttr(readerPlan));
+            return result;
+          },
+          py::arg("resultTy"), py::arg("memDesc"), py::arg("readerPlan") = -1)
       .def("create_local_gather",
            [](GluonOpBuilder &self, Type resultTy, Value memDesc, Value indices,
               int32_t axis) -> Value {

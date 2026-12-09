@@ -7,6 +7,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Verifier.h"
 #include "mlir/Interfaces/InferTypeOpInterface.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
@@ -97,7 +98,8 @@ public:
   }
 
   static bool collectOpsToMoveAfter(Operation *op, Operation *anchorOp,
-                                    SmallVector<Operation *> &opsToMove) {
+                                    SmallVector<Operation *> &opsToMove,
+                                    bool includeRegionDependencies) {
     // Rule 1: op and anchorOp must be in the same ForOp.
     auto forOp = op->getParentOfType<scf::ForOp>();
     if (!forOp) {
@@ -151,7 +153,13 @@ public:
         continue;
       visited.insert(curr);
 
-      for (auto operand : curr->getOperands()) {
+      SmallVector<Value> dependencies(curr->getOperands());
+      if (includeRegionDependencies)
+        visitUsedValuesDefinedAbove(curr->getRegions(),
+                                    [&](OpOperand *operand) {
+                                      dependencies.push_back(operand->get());
+                                    });
+      for (Value operand : dependencies) {
         Operation *defOp = operand.getDefiningOp();
         if (!defOp)
           continue;
@@ -188,17 +196,43 @@ public:
     return true;
   }
 
-  static bool isSafeSharedLinearMove(Operation *op, Operation *anchorOp,
-                                     ArrayRef<Operation *> opsToMove) {
-    for (Operation *candidate : opsToMove) {
+  static bool hasSafeReorderingEffects(Operation *op, bool allowReads) {
+    WalkResult result = op->walk([&](Operation *nested) {
       // Immutable allocations hide their effects until allocation analysis.
-      if (candidate != op &&
-          (candidate->getNumRegions() ||
-           isa<triton::gpu::LocalAllocOp, triton::gpu::LocalDeallocOp,
-               triton::gpu::BarrierOp>(candidate) ||
-           candidate->hasTrait<OpTrait::MemWaitOpTrait>() ||
-           !isMemoryEffectFree(candidate)))
+      if (isa<LoopLikeOpInterface, triton::gpu::LocalAllocOp,
+              triton::gpu::LocalDeallocOp, triton::gpu::BarrierOp>(nested) ||
+          nested->hasTrait<OpTrait::MemWaitOpTrait>() ||
+          nested->hasTrait<OpTrait::AsyncRegions>())
+        return WalkResult::interrupt();
+      auto effects = getEffectsRecursively(nested);
+      if (!effects || llvm::any_of(*effects, [&](const auto &effect) {
+            return !allowReads || !isa<MemoryEffects::Read>(effect.getEffect());
+          }))
+        return WalkResult::interrupt();
+      return WalkResult::advance();
+    });
+    return !result.wasInterrupted();
+  }
+
+  static bool isSafeSharedLinearMove(Operation *op, Operation *anchorOp,
+                                     ArrayRef<Operation *> opsToMove,
+                                     DominanceInfo &dom) {
+    for (Operation *candidate : opsToMove) {
+      if (candidate != op && !hasSafeReorderingEffects(candidate, false))
         return false;
+      SmallVector<Value> dependencies(candidate->getOperands());
+      visitUsedValuesDefinedAbove(
+          candidate->getRegions(),
+          [&](OpOperand *operand) { dependencies.push_back(operand->get()); });
+      for (Value value : dependencies) {
+        Operation *def = value.getDefiningOp();
+        if (def == anchorOp ||
+            (def && llvm::is_contained(opsToMove, def) &&
+             def->isBeforeInBlock(candidate)) ||
+            dom.properlyDominates(value, anchorOp))
+          continue;
+        return false;
+      }
       for (Operation *user : candidate->getUsers()) {
         Operation *ancestor = op->getBlock()->findAncestorOpInBlock(*user);
         if (!ancestor ||
@@ -213,27 +247,21 @@ public:
     // Without alias analysis, only cross known reads and pure operations.
     for (Operation *crossed = first->getNextNode(); crossed != end;
          crossed = crossed->getNextNode()) {
-      if (crossed->getNumRegions() ||
-          isa<triton::gpu::LocalAllocOp, triton::gpu::LocalDeallocOp,
-              triton::gpu::BarrierOp>(crossed) ||
-          crossed->hasTrait<OpTrait::MemWaitOpTrait>())
-        return false;
-      auto effects = getEffectsRecursively(crossed);
-      if (!effects || llvm::any_of(*effects, [](const auto &effect) {
-            return !isa<MemoryEffects::Read>(effect.getEffect());
-          }))
+      if (!hasSafeReorderingEffects(crossed, true))
         return false;
     }
     return true;
   }
 
   static bool tryMoveAfterWithDeps(Operation *op, Operation *anchorOp,
+                                   DominanceInfo &dom,
                                    bool checkSharedLinearSafety = false) {
     SmallVector<Operation *> opsToMove;
-    if (!collectOpsToMoveAfter(op, anchorOp, opsToMove))
+    if (!collectOpsToMoveAfter(op, anchorOp, opsToMove,
+                               checkSharedLinearSafety))
       return false;
     if (checkSharedLinearSafety &&
-        !isSafeSharedLinearMove(op, anchorOp, opsToMove))
+        !isSafeSharedLinearMove(op, anchorOp, opsToMove, dom))
       return false;
 
     LDBG("Moving " << opsToMove.size() << " ops after anchorOp");
@@ -370,7 +398,7 @@ public:
           auto srcType = load.getSrc().getType();
           if (isa<triton::gpu::PPUAIUSharedEncodingAttr>(
                   srcType.getEncoding())) {
-            tryMoveAfterWithDeps(load, anchorOp);
+            tryMoveAfterWithDeps(load, anchorOp, dom);
             return;
           }
           if (!isCC89 ||
@@ -386,7 +414,7 @@ public:
           if (!mma || mma.getVersionMajor() != 2 || !dotLayout ||
               dotLayout.getParent() != mma || dotLayout.getOpIdx() != opIdx)
             return;
-          tryMoveAfterWithDeps(load, anchorOp,
+          tryMoveAfterWithDeps(load, anchorOp, dom,
                                /*checkSharedLinearSafety=*/true);
         };
         tryMoveOperand(1);
