@@ -131,3 +131,15 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32} {
     tt.return
   }
 }
+
+// -----
+
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, "ttg.target" = "ppu:90"} {
+  tt.func @ppu_init_barrier_invalid_count(%barrier: !ttg.memdesc<1xi64, #shared, #smem, mutable>) {
+    // expected-error @below {{count must be greater than or equal to 1}}
+    ttpg.init_barrier %barrier, 0 : !ttg.memdesc<1xi64, #shared, #smem, mutable>
+    tt.return
+  }
+}
