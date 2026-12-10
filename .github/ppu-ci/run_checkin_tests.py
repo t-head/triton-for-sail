@@ -90,6 +90,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         "ppu/aiu/test_aiu_chained_dot.py",
         "ppu/aiu/test_aiu_load_padding.py",
         "ppu/aiu/test_aiu_descending.py",
+        "ppu/known_limitations",
     ]
     main_args = ["--tb=short", "-n", "6"]
     for rel in main_ignored:
