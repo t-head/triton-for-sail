@@ -36,6 +36,7 @@ def TritonPPUGPUAccelerateMatmul : Pass<"tritonppugpu-accelerate-matmul", "mlir:
   }];
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::triton::TritonDialect"];
 }
 
@@ -49,6 +50,76 @@ def TritonPPUAIULoweringPass : Pass<"tritonppu-aiu-lowering", "mlir::ModuleOp"> 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::triton::TritonDialect"];
+}
+
+def TritonPPUGPUProxyFenceInsertion : Pass<"triton-ppu-gpu-proxy-fence-insertion", "mlir::ModuleOp"> {
+  let summary = "Insert fences across generic and async proxy";
+
+  let description = [{
+    This pass is to insert memory fences to ensure that memory operations are
+    properly ordered across generic and async operations.
+  }];
+
+  let dependentDialects = [
+    "mlir::triton::gpu::TritonGPUDialect",
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect"
+  ];
+
+  let options = [
+    Option<"computeCapability", "compute-capability",
+           "int32_t", /*default*/"90",
+           "device compute capability">
+  ];
+}
+
+def TritonPPUGPUFenceInsertion : Pass<"triton-ppu-gpu-fence-insertion", "mlir::ModuleOp"> {
+  let summary = "Insert fences across generic and async proxy.";
+  let description = [{
+    This pass is to insert memory fences to ensure that memory operations are
+    properly ordered across generic and async operations.
+    This pass inserts fences at optimized location.
+    There is a pass later to handle all the functional requirements
+  }];
+  let dependentDialects = [
+    "mlir::triton::gpu::TritonGPUDialect",
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect"
+  ];
+  let options = [
+    Option<"computeCapability", "compute-capability", "int32_t", "90",
+           "device compute capability">
+  ];
+}
+
+def TritonPPUGPUTMALoweringPass : Pass<"triton-ppu-tma-lowering", "mlir::ModuleOp"> {
+  let summary = "lower to TMA load/store operations";
+  let description = [{
+    Lower Triton descriptor load to TMA load/store operations in TritonPPUGPUDialect.
+  }];
+  let dependentDialects = ["mlir::triton::ppu_gpu::TritonPPUGPUDialect"];
+}
+
+def TritonPPUGPUPlanCTAPass : Pass<"triton-ppu-gpu-plan-cta", "mlir::ModuleOp"> {
+  let summary = "plan CTA";
+  let description = [{
+    This pass computes and applies "optimized" CTA tilings to DotOp, ReduceOp
+    and StoreLikeOps operations.
+  }];
+  let dependentDialects = [
+    "mlir::triton::gpu::TritonGPUDialect",
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect"
+  ];
+}
+
+def TritonPPUGPUOptimizeDescriptorEncodingPass : Pass<"triton-ppu-optimize-descriptor-encoding", "mlir::ModuleOp"> {
+  let summary = "Set encodings on tensor descriptor types";
+  let description = [{
+    Set shared memory encoding on tensor descriptors, which decides the swizzling mode and message size of the tma descriptor.
+  }];
+  let dependentDialects = [
+    "mlir::triton::gpu::TritonGPUDialect",
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
+    "mlir::triton::TritonDialect"
+  ];
 }
 
 #endif

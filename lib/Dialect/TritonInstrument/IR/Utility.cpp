@@ -1,5 +1,6 @@
 #include "triton/Dialect/TritonInstrument/IR/Utility.h"
 #include "mlir/Analysis/SliceAnalysis.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonInstrument/IR/Dialect.h"
@@ -106,7 +107,10 @@ bool hasCpAsync(ModuleOp module) {
 bool hasWGMMA(ModuleOp module) {
   bool hasWGMMA = false;
   module.walk([&](Operation *op) {
-    if (isa<WarpGroupDotOp, WarpGroupDotWaitOp>(op)) {
+    if (isa<WarpGroupDotOp, WarpGroupDotWaitOp,
+            mlir::triton::ppu_gpu::WarpGroupDotOp,
+            mlir::triton::ppu_gpu::WarpGroupDotScaledOp,
+            mlir::triton::ppu_gpu::WarpGroupDotWaitOp>(op)) {
       hasWGMMA = true;
     }
   });
@@ -116,7 +120,9 @@ bool hasWGMMA(ModuleOp module) {
 bool hasTMAStore(ModuleOp module) {
   bool hasTMAStore = false;
   module.walk([&](Operation *op) {
-    if (isa<AsyncTMACopyLocalToGlobalOp, TMAStoreWaitOp>(op)) {
+    if (isa<AsyncTMACopyLocalToGlobalOp, TMAStoreWaitOp,
+            mlir::triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp,
+            mlir::triton::ppu_gpu::TMAStoreWaitOp>(op)) {
       hasTMAStore = true;
     }
   });
@@ -191,7 +197,7 @@ bool isBarrier(triton::gpu::LocalAllocOp op) {
   SetVector<Operation *> forwardSlice;
   ForwardSliceOptions options;
   options.filter = [&](Operation *op) {
-    if (isa<InitBarrierOp>(op)) {
+    if (isa<InitBarrierOp, mlir::triton::ppu_gpu::InitBarrierOp>(op)) {
       foundInitBarrier = true;
       return false;
     }

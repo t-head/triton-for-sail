@@ -21,6 +21,7 @@ static const char *kLoopClusterAttrName = "loop.cluster";
 static const char *kScheduledMaxStageAttrName = "tt.scheduled_max_stage";
 class CoarseSchedule;
 class ModuleAxisInfoAnalysis;
+bool isPPUTarget(Operation *op);
 //===----------------------------------------------------------------------===//
 // Hoisting Utilities
 //===----------------------------------------------------------------------===//

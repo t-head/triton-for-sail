@@ -64,6 +64,17 @@ def AllocateSharedMemoryPPU : Pass<"allocate-shared-memory-ppu", "mlir::ModuleOp
   ];
 }
 
+def ConvertWarpSpecializeToLLVMPPU : Pass<"convert-warp-specialize-to-llvm-ppu", "mlir::ModuleOp"> {
+  let summary = "lower `ttg.warp_specialize` to LLVM";
+  let description = [{
+    The `convert-warp-specialize-to-llvm` pass performs codegen for warp
+    specialization. It is a function-level transformation that rewrites
+    warp-specialized kernels by using shared memory and barriers to communicate
+    states between the default warpgroup and the worker warps.
+  }];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect", "mlir::NVVM::NVVMDialect"];
+}
+
 def ConvertLibdeviceFuncToPPU : Pass<"convert-libdevice-func-to-ppu", "mlir::ModuleOp"> {
   let summary = "Convert libdevice function calls to __ppu prefixed";
   let description = [{

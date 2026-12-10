@@ -1,3 +1,5 @@
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
@@ -9,6 +11,7 @@ using namespace mlir;
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 
 struct TMAStore {
   Operation *op;
@@ -35,8 +38,9 @@ static SmallVector<TMAStore> getTMAStores(scf::ForOp forOp) {
 static Value createAlloc(scf::ForOp &forOp, const TMAStore &store) {
   OpBuilder builder(forOp);
   RankedTensorType ty = store.src.getType();
-  auto encoding =
-      triton::nvidia_gpu::getEncodingFromDescriptor(store.op, ty, store.desc);
+  auto encoding = triton::isPPUTarget(forOp)
+                      ? ttpg::getEncodingFromDescriptor(store.op, ty, store.desc)
+                      : triton::nvidia_gpu::getEncodingFromDescriptor(store.op, ty, store.desc);
   Attribute sharedMemorySpace =
       triton::gpu::SharedMemorySpaceAttr::get(ty.getContext());
   Type memdescType =
@@ -47,8 +51,39 @@ static Value createAlloc(scf::ForOp &forOp, const TMAStore &store) {
   return alloc;
 }
 
+static void createPPUTMAAsyncCopy(const TMAStore &store, Value alloc) {
+  OpBuilder builder(store.op);
+  Location loc = store.op->getLoc();
+  ttpg::TMAStoreWaitOp::create(builder, loc, 0);
+  ttg::LocalStoreOp::create(builder, loc, store.src, alloc);
+  ttpg::FenceAsyncSharedOp::create(builder, loc, false);
+  auto desc = store.desc;
+  if (auto storeOp = dyn_cast<tt::DescriptorStoreOp>(store.op)) {
+    auto indices = ttpg::translateTMAIndices(
+        builder, storeOp.getLoc(),
+        storeOp.getDesc().getType().getBlockType().getEncoding(),
+        storeOp.getIndices());
+    ttpg::AsyncTMACopyLocalToGlobalOp::create(builder, loc, desc, indices, alloc);
+  } else if (auto reduceOp = dyn_cast<tt::DescriptorReduceOp>(store.op)) {
+    auto indices = ttpg::translateTMAIndices(
+        builder, reduceOp.getLoc(),
+        reduceOp.getDesc().getType().getBlockType().getEncoding(),
+        reduceOp.getIndices());
+    ttpg::AsyncTMAReduceOp::create(builder, loc, reduceOp.getKind(), desc, indices, alloc);
+  } else {
+    auto scatterOp = cast<tt::DescriptorScatterOp>(store.op);
+    ttpg::AsyncTMAScatterOp::create(builder, loc, desc, scatterOp.getXOffsets(),
+                                  scatterOp.getYOffset(), alloc);
+  }
+  store.op->erase();
+}
+
 static void createTMAAsyncCopy(scf::ForOp forOp, const TMAStore &store,
                                Value alloc) {
+  if (triton::isPPUTarget(forOp)) {
+    createPPUTMAAsyncCopy(store, alloc);
+    return;
+  }
   OpBuilder builder(store.op);
   Location loc = store.op->getLoc();
   RankedTensorType ty = store.src.getType();
@@ -119,7 +154,10 @@ bool mlir::triton::pipelineTMAStores(scf::ForOp forOp) {
   // Deallocate shared memory buffers.
   OpBuilder builder(forOp);
   builder.setInsertionPointAfter(forOp);
-  ttng::TMAStoreWaitOp::create(builder, forOp->getLoc(), 0);
+  if (isPPUTarget(forOp))
+    ttpg::TMAStoreWaitOp::create(builder, forOp->getLoc(), 0);
+  else
+    ttng::TMAStoreWaitOp::create(builder, forOp->getLoc(), 0);
   for (auto it : storeToAlloc) {
     ttg::LocalDeallocOp::create(builder, forOp->getLoc(), it.second);
   }

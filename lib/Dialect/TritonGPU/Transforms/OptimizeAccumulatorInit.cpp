@@ -1,4 +1,5 @@
 #include "mlir/Transforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/OpInterfaces.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
@@ -64,6 +65,14 @@ bool dotSupportsAccInitFlag(Operation *op) {
     // Partial accumulation would require a select op to handle the
     // initialization that would degrade the performance.
     return !wgDotOp.needsPartialAccumulator();
+  } else if (auto wgDotOp = dyn_cast<triton::ppu_gpu::WarpGroupDotOp>(op)) {
+    // Partial accumulation would require a select op to handle the
+    // initialization that would degrade the performance.
+    return !wgDotOp.needsPartialAccumulator();
+  }
+  if (auto wgDotScaledOp =
+          dyn_cast<triton::ppu_gpu::WarpGroupDotScaledOp>(op)) {
+    return !wgDotScaledOp.needsPartialAccumulator();
   }
   if (isa<triton::nvidia_gpu::MMAv5OpInterface>(op)) {
     return true;
@@ -77,6 +86,12 @@ std::pair<Value, Operation *> getAccumulatorUseAndDef(Operation *op) {
 
   if (auto wgDotOp = dyn_cast<triton::nvidia_gpu::WarpGroupDotOp>(op)) {
     return std::make_pair(wgDotOp.getC(), wgDotOp);
+  } else if (auto wgDotOp = dyn_cast<triton::ppu_gpu::WarpGroupDotOp>(op)) {
+    return std::make_pair(wgDotOp.getC(), wgDotOp);
+  }
+  if (auto wgDotScaledOp =
+          dyn_cast<triton::ppu_gpu::WarpGroupDotScaledOp>(op)) {
+    return std::make_pair(wgDotScaledOp.getC(), wgDotScaledOp);
   }
   if (auto tc05MmaOp = dyn_cast<triton::nvidia_gpu::MMAv5OpInterface>(op)) {
     auto accVal = tc05MmaOp.getAccumulator();
@@ -106,6 +121,11 @@ void setUseAccFlag(Operation *op, Value useAcc) {
 
   if (auto wgDotOp = dyn_cast<triton::nvidia_gpu::WarpGroupDotOp>(op)) {
     wgDotOp.getUseCMutable().assign(useAcc);
+  } else if (auto wgDotOp = dyn_cast<triton::ppu_gpu::WarpGroupDotOp>(op)) {
+    wgDotOp.getUseCMutable().assign(useAcc);
+  } else if (auto wgDotScaledOp =
+                 dyn_cast<triton::ppu_gpu::WarpGroupDotScaledOp>(op)) {
+    wgDotScaledOp.getUseCMutable().assign(useAcc);
   } else if (auto tc05MmaOp =
                  dyn_cast<triton::nvidia_gpu::MMAv5OpInterface>(op)) {
     tc05MmaOp.setUseAccumulator(useAcc);
@@ -117,6 +137,11 @@ void setUseAccFlag(Operation *op, Value useAcc) {
 Value getUseAccFlag(Operation *op) {
   assert(isa<DotOpInterface>(op) && "Expected a dot-like operation");
   if (auto wgDotOp = dyn_cast<triton::nvidia_gpu::WarpGroupDotOp>(op)) {
+    return wgDotOp.getUseC();
+  } else if (auto wgDotScaledOp =
+                 dyn_cast<triton::ppu_gpu::WarpGroupDotScaledOp>(op)) {
+    return wgDotScaledOp.getUseC();
+  } else if (auto wgDotOp = dyn_cast<triton::ppu_gpu::WarpGroupDotOp>(op)) {
     return wgDotOp.getUseC();
   } else if (auto tc05MmaOp =
                  dyn_cast<triton::nvidia_gpu::MMAv5OpInterface>(op)) {

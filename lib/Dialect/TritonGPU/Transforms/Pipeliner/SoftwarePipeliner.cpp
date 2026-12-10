@@ -4,7 +4,9 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -39,8 +41,19 @@ static void pipelineWgmma(ModuleOp moduleOp, unsigned numStages) {
   moduleOp->walk([&](scf::ForOp forOp) { loops.push_back(forOp); });
 
   for (scf::ForOp forOp : loops) {
-    if (getNumStagesOrDefault(forOp, numStages) >= 1)
-      mlir::triton::asyncLaunchDots(forOp);
+    if (getNumStagesOrDefault(forOp, numStages) >= 1) {
+      bool isPPUWgmma = forOp
+                            ->walk([&](triton::ppu_gpu::WarpGroupDotOp op) {
+                              return WalkResult::interrupt();
+                            })
+                            .wasInterrupted();
+
+      if (isPPUWgmma) {
+        mlir::triton::asyncLaunchDotsPPU(forOp);
+      } else {
+        mlir::triton::asyncLaunchDots(forOp);
+      }
+    }
   }
 }
 

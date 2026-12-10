@@ -10,6 +10,7 @@
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/Support/LLVM.h"
 #include "triton/Analysis/Utility.h"
+#include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/Interfaces.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Attributes.h"
@@ -1309,8 +1310,8 @@ Attribute PPUMmaEncodingAttr::parse(AsmParser &parser, Type type) {
 void PPUMmaEncodingAttr::print(AsmPrinter &printer) const {
   printer << "<{"
           << "versionMajor = " << getVersionMajor()
-          << ", versionMinor = " << getVersionMinor()
-          << ", warpsPerCTA = [" << ArrayRef(getWarpsPerCTA()) << "]";
+          << ", versionMinor = " << getVersionMinor() << ", warpsPerCTA = ["
+          << ArrayRef(getWarpsPerCTA()) << "]";
 
   maybePrintCTALayout(getContext(), printer, getCTALayout(),
                       /*rank=*/getRank());
@@ -2593,6 +2594,12 @@ bool PPUMmaEncodingAttr::isPPU0010() const { return getVersionMajor() == 1; }
 
 bool PPUMmaEncodingAttr::isPPU0015() const { return getVersionMajor() == 2; }
 
+bool PPUMmaEncodingAttr::isPPU0017() const { return getVersionMajor() == 3; }
+
+bool PPUMmaEncodingAttr::isPPU0017Wgmma() const {
+  return getVersionMajor() == 4;
+}
+
 SmallVector<unsigned> PPUMmaEncodingAttr::getRepOrder() const {
   return getMatrixOrder(getRank(), /*rowMajor*/ true);
 }
@@ -2604,7 +2611,7 @@ PPUMmaEncodingAttr::getRepOrderForOperand(int opIdx) const {
 
 SmallVector<int64_t>
 PPUMmaEncodingAttr::getRepForOperand(ArrayRef<int64_t> shape, int bitwidth,
-                                        int kWidth, int opIdx) const {
+                                     int kWidth, int opIdx) const {
   assert(kWidth >= std::max(32 / bitwidth, 1) &&
          "kWidth must be >= max(32 / bitwidth, 1) for this function to be "
          "well-defined");
@@ -2687,10 +2694,12 @@ LogicalResult DotOperandEncodingAttr::verify(
   }
 
   if (auto parentAttr = mlir::dyn_cast<PPUMmaEncodingAttr>(parent)) {
-    if (kWidth != 0 && !(parentAttr.isPPU0010() || parentAttr.isPPU0015()))
+    if (kWidth != 0 && !(parentAttr.isPPU0010() || parentAttr.isPPU0015() ||
+                         parentAttr.isPPU0017() || parentAttr.isPPU0017Wgmma()))
       return emitError() << "ttg.dot_op kWidth parameter can only be non-zero "
                             "for PPU MMA parent";
-    if (kWidth == 0 && (parentAttr.isPPU0010() || parentAttr.isPPU0015()))
+    if (kWidth == 0 && (parentAttr.isPPU0010() || parentAttr.isPPU0015() ||
+                        parentAttr.isPPU0017() || parentAttr.isPPU0017Wgmma()))
       return emitError()
              << "ttg.dot_op kWidth parameter is mandatory for PPU MMA parent";
     return success();
@@ -2937,12 +2946,22 @@ struct TritonGPUInferLayoutInterface
                      Attribute retEncoding,
                      std::optional<Location> location) const override {
     auto mmaRetEncoding = mlir::dyn_cast<NvidiaMmaEncodingAttr>(retEncoding);
+    auto ppummaRetEncoding = mlir::dyn_cast<PPUMmaEncodingAttr>(retEncoding);
     if (mmaRetEncoding && mmaRetEncoding.isHopper()) {
       auto dotOpEnc = mlir::dyn_cast<DotOperandEncodingAttr>(operandEncoding);
       if (!mlir::isa<NVMMASharedEncodingAttr, SharedLinearEncodingAttr>(
               operandEncoding) &&
           !(opIdx == 0 && dotOpEnc && dotOpEnc.getOpIdx() == 0 &&
             mlir::isa<NvidiaMmaEncodingAttr>(dotOpEnc.getParent()))) {
+        return emitOptionalError(
+            location, "unexpected operand layout for NvidiaMmaEncodingAttr v3");
+      }
+    } else if (ppummaRetEncoding && ppummaRetEncoding.isPPU0017Wgmma()) {
+      auto dotOpEnc = mlir::dyn_cast<DotOperandEncodingAttr>(operandEncoding);
+      if (!mlir::isa<NVMMASharedEncodingAttr, SharedLinearEncodingAttr>(
+              operandEncoding) &&
+          !(opIdx == 0 && dotOpEnc && dotOpEnc.getOpIdx() == 0 &&
+            mlir::isa<PPUMmaEncodingAttr>(dotOpEnc.getParent()))) {
         return emitOptionalError(
             location, "unexpected operand layout for NvidiaMmaEncodingAttr v3");
       }

@@ -9,6 +9,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "third_party/ppu/include/TritonPPUGPUToLLVM/AIUUtility.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
@@ -31,6 +32,15 @@ using namespace mlir;
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
+
+bool mlir::triton::isPPUTarget(Operation *op) {
+  auto mod = dyn_cast<ModuleOp>(op);
+  if (!mod)
+    mod = op->getParentOfType<ModuleOp>();
+  auto target = mod ? mod->getAttrOfType<StringAttr>("ttg.target") : StringAttr();
+  return target && target.getValue().starts_with("ppu:");
+}
 
 //===----------------------------------------------------------------------===//
 // Hoisting Utilities
@@ -178,7 +188,7 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     return op;
   if (isConstantIntValue(pred, 1))
     return op;
-  if (isa<LLVM::AssumeOp, ttng::FenceAsyncSharedOp>(op))
+  if (isa<LLVM::AssumeOp, ttng::FenceAsyncSharedOp, ttpg::FenceAsyncSharedOp>(op))
     return op;
   if (isa<ttg::AsyncCommitGroupOp, ttg::AsyncWaitOp>(op))
     return op;
@@ -188,7 +198,7 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     return op;
   if (isa<ttng::TMEMAllocOp, ttng::TMEMLoadOp>(op))
     return op;
-  if(isa<triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp>(op))
+  if (isa<triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp>(op))
     return op;
   if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
     rewriter.setInsertionPoint(op);
@@ -232,6 +242,27 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     expectOp.getPredMutable().assign(mask);
     return op;
   }
+  if (auto copyOp = dyn_cast<ttpg::AsyncTMACopyGlobalToLocalOp>(op)) {
+    rewriter.setInsertionPoint(copyOp);
+    Value mask = getPredMask(rewriter, copyOp.getPred().getType(),
+                            copyOp.getPred(), pred);
+    copyOp.getPredMutable().assign(mask);
+    return op;
+  }
+  if (auto gatherOp = dyn_cast<ttpg::AsyncTMAGatherOp>(op)) {
+    rewriter.setInsertionPoint(gatherOp);
+    Value mask = getPredMask(rewriter, gatherOp.getPred().getType(),
+                            gatherOp.getPred(), pred);
+    gatherOp.getPredMutable().assign(mask);
+    return op;
+  }
+  if (auto expectOp = dyn_cast<ttpg::BarrierExpectOp>(op)) {
+    rewriter.setInsertionPoint(expectOp);
+    Value mask = getPredMask(rewriter, expectOp.getPred().getType(),
+                            expectOp.getPred(), pred);
+    expectOp.getPredMutable().assign(mask);
+    return op;
+  }
   if (auto mmav5Op = dyn_cast<ttng::MMAv5OpInterface>(op)) {
     rewriter.setInsertionPoint(mmav5Op);
     auto currPred = mmav5Op.getPredicate();
@@ -257,6 +288,26 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     return op;
   }
   if (auto arriveBarrier = dyn_cast<ttng::ArriveBarrierOp>(op)) {
+    rewriter.setInsertionPoint(arriveBarrier);
+    Value mask = pred;
+    Value currentPred = arriveBarrier.getPred();
+    if (currentPred) {
+      mask = getPredMask(rewriter, currentPred.getType(), currentPred, pred);
+    }
+    arriveBarrier.getPredMutable().assign(mask);
+    return op;
+  }
+  if (auto waitBarrier = dyn_cast<ttpg::WaitBarrierOp>(op)) {
+    rewriter.setInsertionPoint(waitBarrier);
+    Value mask = pred;
+    Value currentPred = waitBarrier.getPred();
+    if (currentPred) {
+      mask = getPredMask(rewriter, currentPred.getType(), currentPred, pred);
+    }
+    waitBarrier.getPredMutable().assign(mask);
+    return op;
+  }
+  if (auto arriveBarrier = dyn_cast<ttpg::ArriveBarrierOp>(op)) {
     rewriter.setInsertionPoint(arriveBarrier);
     Value mask = pred;
     Value currentPred = arriveBarrier.getPred();
@@ -472,13 +523,19 @@ Value mlir::triton::createBarrierAlloc(Operation *op, int numBarriers,
       createScalarAlloc(rewriter, rewriter.getI64Type(), numBarriers);
   for (unsigned i = 0; i < numBarriers; i++) {
     Value barrierView = createSingleBufferView(rewriter, barrierAlloc, i);
-    ttng::InitBarrierOp::create(rewriter, barrierView, arriveCount);
+    if (isPPUTarget(op))
+      ttpg::InitBarrierOp::create(rewriter, barrierView, arriveCount);
+    else
+      ttng::InitBarrierOp::create(rewriter, barrierView, arriveCount);
   }
   // Invalidate and deallocate the barriers.
   rewriter.setInsertionPointAfter(op);
   for (unsigned i = 0; i < numBarriers; i++) {
     Value barrierView = createSingleBufferView(rewriter, barrierAlloc, i);
-    ttng::InvalBarrierOp::create(rewriter, barrierView);
+    if (isPPUTarget(op))
+      ttpg::InvalBarrierOp::create(rewriter, barrierView);
+    else
+      ttng::InvalBarrierOp::create(rewriter, barrierView);
   }
   ttg::LocalDeallocOp::create(rewriter, barrierAlloc);
   return barrierAlloc;
@@ -507,9 +564,7 @@ bool mlir::triton::isTMALoad(Operation *op) {
   return isa<tt::DescriptorLoadOp, tt::DescriptorGatherOp>(op);
 }
 
-bool mlir::triton::isAIULoad(Operation *op) {
-  return isa<tt::AIULoadOp>(op);
-}
+bool mlir::triton::isAIULoad(Operation *op) { return isa<tt::AIULoadOp>(op); }
 
 bool mlir::triton::canBeAsyncLoad(Operation *op) {
   if (mlir::triton::isTMALoad(op)) {
@@ -631,7 +686,8 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
       op->emitError() << "unrecognized tma load type";
       llvm::report_fatal_error("unrecognized tma load type");
     }
-    return ttng::getEncodingFromDescriptor(op, ty, desc);
+    return isPPUTarget(op) ? ttpg::getEncodingFromDescriptor(op, ty, desc)
+                           : ttng::getEncodingFromDescriptor(op, ty, desc);
   }
 
   if (isAIULoad(op)) {
@@ -649,12 +705,11 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
     assert(mod && "Parent ModuleOp not found for AIULoadOp");
     auto computeCapability = getPPUComputeCapability(mod);
     unsigned version = (computeCapability == 80) ? 1 : 2;
-    auto aiuLoad = mlir::LLVM::PPU::AIULoadStrategy(
-        numWarps, tileW, tileC, elemBytes, version);
+    auto aiuLoad = mlir::LLVM::PPU::AIULoadStrategy(numWarps, tileW, tileC,
+                                                    elemBytes, version);
     if (failed(aiuLoad)) {
       op->emitError() << "unsupported AIU load tile for PPU AIU version "
-                      << version << ": channel width is "
-                      << tileC * elemBytes
+                      << version << ": channel width is " << tileC * elemBytes
                       << " bytes and contiguous width is " << tileW
                       << " elements";
       return {};
@@ -741,17 +796,20 @@ allocTMABuffers(scf::ForOp forOp,
     // loop-carried value. That would save us from allocating another buffer
     // just for the init value
     auto loc = op.getLoc();
+    bool isPPU = isPPUTarget(op);
+    int tmaSizeBytes = isPPU ? ttpg::TMA_SIZE_BYTES : ttng::TMA_SIZE_BYTES;
+    int tmaAlign = isPPU ? ttpg::TMA_ALIGN : ttng::TMA_ALIGN;
     Value alloc = triton::gpu::GlobalScratchAllocOp::create(
         rewriter, loc, triton::getPointerType(rewriter.getI8Type()),
-        maxStage * ttng::TMA_SIZE_BYTES, ttng::TMA_ALIGN);
+        maxStage * tmaSizeBytes, tmaAlign);
     tmaBufferMapping[op.getOperation()] = alloc;
   });
 }
 
 static Value subviewTMADescriptor(OpBuilder &builder, Location loc, Value alloc,
-                                  Value counter) {
+                                  Value counter, int tmaSizeBytes) {
   Value tmaSizeVal =
-      arith::ConstantIntOp::create(builder, loc, ttng::TMA_SIZE_BYTES, 32);
+      arith::ConstantIntOp::create(builder, loc, tmaSizeBytes, 32);
   Value offset = arith::MulIOp::create(builder, loc, tmaSizeVal, counter);
   return triton::AddPtrOp::create(builder, loc, alloc.getType(), alloc, offset);
 }
@@ -777,14 +835,24 @@ static LogicalResult rewriteTMABufferUpdates(
                                       schedule);
 
     BlockArgument counter = tmaCounters[iOp];
-    Value nextBuf =
-        subviewTMADescriptor(builder, builder.getLoc(), alloc, counter);
-    if (failed(ttng::createTMADesc(nextBuf, makeDescOp, builder))) {
-      return failure();
+    int tmaSizeBytes = isPPUTarget(makeDescOp) ? ttpg::TMA_SIZE_BYTES
+                                               : ttng::TMA_SIZE_BYTES;
+    Value nextBuf = subviewTMADescriptor(builder, builder.getLoc(), alloc,
+                                         counter, tmaSizeBytes);
+    Value nextDesc;
+    if (isPPUTarget(makeDescOp)) {
+      if (failed(ttpg::createTMADesc(nextBuf, makeDescOp, builder)))
+        return failure();
+      ttpg::TensormapFenceproxyAcquireOp::create(builder, nextBuf);
+      nextDesc = ttpg::ReinterpretTensorDescOp::create(
+          builder, makeDescOp.getType(), nextBuf);
+    } else {
+      if (failed(ttng::createTMADesc(nextBuf, makeDescOp, builder)))
+        return failure();
+      ttng::TensormapFenceproxyAcquireOp::create(builder, nextBuf);
+      nextDesc = ttng::ReinterpretTensorDescOp::create(
+          builder, makeDescOp.getType(), nextBuf);
     }
-    ttng::TensormapFenceproxyAcquireOp::create(builder, nextBuf);
-    Value nextDesc = ttng::ReinterpretTensorDescOp::create(
-        builder, makeDescOp.getType(), nextBuf);
 
     makeDescOp.getResult().replaceAllUsesWith(nextDesc);
 
@@ -814,6 +882,12 @@ scf::ForOp triton::lowerTMADescriptors(scf::ForOp forOp,
       // Hopper only: Add one more buffer slice if there is a WarpGroupDotOp,
       // as if it will be pipelined, we will effectively make the pipeline
       // one stage longer.
+      maxStage += 1;
+      break;
+    } else if (auto wgMmaOp = dyn_cast<ttpg::WarpGroupDotOp>(&op)) {
+      maxStage += 1;
+      break;
+    } else if (auto wgMmaOp = dyn_cast<ttpg::WarpGroupDotScaledOp>(&op)) {
       maxStage += 1;
       break;
     }

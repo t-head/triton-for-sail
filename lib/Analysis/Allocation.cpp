@@ -1,4 +1,5 @@
 #include "triton/Analysis/Allocation.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 
 #include <algorithm>
 #include <limits>
@@ -106,7 +107,7 @@ unsigned defaultAllocationAnalysisScratchSizeFn(Operation *op) {
     auto elemTy = getElementTypeOrSelf(getPointeeType(value.getType()));
     return elems * std::max<int>(8, elemTy.getIntOrFloatBitWidth()) / 8;
   }
-  if (isa<ttng::TensormapCreateOp>(op)) {
+  if (isa<ttng::TensormapCreateOp, triton::ppu_gpu::TensormapCreateOp>(op)) {
     constexpr int32_t kTMASize = 128;
     return kTMASize;
   }
