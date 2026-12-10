@@ -295,54 +295,34 @@ def test_convert_layout_not_trivial(target):
 
 
 @gluon.jit
-def shared_load_reader_plan_kernel(FIRST_PLAN: ttgl.constexpr, SECOND_PLAN: ttgl.constexpr):
+def shared_load_default_kernel():
     layout: ttgl.constexpr = ttgl.BlockedLayout([1], [32], [4], [0])
     value = ttgl.full([128], 0, ttgl.int32, layout)
     mem = ttgl.allocate_shared_memory(ttgl.int32, [128], ttgl.SwizzledSharedLayout(1, 1, 1, [0]), value)
-    first = mem.load(layout, reader_plan=FIRST_PLAN)
-    second = mem.load(layout, reader_plan=SECOND_PLAN)
+    first = mem.load(layout)
+    second = mem.load(layout)
     return first, second
 
 
-@pytest.mark.skipif(not is_ppu(), reason="PPU frontend IR requires the PPU backend")
-@pytest.mark.parametrize("plans", [(-1, -1), (0, 1), (1, 0), (0, -1), (-1, 1)])
-def test_shared_load_reader_plan(plans):
-    mod = run_parser(shared_load_reader_plan_kernel, *make_args(*plans), target=PPU0015_TARGET)
-    text = mod.str_nodebug()
-    loads = [line for line in text.splitlines() if "ttg.local_load" in line]
-    assert len(loads) == 2
-    for line, plan in zip(loads, plans):
-        if plan >= 0:
-            assert f"ppu.bulk_reader_plan = {plan} : i32" in line
-        else:
-            assert "ppu.bulk_reader_plan" not in line
-    assert text.count("ppu.bulk_reader_plan") == sum(plan >= 0 for plan in plans)
-
-
 @pytest.mark.parametrize("target", ALL_TARGETS)
-def test_shared_load_reader_plan_inherit(target):
-    mod = run_parser(shared_load_reader_plan_kernel, *make_args(-1, -1), target=target)
+def test_shared_load_default(target):
+    mod = run_parser(shared_load_default_kernel, target=target)
     text = mod.str_nodebug()
     assert text.count("ttg.local_load") == 2
     assert "ppu.bulk_reader_plan" not in text
 
 
-@pytest.mark.parametrize("reader_plan", [-2, 2, True, False, -1.0, 0.0, 1.0, "0", None])
-def test_shared_load_reader_plan_invalid(reader_plan):
-    with pytest.raises(CompilationError, match="reader_plan must be"):
-        run_parser(shared_load_reader_plan_kernel, *make_args(reader_plan, -1), target=AMPERE_TARGET)
+@gluon.jit
+def shared_load_reader_plan_keyword_kernel():
+    layout: ttgl.constexpr = ttgl.BlockedLayout([1], [32], [4], [0])
+    mem = ttgl.allocate_shared_memory(ttgl.int32, [128], ttgl.SwizzledSharedLayout(1, 1, 1, [0]))
+    return mem.load(layout, reader_plan=1)
 
 
-@pytest.mark.parametrize("reader_plan", [0, 1])
-@pytest.mark.parametrize("target", [
-    PPU0010_TARGET,
-    BLACKWELL_TARGET,
-    HIP_TARGET_RDNA4,
-    pytest.param(PPU0015_TARGET, marks=pytest.mark.skipif(is_ppu(), reason="PPU sm89 supports explicit reader_plan")),
-])
-def test_shared_load_reader_plan_unsupported_target(reader_plan, target):
-    with pytest.raises(CompilationError, match="explicit reader_plan requires the PPU backend with arch sm89"):
-        run_parser(shared_load_reader_plan_kernel, *make_args(reader_plan, -1), target=target)
+@pytest.mark.parametrize("target", ALL_TARGETS)
+def test_shared_load_reader_plan_keyword_removed(target):
+    with pytest.raises(CompilationError, match="unexpected keyword argument 'reader_plan'"):
+        run_parser(shared_load_reader_plan_keyword_kernel, target=target)
 
 
 @gluon.jit

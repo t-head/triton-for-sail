@@ -315,19 +315,11 @@ class GluonSemantic(TritonSemantic[TensorTy]):
             handle = self.builder.create_local_alloc(ty.to_ir(self.builder))
         return ttgl.shared_memory_descriptor(handle, element_ty, shape, layout, shape)
 
-    def shared_load(self, mem_desc, layout, reader_plan=-1):
-        reader_plan = ttgl._unwrap_if_constexpr(reader_plan)
-        _check(type(reader_plan) is int, lambda: "reader_plan must be an int with value -1, 0, or 1", TypeError)
-        _check(reader_plan in (-1, 0, 1), lambda: "reader_plan must be -1, 0, or 1")
-        if reader_plan >= 0:
-            options = self.builder.options
-            _check(
-                getattr(options, "backend_name", None) == "ppu" and getattr(options, "arch", None) == "sm89",
-                lambda: "explicit reader_plan requires the PPU backend with arch sm89")
+    def shared_load(self, mem_desc, layout):
         _check(isinstance(layout, ttgl.DistributedLayout),
                lambda: f"expected 'layout' to be a DistributedLayout but got {layout}")
         ret_ty = ttgl.distributed_type(mem_desc.dtype, mem_desc.shape, layout)
-        handle = self.builder.create_local_load(ret_ty.to_ir(self.builder), mem_desc.handle, reader_plan)
+        handle = self.builder.create_local_load(ret_ty.to_ir(self.builder), mem_desc.handle)
         return ttgl.tensor(handle, ret_ty)
 
     def shared_store(self, mem_desc, value):

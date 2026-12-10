@@ -409,19 +409,18 @@ class shared_memory_descriptor(base_value):
         return str(self.type)
 
     @builtin
-    def load(self, layout, reader_plan=-1, _semantic: GluonSemantic = None) -> tensor:
+    def load(self, layout, _semantic: GluonSemantic = None) -> tensor:
         """
         Load a tensor from shared memory.
 
         Args:
             layout (DistributedLayout): The destination layout of the tensor.
-            reader_plan (int): -1 inherits the default; 0 is legacy; 1 swaps the middle.
 
         Returns:
             tensor: A Gluon tensor containing the loaded data.
         """
         layout = _unwrap_if_constexpr(layout)
-        return _semantic.shared_load(self, layout, reader_plan)
+        return _semantic.shared_load(self, layout)
 
     @builtin
     def store(self, value, _semantic: GluonSemantic = None) -> None:

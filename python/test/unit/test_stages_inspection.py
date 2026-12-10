@@ -278,67 +278,16 @@ module attributes {"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32,
 
 
 @pytest.mark.parametrize("capability", [80, 89])
-def test_ppu_bulk_reader_plan_parse(capability, ppu_compiler):
+def test_ppu_bulk_reader_plan_not_public(capability, ppu_compiler):
     from triton.backends.compiler import GPUTarget
 
     backend = ppu_compiler.PPUBackend(GPUTarget("cuda", capability, 32))
-    default = backend.parse_options({})
-    assert default.arch == f"sm{capability}"
-    assert type(default.ppu_bulk_reader_plan) is int
-    assert default.ppu_bulk_reader_plan == 0
-    assert backend.parse_options({"ppu_bulk_reader_plan": 0}) == default
-    assert ppu_compiler.HGGCOptions().ppu_bulk_reader_plan == 0
-
-    if capability == 89:
-        assert backend.parse_options({"ppu_bulk_reader_plan": 1}).ppu_bulk_reader_plan == 1
-    else:
-        with pytest.raises(ValueError, match=r"requires sm89 \(PPU0015\)"):
-            backend.parse_options({"ppu_bulk_reader_plan": 1})
-
-    # The parsed architecture, including overrides, determines eligibility.
-    assert backend.parse_options({"arch": "sm89", "ppu_bulk_reader_plan": 1}).ppu_bulk_reader_plan == 1
-    with pytest.raises(ValueError, match=r"requires sm89 \(PPU0015\)"):
-        backend.parse_options({"arch": "sm80", "ppu_bulk_reader_plan": 1})
-    with pytest.raises(ValueError, match=r"requires sm89 \(PPU0015\)"):
-        ppu_compiler.HGGCOptions(arch="sm80", ppu_bulk_reader_plan=1)
-
-
-@pytest.mark.parametrize("capability", [80, 89])
-def test_ppu_bulk_reader_plan_hash(capability, ppu_compiler):
-    from triton.backends.compiler import GPUTarget
-
-    backend = ppu_compiler.PPUBackend(GPUTarget("cuda", capability, 32))
-    # Use this existing file so hashing does not depend on an installed libdevice.
-    opts = {"extern_libs": {"libdevice": __file__}}
-    default = backend.parse_options(opts)
-    zero = backend.parse_options({**opts, "ppu_bulk_reader_plan": 0})
-    assert default.hash() == zero.hash()
-    if capability == 89:
-        one = backend.parse_options({**opts, "ppu_bulk_reader_plan": 1})
-        assert one.hash() != zero.hash()
-
-
-@pytest.mark.parametrize("capability", [80, 89])
-@pytest.mark.parametrize("value", [
-    -1,
-    2,
-    True,
-    False,
-    0.0,
-    1.0,
-    "0",
-    "1",
-    None,
-    pytest.param(type("IntSubclass", (int, ), {})(1), id="int-subclass"),
-])
-def test_ppu_bulk_reader_plan_bad_value(capability, value, ppu_compiler):
-    from triton.backends.compiler import GPUTarget
-
-    backend = ppu_compiler.PPUBackend(GPUTarget("cuda", capability, 32))
-    with pytest.raises(ValueError, match="ppu_bulk_reader_plan must be an integer equal to 0 or 1"):
-        backend.parse_options({"ppu_bulk_reader_plan": value})
-    with pytest.raises(ValueError, match="ppu_bulk_reader_plan must be an integer equal to 0 or 1"):
-        ppu_compiler.HGGCOptions(arch=f"sm{capability}", ppu_bulk_reader_plan=value)
+    options = backend.parse_options({})
+    assert options.arch == f"sm{capability}"
+    assert "ppu_bulk_reader_plan" not in ppu_compiler.HGGCOptions.__dataclass_fields__
+    assert not hasattr(options, "ppu_bulk_reader_plan")
+    with pytest.raises(TypeError, match="unexpected keyword argument 'ppu_bulk_reader_plan'"):
+        ppu_compiler.HGGCOptions(arch=f"sm{capability}", ppu_bulk_reader_plan=1)
 
 
 @pytest.mark.parametrize("capability", [80, 89])
@@ -356,14 +305,13 @@ def test_ppu_bulk_reader_plan_binding(capability, ppu_compiler):
         assert one_pm.get_pipeline_str() != zero_pm.get_pipeline_str()
 
 
-@pytest.mark.parametrize("capability, bulk_reader_plan", [(80, 0), (89, 0), (89, 1)])
-def test_ppu_proton_shared_buffer_before_llvm(capability, bulk_reader_plan, ppu_compiler, monkeypatch, tmp_path):
+@pytest.mark.parametrize("capability", [80, 89])
+def test_ppu_proton_shared_buffer_before_llvm(capability, ppu_compiler, monkeypatch, tmp_path):
     from triton._C.libtriton import ir, passes, ppu, proton
     from triton.backends.compiler import GPUTarget
 
     backend = ppu_compiler.PPUBackend(GPUTarget("cuda", capability, 32))
-    options = backend.parse_options({"ppu_bulk_reader_plan": 1} if bulk_reader_plan else {})
-    assert options.ppu_bulk_reader_plan == bulk_reader_plan
+    options = backend.parse_options({})
     context = ir.context()
     ir.load_dialects(context)
     ppu.load_dialects(context)
@@ -404,10 +352,9 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.num-ctas" = 1 : i32,
     class BeforeLLVM(Exception):
         pass
 
-    def check_before_llvm(pm, compute_capability, is_fpsan, ppu_bulk_reader_plan):
+    def check_before_llvm(pm, compute_capability, is_fpsan):
         assert compute_capability == capability
         assert not is_fpsan
-        assert ppu_bulk_reader_plan == bulk_reader_plan
         canonicalize = "tritonppugpu-canonicalize-shared-layouts"
         expected_pipeline = instrumentation_pipeline
         assert canonicalize not in expected_pipeline
