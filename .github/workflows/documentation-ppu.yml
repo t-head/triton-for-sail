@@ -3,8 +3,6 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "0 9 * * *"
-  # TEMPORARY for PR #189 review: remove before merging
-  pull_request:
 
 permissions:
   contents: read
