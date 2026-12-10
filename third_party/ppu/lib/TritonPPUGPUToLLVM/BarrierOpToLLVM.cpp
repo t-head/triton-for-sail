@@ -243,6 +243,10 @@ struct ArriveBarrierOpConversion
     tixAsm << ";";
 
     TritonLLVMOpBuilder b(op.getLoc(), rewriter);
+    auto smemObj = LLVM::getSharedMemoryObjectFromStruct(
+        op.getLoc(), adaptor.getAlloc(),
+        typeConverter->convertType(op.getAlloc().getType().getElementType()),
+        rewriter);
     Value id = getThreadId(rewriter, op.getLoc());
     Value pred = b.icmp_eq(id, b.i32_val(0));
     if (op.getPred())
@@ -251,7 +255,7 @@ struct ArriveBarrierOpConversion
     TIXBuilder tixBuilder;
     SmallVector<TIXBuilder::Operand *, 2> operands = {
         tixBuilder.newOperand(pred, "b"),
-        tixBuilder.newOperand(adaptor.getAlloc(), "r")};
+        tixBuilder.newOperand(smemObj.getBase(), "r")};
 
     auto arriveOp = *tixBuilder.create(tixAsm.str());
     arriveOp(operands, /*onlyAttachMLIRArgs=*/true);

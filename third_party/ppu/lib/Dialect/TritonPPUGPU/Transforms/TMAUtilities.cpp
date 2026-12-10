@@ -183,8 +183,13 @@ std::optional<int> getTMASwizzleMode(Operation *op, TensorDescType ty) {
   }
 
   bool fp4Padded = isFp4Padded(encoding);
-  assert(!fp4Padded || swizzleBytes == 128 &&
-                           "elem type .b4x16_p64 supports only 128B swizzling");
+  if (fp4Padded && swizzleBytes != 128) {
+    if (op)
+      op->emitError() << "fp4 padded operands (elem type .b4x16_p64) only "
+                         "support 128B swizzling, but got "
+                      << swizzleBytes << "B";
+    return std::nullopt;
+  }
 
   int32_t swizzleMode = 0;
   if (swizzleBytes == 128) {

@@ -13,4 +13,5 @@ add_triton_library(TritonInstrumentIR
     MLIRIR
     TritonIR
     TritonGPUIR
+    TritonPPUGPUIR
 )
