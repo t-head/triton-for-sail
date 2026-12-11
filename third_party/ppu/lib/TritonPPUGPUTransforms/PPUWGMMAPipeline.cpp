@@ -359,6 +359,10 @@ static llvm::MapVector<Operation *, int>
 splitRSDots(const llvm::MapVector<Operation *, int> &dots) {
   llvm::MapVector<Operation *, int> ret;
   for (auto [dot, iterArgIdx] : dots) {
+    if (isa<ttpg::WarpGroupDotScaledOp>(dot)) {
+      ret.insert({dot, iterArgIdx});
+      continue;
+    }
     auto newDots = splitRSDot(cast<ttpg::WarpGroupDotOp>(dot));
     for (auto newDot : newDots) {
       ret.insert({newDot, iterArgIdx});

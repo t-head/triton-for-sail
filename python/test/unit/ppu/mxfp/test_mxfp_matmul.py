@@ -333,3 +333,68 @@ def test_fp8_small_k_rejects_nonempty_e8m0_scale(fp8_format, scale_mode, device)
     with pytest.raises(CompilationError, match=r"(?:lhs|rhs)_scale must be a tensor of shape \[64, 0\]"):
         block_scale_fp8_flat[(1, 1)](a, b, output, scale, scale, 64, 16, 16, 64, fp8_format, fp8_format, scale_mode,
                                      num_warps=4)
+
+
+@triton.jit
+def wgmma_pipeline_scaled_mixed(a_ptr, b_ptr, scaled_a_ptr, scaled_b_ptr, a_scale_ptr, b_scale_ptr, output_ptr,
+                                scaled_output_ptr, K: tl.constexpr, MIXED: tl.constexpr):
+    rows = tl.arange(0, 64)
+    cols = tl.arange(0, 64)
+    ks = tl.arange(0, 32)
+    acc = tl.zeros((64, 64), tl.float32)
+    scaled_acc = tl.zeros((64, 64), tl.float32)
+    for k in tl.range(0, K // 32, num_stages=3):
+        scaled_a = tl.load(scaled_a_ptr + rows[:, None] * K + k * 32 + ks[None, :])
+        scaled_b = tl.load(scaled_b_ptr + cols[:, None] * K + k * 32 + ks[None, :])
+        a_scale = tl.load(a_scale_ptr + rows[:, None] * (K // 32) + k)
+        b_scale = tl.load(b_scale_ptr + cols[:, None] * (K // 32) + k)
+        scaled_acc = tl.dot_scaled(scaled_a, a_scale, "e4m3", scaled_b.T, b_scale, "e4m3", scaled_acc)
+        if MIXED:
+            a = tl.load(a_ptr + rows[:, None] * K + k * 32 + ks[None, :])
+            b = tl.load(b_ptr + cols[:, None] * K + k * 32 + ks[None, :])
+            acc = tl.dot(a, b.T, acc)
+    tl.store(scaled_output_ptr + rows[:, None] * 64 + cols[None, :], scaled_acc)
+    if MIXED:
+        tl.store(output_ptr + rows[:, None] * 64 + cols[None, :], acc)
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_scaled_dot_wgmma_pipeline(mixed, device, monkeypatch):
+    if is_ppu():
+        if torch.cuda.get_device_capability() != (9, 0):
+            pytest.skip("Requires PPU1.7")
+    elif is_cuda():
+        pytest.skip("PPU scaled MMA regression test")
+    else:
+        pytest.skip("Requires the PPU backend")
+
+    monkeypatch.setenv("DISABLE_MMA_V3", "0")
+    monkeypatch.setenv("TRITON_ALWAYS_COMPILE", "1")
+    wgmma_pipeline_scaled_mixed.device_caches.clear()
+    torch.manual_seed(42)
+    M = N = 64
+    K = 128
+    a = torch.randn((M, K), dtype=torch.float16, device=device) / 4
+    b = torch.randn((N, K), dtype=torch.float16, device=device) / 4
+    scaled_a = (torch.randn((M, K), device=device) / 4).to(torch.float8_e4m3fn)
+    scaled_b = (torch.randn((N, K), device=device) / 4).to(torch.float8_e4m3fn)
+    a_scale = torch.randint(125, 128, (M, K // 32), dtype=torch.uint8, device=device)
+    b_scale = torch.randint(125, 128, (N, K // 32), dtype=torch.uint8, device=device)
+    output = torch.empty((M, N), dtype=torch.float32, device=device)
+    scaled_output = torch.empty((M, N), dtype=torch.float32, device=device)
+
+    kernel = wgmma_pipeline_scaled_mixed[(1, )](a, b, scaled_a, scaled_b, a_scale, b_scale, output, scaled_output, K,
+                                                mixed, num_warps=4, num_stages=3)
+
+    scaled_a_ref = scaled_a.float() * fp8e8m0_to_float32(a_scale).repeat_interleave(32, dim=1)
+    scaled_b_ref = scaled_b.float() * fp8e8m0_to_float32(b_scale).repeat_interleave(32, dim=1)
+    torch.testing.assert_close(scaled_output, scaled_a_ref @ scaled_b_ref.T, atol=1e-3, rtol=1e-3)
+    if mixed:
+        torch.testing.assert_close(output, a.float() @ b.float().T, atol=1e-3, rtol=1e-3)
+
+    ttgir = kernel.asm["ttgir"]
+    ir_lines = ttgir.splitlines()
+    assert any("ttpg.warp_group_dot_scaled" in line and "isAsync = true" in line for line in ir_lines)
+    assert any("ttpg.warp_group_dot_wait" in line and "pendings = 0" in line for line in ir_lines)
+    if mixed:
+        assert any("ttpg.warp_group_dot " in line and "isAsync = true" in line for line in ir_lines)
