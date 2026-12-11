@@ -902,7 +902,10 @@ void createBarrierAndWaitOps(scf::ForOp forOp, CoarseSchedule &schedule,
 
   builder.setInsertionPointAfter(mma);
   builder.setStageCluster({mainWaitStage, mainWaitCluster});
-  ttng::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+  if (ttpg::isPPUTarget(mma))
+    ttpg::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+  else
+    ttng::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
 
   // Add waits before loads in conditional blocks
   for (auto user : alloc->getUsers()) {
@@ -918,7 +921,10 @@ void createBarrierAndWaitOps(scf::ForOp forOp, CoarseSchedule &schedule,
       if (loadStage < mainWaitStage) {
         builder.setStageCluster({loadStage, loadCluster});
         builder.setInsertionPoint(load);
-        ttng::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+        if (ttpg::isPPUTarget(load))
+          ttpg::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+        else
+          ttng::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
       }
     }
   }

@@ -2,6 +2,7 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Conversion/TritonToTritonGPU/Passes.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -200,7 +201,10 @@ static LogicalResult optimizePartitionNumWarps(ModuleAxisInfoAnalysis &axisInfo,
       // Some instructions have critical throughput if have low register usage.
       // Make sure there are enough warps for these ops to execute quickly.
       if (isa<ttng::AsyncTMAGatherOp, ttng::AsyncTMAScatterOp,
-              ttng::AsyncTMACopyGlobalToLocalOp>(op))
+              ttng::AsyncTMACopyGlobalToLocalOp,
+              triton::ppu_gpu::AsyncTMAGatherOp,
+              triton::ppu_gpu::AsyncTMAScatterOp,
+              triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp>(op))
         *minWarps = 2;
       // TMEM ops require at least 4 warps to be able to read all lanes.
       else if (isa<ttng::TMEMLoadOp, ttng::TMEMStoreOp, ttng::TMEMAllocOp>(op))
