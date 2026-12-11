@@ -480,6 +480,71 @@ def test_floordiv(dtype_x, dtype_y, num_ctas, device):
     _test_binary(dtype_x, dtype_y, expr, numpy_expr, filter_y=filter_y, device=device, num_ctas=num_ctas)
 
 
+def _signed_remainder_reference(value, divisor):
+    quotient = abs(value) // abs(divisor)
+    if (value < 0) != (divisor < 0):
+        quotient = -quotient
+    return value - quotient * divisor
+
+
+@pytest.mark.parametrize("factor", [-(1 << 24) - 1, -(1 << 24), -1, 0, (1 << 24) - 1, 1 << 24])
+@pytest.mark.parametrize("divisor", [16, -16, 48, -48, 4080, -(1 << 31)])
+@pytest.mark.parametrize("block", [64, 128])
+def test_signed_remainder_narrowing(factor, divisor, block, device):
+    if is_interpreter():
+        pytest.skip("requires the compiler combine pass")
+
+    @triton.jit
+    def kernel(Output, factor, divisor, BLOCK: tl.constexpr):
+        indices = (factor * 128).to(tl.int64) + tl.arange(0, BLOCK).to(tl.int64)
+        remainder = indices % divisor
+        wide_stride = tl.full((), 1 << 32, tl.int64)
+        tl.store(Output + tl.arange(0, BLOCK), remainder * wide_stride)
+
+    output = torch.empty((block,), dtype=torch.int64, device=device)
+    compiled = kernel[(1, )](output, factor, divisor, BLOCK=block, num_warps=4, num_stages=1, debug=False)
+    base = (factor * 128 + (1 << 31)) % (1 << 32) - (1 << 31)
+    expected = np.array([
+        _signed_remainder_reference(base + index, divisor) * (1 << 32)
+        for index in range(block)
+    ], dtype=np.int64)
+    np.testing.assert_array_equal(to_numpy(output), expected)
+    remainders = [line for line in compiled.asm["ttir"].splitlines() if "arith.remsi" in line]
+    assert remainders and all("xi32" in line for line in remainders)
+    assert re.search(r"\bsrem\s+(?:i64\b|<[^>]*\bi64\b)", compiled.asm["llir"]) is None
+
+
+@pytest.mark.parametrize("mode,factor,divisor,base", [
+    pytest.param(0, (1 << 31) - 1, 48, (1 << 31) - 1, id="unproven-base"),
+    pytest.param(1, ((1 << 31) - 64) // 64, 48, (1 << 31) - 64, id="range-exceeds-alignment"),
+    pytest.param(2, -(1 << 24), -1, -(1 << 31), id="min32-divisor-minus-one"),
+    pytest.param(0, 1 << 40, 48, 1 << 40, id="native-i64-base"),
+])
+def test_signed_remainder_narrowing_rejects_unsafe(mode, factor, divisor, base, device):
+    if is_interpreter():
+        pytest.skip("requires the compiler combine pass")
+
+    @triton.jit
+    def kernel(Output, factor, divisor, MODE: tl.constexpr):
+        if MODE == 0:
+            start = factor.to(tl.int64)
+        elif MODE == 1:
+            start = (factor * 64).to(tl.int64)
+        else:
+            start = (factor * 128).to(tl.int64)
+        indices = start + tl.arange(0, 128).to(tl.int64)
+        tl.store(Output + tl.arange(0, 128), indices % divisor)
+
+    output = torch.empty((128,), dtype=torch.int64, device=device)
+    compiled = kernel[(1, )](output, factor, divisor, MODE=mode, num_warps=4, num_stages=1, debug=False)
+    expected = np.array([
+        _signed_remainder_reference(base + index, divisor) for index in range(128)
+    ], dtype=np.int64)
+    np.testing.assert_array_equal(to_numpy(output), expected)
+    remainders = [line for line in compiled.asm["ttir"].splitlines() if "arith.remsi" in line]
+    assert remainders and all("xi64" in line for line in remainders)
+
+
 def test_unsigned_name_mangling(device):
     # Test that uint32 and int32 are mangled differently by the compiler
     SIZE = 128

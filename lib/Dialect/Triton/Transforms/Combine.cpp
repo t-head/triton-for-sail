@@ -66,6 +66,100 @@ using FastMathFlags = arith::FastMathFlags;
 
 #include "TritonCombine.inc"
 
+Value getSignExtendedI32SplatSource(Value value) {
+  Value source;
+  if (auto splat = value.getDefiningOp<SplatOp>()) {
+    if (auto extension = splat.getSrc().getDefiningOp<arith::ExtSIOp>())
+      source = extension.getIn();
+  } else if (auto extension = value.getDefiningOp<arith::ExtSIOp>()) {
+    if (auto splat = extension.getIn().getDefiningOp<SplatOp>())
+      source = splat.getSrc();
+  }
+  return source && source.getType().isInteger(32) ? source : Value();
+}
+
+bool isKnownEvenI32FunctionArgument(Value value) {
+  auto argument = dyn_cast<BlockArgument>(value);
+  if (!argument)
+    return false;
+  auto function = dyn_cast<FuncOp>(argument.getOwner()->getParentOp());
+  if (!function || argument.getOwner() != &function.getBody().front())
+    return false;
+  auto hint = dyn_cast_or_null<IntegerAttr>(
+      function.getArgAttr(argument.getArgNumber(), "tt.divisibility"));
+  if (!hint)
+    return false;
+  const auto &divisibility = hint.getValue();
+  // INT32_MIN % -1 is defined in i64 but undefined in i32.
+  return !divisibility.isNegative() && divisibility.isPowerOf2() &&
+         !divisibility.isOne();
+}
+
+class NarrowSignedRemainderPattern : public OpRewritePattern<arith::RemSIOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(arith::RemSIOp op,
+                                PatternRewriter &rewriter) const override {
+    auto wideType = dyn_cast<RankedTensorType>(op.getType());
+    if (!wideType || wideType.getRank() != 1 ||
+        !wideType.getElementType().isInteger(64))
+      return failure();
+    auto add = op.getLhs().getDefiningOp<arith::AddIOp>();
+    if (!add || add.getOverflowFlags() != arith::IntegerOverflowFlags::none)
+      return failure();
+    auto divisor = getSignExtendedI32SplatSource(op.getRhs());
+    if (!divisor || !isKnownEvenI32FunctionArgument(divisor))
+      return failure();
+
+    Value base;
+    MakeRangeOp range;
+    auto matchOperands = [&](Value baseValue, Value offsetValue) {
+      base = getSignExtendedI32SplatSource(baseValue);
+      if (!base)
+        return false;
+      auto multiply = base.getDefiningOp<arith::MulIOp>();
+      if (!multiply)
+        return false;
+      llvm::APInt factor;
+      if (!matchPattern(multiply.getRhs(), m_ConstantInt(&factor)) &&
+          !matchPattern(multiply.getLhs(), m_ConstantInt(&factor)))
+        return false;
+      if (factor.isNegative() || !factor.isPowerOf2())
+        return false;
+      auto extension = offsetValue.getDefiningOp<arith::ExtSIOp>();
+      if (!extension)
+        return false;
+      range = extension.getIn().getDefiningOp<MakeRangeOp>();
+      if (!range)
+        return false;
+      return range.getStartAttr().getInt() >= 0 &&
+             range.getEndAttr().getInt() <= factor.getSExtValue();
+    };
+    if (!matchOperands(add.getLhs(), add.getRhs()) &&
+        !matchOperands(add.getRhs(), add.getLhs()))
+      return failure();
+
+    auto narrowType = RankedTensorType::get(
+        wideType.getShape(), rewriter.getI32Type(), wideType.getEncoding());
+    if (range.getType() != narrowType)
+      return failure();
+    auto loc = op.getLoc();
+    auto baseSplat = SplatOp::create(rewriter, loc, narrowType, base);
+    auto divisorSplat = SplatOp::create(rewriter, loc, narrowType, divisor);
+    auto narrowSum =
+        arith::AddIOp::create(rewriter, loc, baseSplat, range.getResult());
+    auto narrowRemainder =
+        arith::RemSIOp::create(rewriter, loc, narrowSum, divisorSplat);
+    auto result =
+        arith::ExtSIOp::create(rewriter, loc, wideType, narrowRemainder);
+    result->setDiscardableAttrs(filterDiscardableAttrs(
+        op, {"tt.divisibility", "tt.contiguity", "tt.constancy"}));
+    rewriter.replaceOp(op, result.getResult());
+    return success();
+  }
+};
+
 // select(cond, load(ptrs, splat(cond), ???), other)
 //   => load(ptrs, splat(cond), other)
 class CombineSelectMaskedLoadPattern : public RewritePattern {
@@ -282,6 +376,7 @@ public:
     RewritePatternSet patterns(context);
     ModuleOp m = getOperation();
 
+    patterns.add<NarrowSignedRemainderPattern>(context);
     patterns.add<CombineDotAddIPattern>(context);
     patterns.add<CombineDotAddFPattern>(context);
     patterns.add<CombineSelectMaskedLoadPattern>(context);
