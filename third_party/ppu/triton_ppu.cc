@@ -24,13 +24,18 @@
 #include "Dialect/PPUGPU/IR/Dialect.h"
 #include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "PPUGPUToLLVM/Passes.h"
+#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "TritonPPUGPUToLLVM/Passes.h"
 #include "TritonPPUGPUTransforms/Passes.h"
 #include "acblas_instance.h"
+#include "lib/TritonPPUGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/NVVM/NVVMToLLVMIRTranslation.h"
 #include "passes.h"
+#include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Tools/LayoutUtils.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/Support/MathExtras.h"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -43,11 +48,21 @@ void init_triton_ppu_passes_ttgpuir(py::module_ &m) {
                                              int32_t capability) {
     pm.addPass(mlir::triton::createAllocateSharedMemoryPPUPass(capability));
   });
-  m.def("add_to_llvmir", [](mlir::PassManager &pm, int32_t capability,
-                            bool isFpSanInstrumented) {
-    pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(
-        capability, isFpSanInstrumented));
-  });
+  m.def(
+      "add_to_llvmir",
+      [](mlir::PassManager &pm, int32_t capability, bool isFpSanInstrumented,
+         int32_t bulkReaderPlan) {
+        if (bulkReaderPlan < 0 || bulkReaderPlan > 1)
+          throw py::value_error("PPU bulk reader plan must be 0 or 1");
+        if (capability != 89 && bulkReaderPlan != 0)
+          throw py::value_error("Bulk reader tuning requires PPU0015");
+        pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(
+            capability, isFpSanInstrumented, bulkReaderPlan));
+      },
+      py::arg("pm"), py::arg("capability"), py::arg("isFpSanInstrumented"),
+      py::arg("bulkReaderPlan") = 0);
+  ADD_PASS_WRAPPER_0("add_canonicalize_shared_layouts",
+                     mlir::createTritonPPUGPUCanonicalizeSharedLayouts);
   ADD_PASS_WRAPPER_0("add_accelerate_matmul",
                      mlir::createTritonPPUGPUAccelerateMatmul);
   ADD_PASS_WRAPPER_0("add_convert_libdevice_func_to_ppu",
@@ -113,6 +128,15 @@ static void checkMatmulConstraints(const std::string &A_dtype,
 }
 
 void init_triton_ppu(py::module_ &m) {
+  m.def("_inspect_shared_reader_plan",
+        [](mlir::Type source, mlir::Type target, uint64_t affineMask,
+           int32_t readerPlan) {
+          if (readerPlan != 0 && readerPlan != 1)
+            throw py::value_error("reader plan must be 0 or 1");
+          auto info = mlir::triton::ppu::inspectSharedReaderPlan(
+              source, target, affineMask, readerPlan);
+          return std::vector<unsigned>(info.begin(), info.end());
+        });
   auto passes = m.def_submodule("passes");
   auto ttgpuir_m = passes.def_submodule("ttgpuir");
   init_triton_ppu_passes_ttgpuir(ttgpuir_m);
@@ -129,13 +153,82 @@ void init_triton_ppu(py::module_ &m) {
     context.loadAllAvailableDialects();
   });
 
+  m.def(
+      "compute_aiu_shared_layout",
+      [](int64_t numWarps, const std::vector<int64_t> &shape,
+         int64_t elementBitWidth, const std::vector<int64_t> &order,
+         const std::vector<std::vector<int32_t>> &cgaBases) {
+        using namespace mlir;
+        using namespace mlir::triton;
+        using namespace mlir::triton::gpu;
+        if (shape.size() != 2 || order.size() != 2 || order[0] < 0 ||
+            order[0] > 1 || order[1] != 1 - order[0])
+          throw py::value_error("AIU layout requires rank-2 shape and order");
+        if (numWarps <= 0 || numWarps > INT32_MAX ||
+            !llvm::isPowerOf2_64(numWarps) ||
+            (elementBitWidth != 8 && elementBitWidth != 16 &&
+             elementBitWidth != 32))
+          throw py::value_error("Invalid AIU warp count or element bit width");
+        for (int64_t size : shape)
+          if (size <= 0 || size > INT32_MAX || !llvm::isPowerOf2_64(size))
+            throw py::value_error(
+                "AIU dimensions must be positive powers of two");
+        if (shape[0] > INT32_MAX / shape[1])
+          throw py::value_error("AIU tile is too large");
+        if (cgaBases.size() >= 31)
+          throw py::value_error("CGA layout has too many bases");
+        for (const auto &basis : cgaBases) {
+          if (basis.size() != shape.size())
+            throw py::value_error("CGA basis rank must match the AIU tile");
+          for (int32_t value : basis)
+            if (value < 0 || value >= (1 << 30))
+              throw py::value_error("Invalid CGA basis value");
+        }
+
+        MLIRContext ctx(MLIRContext::Threading::DISABLED);
+        ctx.getOrLoadDialect<TritonGPUDialect>();
+        auto kBlock = StringAttr::get(&ctx, "block");
+        auto kOffset = StringAttr::get(&ctx, "offset");
+        auto cgaLayout = CGAEncodingAttr::get1CTALayout(&ctx, 2);
+        if (!cgaBases.empty()) {
+          LinearLayout::BasesT bases;
+          bases[kBlock] = cgaBases;
+          auto outDims = standardOutDimPairs(&ctx, SmallVector<int64_t>(2, 1));
+          for (const auto &basis : cgaBases)
+            for (unsigned i = 0; i < 2; ++i)
+              outDims[i].second = std::max<int64_t>(
+                  outDims[i].second, llvm::NextPowerOf2(basis[i]));
+          auto cga = LinearLayout::tryCreate(std::move(bases), outDims,
+                                             /*requireSurjective=*/true);
+          if (!cga || !isPermutationMatrixLayout(*cga))
+            throw py::value_error("Invalid CGA layout");
+          cgaLayout = CGAEncodingAttr::get(&ctx, std::move(*cga));
+        }
+
+        auto strategy = LLVM::PPU::AIULoadStrategy(
+            numWarps, shape[order[1]], shape[order[0]], elementBitWidth / 8, 2);
+        if (failed(strategy))
+          throw py::value_error("Unsupported PPU0015 AIU load tile");
+        SmallVector<unsigned> layoutOrder(order.begin(), order.end());
+        auto layout = ppuAIUSharedToLinearLayout(
+            shape, elementBitWidth, layoutOrder, cgaLayout, *strategy);
+        if (failed(layout))
+          throw py::value_error("Unsupported PPU0015 AIU shared layout");
+        std::vector<int64_t> rootShape;
+        for (auto dim : standardOutDimNames(&ctx, shape.size()))
+          rootShape.push_back(layout->getOutDimSize(dim));
+        return py::make_tuple(layout->getBases().lookup(kOffset),
+                              layout->getBases().lookup(kBlock), 128,
+                              rootShape);
+      });
+
   m.def("set_reflect_ftz", [](llvm::Module *mod) {
     // this will enable fast math path in libdevice
     // for example, when enable reflect-ftz, ppu.sqrt.approx.f32 will change to
     // ppu.sqrt.approx.ftz.f32
     using namespace llvm;
     auto &ctx = mod->getContext();
-    Type *i32 = Type::getInt32Ty(ctx);
+    llvm::Type *i32 = llvm::Type::getInt32Ty(ctx);
     auto *mdFour = ConstantAsMetadata::get(ConstantInt::getSigned(i32, 4));
     auto *mdName = MDString::get(ctx, "nvvm-reflect-ftz");
     auto *mdOne = ConstantAsMetadata::get(ConstantInt::getSigned(i32, 1));

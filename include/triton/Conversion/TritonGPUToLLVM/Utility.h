@@ -831,6 +831,21 @@ triton::FuncOp amendFuncOp(triton::FuncOp funcOp,
                            ConversionPatternRewriter &rewriter,
                            const TargetInfoBase &targetInfo);
 void handleArgPtrDatatype(triton::FuncOp funcOp, LLVM::LLVMFuncOp &llvmFuncOp);
+
+// Coordinate bits are numbered register first, then lane.
+struct WarpShuffleAction {
+  unsigned targetBit;
+  unsigned controlBit;
+};
+
+std::optional<SmallVector<WarpShuffleAction>>
+decomposeWarpLocalRouting(const LinearLayout &routing);
+
+// The caller must execute this in a fully participating 32-lane warp.
+SmallVector<Value> applyWarpLocalRouting(Location loc, RewriterBase &rewriter,
+                                         ArrayRef<Value> values,
+                                         ArrayRef<WarpShuffleAction> actions,
+                                         const TargetInfoBase &targetInfo);
 } // namespace mlir
 
 #endif

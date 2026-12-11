@@ -196,14 +196,69 @@ struct ConvertTritonGPUToLLVMPPU
           ConvertTritonGPUToLLVMPPU> {
   using ConvertTritonGPUToLLVMPPUBase::ConvertTritonGPUToLLVMPPUBase;
 
-  ConvertTritonGPUToLLVMPPU(int32_t computeCapability, bool isFpSanInstrumented)
+  ConvertTritonGPUToLLVMPPU(int32_t computeCapability, bool isFpSanInstrumented,
+                            int32_t bulkReaderPlan)
       : ConvertTritonGPUToLLVMPPUBase(
-            {computeCapability, isFpSanInstrumented}) {}
+            {computeCapability, isFpSanInstrumented, bulkReaderPlan}) {}
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
     ModuleOp mod = getOperation();
     TargetInfo targetInfo(computeCapability);
+    if (bulkReaderPlan < 0 || bulkReaderPlan > 1 ||
+        (computeCapability != 89 && bulkReaderPlan != 0)) {
+      mod.emitError("bulk-reader-plan must be 0 or 1; tuning requires PPU0015");
+      return signalPassFailure();
+    }
+    bool invalidReaderPlan = false;
+    mod.walk([&](triton::gpu::LocalLoadOp op) {
+      auto attr = op->getAttr("ppu.bulk_reader_plan");
+      if (!attr)
+        return;
+      auto plan = dyn_cast<IntegerAttr>(attr);
+      if (!plan || plan.getInt() < -1 || plan.getInt() > 1 ||
+          (computeCapability != 89 && plan.getInt() != -1)) {
+        op.emitError("ppu.bulk_reader_plan must be -1, 0, or 1; tuning "
+                     "requires PPU0015");
+        invalidReaderPlan = true;
+      }
+    });
+    if (invalidReaderPlan)
+      return signalPassFailure();
+    if (computeCapability == 89) {
+      bool invalidSharedLayout = false;
+      auto checkType = [&](Type type, Operation *owner) {
+        auto mem = dyn_cast<triton::gpu::MemDescType>(type);
+        if (mem &&
+            isa<triton::gpu::SharedMemorySpaceAttr>(mem.getMemorySpace()) &&
+            !isa<triton::gpu::SharedLinearEncodingAttr>(mem.getEncoding()) &&
+            !triton::gpu::isPaddedEncoding(mem.getEncoding())) {
+          owner->emitError("PPU0015 TSM must be canonicalized to SharedLinear "
+                           "before LLVM lowering");
+          invalidSharedLayout = true;
+        }
+      };
+      mod.walk([&](Operation *op) {
+        for (Type type : op->getOperandTypes())
+          checkType(type, op);
+        for (Type type : op->getResultTypes())
+          checkType(type, op);
+        for (Region &region : op->getRegions())
+          for (Block &block : region)
+            for (BlockArgument arg : block.getArguments())
+              checkType(arg.getType(), op);
+        if (auto function = dyn_cast<triton::FuncOp>(op)) {
+          for (Type type : function.getFunctionType().getInputs())
+            checkType(type, op);
+          for (Type type : function.getFunctionType().getResults())
+            checkType(type, op);
+        }
+      });
+      if (invalidSharedLayout) {
+        signalPassFailure();
+        return;
+      }
+    }
 
     // Allocate shared memory and set barrier
     ModuleAllocation allocation(
@@ -283,7 +338,8 @@ struct ConvertTritonGPUToLLVMPPU
     mlir::triton::populateAssertOpToLLVMPattern(typeConverter, patterns,
                                                 targetInfo, benefit);
     mlir::triton::ppu::populateMemoryOpToLLVMPatterns(
-        typeConverter, targetInfo, patterns, axisInfoAnalysis, benefit);
+        typeConverter, targetInfo, patterns, axisInfoAnalysis, benefit,
+        bulkReaderPlan);
     mlir::triton::populateMakeRangeOpToLLVMPattern(typeConverter, targetInfo,
                                                    patterns, benefit);
     mlir::triton::ppu::populateFp4ToFpToLLVMPatterns(typeConverter, patterns,
@@ -353,9 +409,10 @@ std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass() {
 }
 std::unique_ptr<OperationPass<ModuleOp>>
 createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability,
-                                    bool isFpSanInstrumented) {
-  return std::make_unique<ConvertTritonGPUToLLVMPPU>(computeCapability,
-                                                     isFpSanInstrumented);
+                                    bool isFpSanInstrumented,
+                                    int32_t bulkReaderPlan) {
+  return std::make_unique<ConvertTritonGPUToLLVMPPU>(
+      computeCapability, isFpSanInstrumented, bulkReaderPlan);
 }
 
 } // namespace triton

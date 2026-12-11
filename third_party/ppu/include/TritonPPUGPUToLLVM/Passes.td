@@ -50,6 +50,9 @@ def ConvertTritonGPUToLLVMPPU : Pass<"convert-triton-gpu-to-llvm-ppu", "mlir::Mo
         Option<"isFpSanInstrumented", "fpsan-instrumented",
                "bool", /*default*/"false",
                "whether FpSan instrumentation is enabled">,
+        Option<"bulkReaderPlan", "bulk-reader-plan",
+               "int32_t", /*default*/"0",
+               "PPU0015 bulk reader packet plan (0: legacy, 1: alternate)">,
     ];
 }
 

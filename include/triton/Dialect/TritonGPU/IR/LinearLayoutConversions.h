@@ -83,6 +83,12 @@ nvmmaSharedToLinearLayout(ArrayRef<int64_t> shape,
                           NVMMASharedEncodingAttr shared, TMAMode mode,
                           bool disableSwizzle, bool emitErrors);
 
+FailureOr<LinearLayout> ppuAIUSharedToLinearLayout(ArrayRef<int64_t> shape,
+                                                   unsigned elementBitWidth,
+                                                   ArrayRef<unsigned> order,
+                                                   CGAEncodingAttr cgaLayout,
+                                                   ArrayRef<unsigned> strategy);
+
 // Given a linear layout where the input dimensions contain a "block" dimension,
 // this method sets the "block" dimension to 0 and removes the corresponding
 // output dimensions.

@@ -409,22 +409,6 @@ struct MemDescIndexOpConversion
             dyn_cast<PartitionedSharedEncodingAttr>(dstTy.getEncoding())) {
       stride /= partEnc.getNumPartitions();
     }
-    if (auto aiuEnc = dyn_cast<triton::gpu::PPUAIUSharedEncodingAttr>(
-            dstTy.getEncoding())) {
-      if (aiuEnc.isPPU0015()) {
-        auto aiuLoad = aiuEnc.getAIUStrategy();
-        unsigned cubeC = aiuLoad[0];
-        int elemBytes = dstTy.getElementTypeBitWidth() / 8;
-        if ((elemBytes == 2 && cubeC == 16) ||
-            (elemBytes == 1 && cubeC == 32)) {
-          unsigned swizzledBytes = aiuLoad[4];
-          unsigned swizzledElems = swizzledBytes / elemBytes;
-          unsigned aiuFactor = swizzledElems / cubeC;
-          assert(aiuFactor == 2 && "Unexpected PPU0015 AIU factor");
-          stride *= aiuFactor;
-        }
-      }
-    }
     Value offset = b.mul(op.getIndex(), b.i32_val(stride));
     auto smemObj = getSharedMemoryObjectFromStruct(loc, adaptor.getSrc(),
                                                    llvmElemTy, rewriter);
@@ -494,7 +478,8 @@ struct MemDescSubsliceOpConversion
     SmallVector<Value> offsetVals;
     for (auto [oldOffVal, opOff] :
          llvm::zip(smemObj.getOffsets(), opOffsetVals)) {
-      offsetVals.push_back(b.add(oldOffVal, b.i32_val(opOff)));
+      offsetVals.push_back(opOff == 0 ? oldOffVal
+                                      : b.add(oldOffVal, b.i32_val(opOff)));
     }
 
     // For PartitionedSharedEncoding we need to pick the right base at load
