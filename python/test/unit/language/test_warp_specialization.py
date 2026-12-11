@@ -304,6 +304,25 @@ def test_warp_specialize_tma_matmul(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_S
     torch.testing.assert_close(ref_out.to(torch.float16), C.to(torch.float16), atol=0.03, rtol=0.03)
 
 
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+def test_warp_specialize_tma_matmul_retry_restores_ir():
+    M, N, K = 64, 128, 64
+    A = torch.randn((M, K), dtype=torch.float16, device="cuda")
+    B = torch.randn((N, K), dtype=torch.float16, device="cuda")
+    C = torch.empty((M, N), dtype=torch.float16, device="cuda")
+
+    triton.set_allocator(lambda size, align, stream: torch.empty(size, dtype=torch.int8, device="cuda"))
+    kernel = matmul_tma_ws_kernel[(1, )](A, B, C, *A.stride(), *B.stride(), *C.stride(), M, N, K, 2, 64, 128, 64, 8,
+                                        num_warps=4, USE_FP8=False)
+    ttgir = kernel.asm["ttgir"]
+    assert "async_task_id = array<i32: 2>" not in ttgir
+    assert ttgir.count("ttpg.warp_group_dot ") == 1
+
+    ref_out = torch.empty((M, N), dtype=torch.float16, device="cuda")
+    acblas.matmul(A, B, ref_out)
+    torch.testing.assert_close(ref_out, C, atol=0.03, rtol=0.03)
+
+
 @triton.jit
 def matmul_tma_persistent_ws_kernel(  #
         a_ptr, b_ptr, c_ptr,  #
