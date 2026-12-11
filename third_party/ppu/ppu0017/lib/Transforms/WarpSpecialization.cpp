@@ -92,6 +92,12 @@ public:
     // FIXME: skip data partitioning with on-host TMA.
     bool success = false;
     for (; numWarpGroups >= 2; numWarpGroups--) {
+      auto snapshot = cast<triton::FuncOp>(funcOp->clone());
+      auto restoreSnapshot = [&]() {
+        funcOp->setAttrs(snapshot->getAttrs());
+        funcOp.getBody().takeBody(snapshot.getBody());
+        snapshot->destroy();
+      };
       // Partition key ops into multiple async tasks.
       ppu::doTaskPartition(funcOp, numWarpGroups);
       if (dumpIntermediateSteps) {
@@ -101,8 +107,10 @@ public:
       }
       // Propagate taskId.
       int retCode = ppu::doTaskIdPropagate(funcOp);
-      if (retCode == -1)
+      if (retCode == -1) {
+        restoreSnapshot();
         continue;
+      }
       if (dumpIntermediateSteps) {
         llvm::dbgs()
             << "// -----// WarpSpec internal IR Dump After: doTaskIdPropagate\n"
@@ -117,9 +125,10 @@ public:
               << moduleOp << "\n\n\n";
         }
         success = true;
+        snapshot->destroy();
         break;
       }
-      // Clear async_task.
+      restoreSnapshot();
     }
     if (!success) {
       funcOp.emitError("warp specialization failed: no valid partition "
