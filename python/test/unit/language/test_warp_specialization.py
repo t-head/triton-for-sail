@@ -305,6 +305,37 @@ def test_warp_specialize_tma_matmul(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_S
 
 
 @triton.jit
+def matmul_pointer_ws_kernel(a_ptr, b_ptr, c_ptr):
+    offs_m = tl.arange(0, 64)
+    offs_n = tl.arange(0, 64)
+    offs_k = tl.arange(0, 64)
+    accumulator = tl.zeros((64, 64), dtype=tl.float32)
+    for k in tl.range(0, 2, warp_specialize=True, num_stages=2):
+        a = tl.load(a_ptr + offs_m[:, None] * 128 + k * 64 + offs_k[None, :])
+        b = tl.load(b_ptr + offs_n[:, None] * 128 + k * 64 + offs_k[None, :])
+        accumulator = tl.dot(a, b.T, accumulator)
+    tl.store(c_ptr + offs_m[:, None] * 64 + offs_n[None, :], accumulator.to(tl.float16))
+
+
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+def test_warp_specialize_pointer_load():
+    A = torch.randn((64, 128), dtype=torch.float16, device="cuda")
+    B = torch.randn((64, 128), dtype=torch.float16, device="cuda")
+    C = torch.empty((64, 64), dtype=torch.float16, device="cuda")
+
+    kernel = matmul_pointer_ws_kernel[(1, )](A, B, C, num_warps=4)
+    ttgir = kernel.asm["ttgir"]
+    assert "ttg.async_copy_global_to_local" in ttgir
+    wait_line = next(line for line in ttgir.splitlines() if "ttg.async_wait" in line)
+    assert "{num = 0 : i32}" in wait_line
+    assert ttgir.index("ttg.async_commit_group") < ttgir.index("ttg.async_wait") < ttgir.index("ttpg.arrive_barrier")
+
+    ref_out = torch.empty((64, 64), dtype=torch.float16, device="cuda")
+    acblas.matmul(A, B, ref_out)
+    torch.testing.assert_close(ref_out, C, atol=0.03, rtol=0.03)
+
+
+@triton.jit
 def matmul_tma_persistent_ws_kernel(  #
         a_ptr, b_ptr, c_ptr,  #
         a_stride0, a_stride1,  #
