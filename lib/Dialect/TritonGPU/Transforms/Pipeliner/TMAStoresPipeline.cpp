@@ -54,7 +54,7 @@ static Value createAlloc(scf::ForOp &forOp, const TMAStore &store) {
 static void createPPUTMAAsyncCopy(const TMAStore &store, Value alloc) {
   OpBuilder builder(store.op);
   Location loc = store.op->getLoc();
-  ttpg::TMAStoreWaitOp::create(builder, loc, 0);
+  ttpg::TMAStoreWaitOp::create(builder, loc, 0, /*read_only=*/true);
   ttg::LocalStoreOp::create(builder, loc, store.src, alloc);
   ttpg::FenceAsyncSharedOp::create(builder, loc, false);
   auto desc = store.desc;
@@ -73,7 +73,7 @@ static void createPPUTMAAsyncCopy(const TMAStore &store, Value alloc) {
   } else {
     auto scatterOp = cast<tt::DescriptorScatterOp>(store.op);
     ttpg::AsyncTMAScatterOp::create(builder, loc, desc, scatterOp.getXOffsets(),
-                                  scatterOp.getYOffset(), alloc);
+                                    scatterOp.getYOffset(), alloc);
   }
   store.op->erase();
 }
@@ -155,7 +155,8 @@ bool mlir::triton::pipelineTMAStores(scf::ForOp forOp) {
   OpBuilder builder(forOp);
   builder.setInsertionPointAfter(forOp);
   if (isPPUTarget(forOp))
-    ttpg::TMAStoreWaitOp::create(builder, forOp->getLoc(), 0);
+    ttpg::TMAStoreWaitOp::create(builder, forOp->getLoc(), 0,
+                                 /*read_only=*/false);
   else
     ttng::TMAStoreWaitOp::create(builder, forOp->getLoc(), 0);
   for (auto it : storeToAlloc) {
