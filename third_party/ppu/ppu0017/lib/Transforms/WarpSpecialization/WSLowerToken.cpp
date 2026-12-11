@@ -89,13 +89,16 @@ void processProducerCommitOp(OpBuilder &builder, ttppuws::ProducerCommitOp op,
   auto loc = op.getLoc();
   ttpg::ArriveBarrierOp arriveOp;
 
-  if (loadType == ttppuws::TokenLoadType::TMALoadOp) {
-    // Get the count from the barriers: trace the local_alloc for the barrier
-    // then find the count from init_barrier
-    arriveOp = ttpg::ArriveBarrierOp::create(builder, loc, bufferFull, fullCnt);
-  } else {
+  if (loadType == ttppuws::TokenLoadType::AsyncLoadOp) {
+    auto commitOp = ttg::AsyncCommitGroupOp::create(builder, loc, ValueRange{});
+    ttg::AsyncWaitOp::create(builder, loc, commitOp->getResult(0), 0);
+  } else if (loadType != ttppuws::TokenLoadType::TMALoadOp) {
     assert(false);
   }
+
+  // Get the count from the barriers: trace the local_alloc for the barrier
+  // then find the count from init_barrier
+  arriveOp = ttpg::ArriveBarrierOp::create(builder, loc, bufferFull, fullCnt);
 
   assert(op.getOperation()->hasAttr("async_task_id"));
   setAsyncTaskIds(arriveOp, getAsyncTaskIds(op.getOperation()));
