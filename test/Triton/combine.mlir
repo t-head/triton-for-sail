@@ -1,4 +1,8 @@
 // RUN: triton-opt %s -canonicalize -triton-combine | FileCheck %s
+// RUN: triton-opt %s -triton-combine | FileCheck %s --check-prefix=NARROW --enable-var-scope
+// RUN: triton-opt %s -triton-combine -triton-combine | FileCheck %s --check-prefix=NARROW --enable-var-scope
+
+#narrow_layout = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 
 // We don't combine if the dot result is used by more than one op.
 // CHECK-LABEL: @test_combine_dot_add_invalid_pattern
@@ -448,4 +452,349 @@ tt.func @test_combine_dot_add_fold_when_precise_required() -> (tensor<128x128xf3
     // CHECK-NEXT: tt.return %[[RES]] : tensor<128x128xf32>
     %res = arith.addf %dot_out, %d : tensor<128x128xf32>
     tt.return %res : tensor<128x128xf32>
+}
+
+// NARROW-LABEL: @test_narrow_signed_rem_i64
+// NARROW-DAG: %[[BASE32:.*]] = arith.muli {{.*}} : i32
+// NARROW-DAG: %[[RANGE32:.*]] = tt.make_range {{.*}} : tensor<128xi32>
+// NARROW-DAG: %[[BASEV:.*]] = tt.splat %[[BASE32]] : i32 -> tensor<128xi32>
+// NARROW-DAG: %[[DIVV:.*]] = tt.splat {{.*}} : i32 -> tensor<128xi32>
+// NARROW-DAG: %[[SUM32:.*]] = arith.addi %[[BASEV]], %[[RANGE32]] : tensor<128xi32>
+// NARROW: %[[REM32:.*]] = arith.remsi %[[SUM32]], %[[DIVV]] : tensor<128xi32>
+// NARROW: %[[REM64:.*]] = arith.extsi %[[REM32]] {tt.constancy = 1 : i32, tt.contiguity = 1 : i32, tt.divisibility = 1 : i32} : tensor<128xi32> to tensor<128xi64>
+// NARROW: arith.muli %[[REM64]], {{.*}} : tensor<128xi64>
+// NARROW: tt.return
+tt.func @test_narrow_signed_rem_i64(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}, %stride: i32) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns {tt.constancy = 1 : i32, tt.contiguity = 1 : i32, tt.divisibility = 1 : i32} : tensor<128xi64>
+    %stride64 = arith.extsi %stride : i32 to i64
+    %strides = tt.splat %stride64 : i64 -> tensor<128xi64>
+    %offset = arith.muli %rem, %strides : tensor<128xi64>
+    tt.return %offset : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_narrow_signed_rem_commuted
+// NARROW: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: arith.extsi {{.*}} : tensor<128xi32> to tensor<128xi64>
+tt.func @test_narrow_signed_rem_commuted(%factor: i32, %n: i32 {tt.divisibility = 2 : i32}) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %c128, %factor : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %range64, %bases : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_narrow_signed_rem_ext_of_splat
+// NARROW: arith.remsi {{.*}} : tensor<64xi32>
+// NARROW: arith.extsi {{.*}} : tensor<64xi32> to tensor<64xi64>
+tt.func @test_narrow_signed_rem_ext_of_splat(%factor: i32, %n: i32 {tt.divisibility = 2 : i32}) -> tensor<64xi64> {
+    %c64 = arith.constant 64 : i32
+    %base = arith.muli %factor, %c64 : i32
+    %base32s = tt.splat %base : i32 -> tensor<64xi32>
+    %bases = arith.extsi %base32s : tensor<64xi32> to tensor<64xi64>
+    %range = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %range64 = arith.extsi %range : tensor<64xi32> to tensor<64xi64>
+    %sum = arith.addi %bases, %range64 : tensor<64xi64>
+    %ns32 = tt.splat %n : i32 -> tensor<64xi32>
+    %ns = arith.extsi %ns32 : tensor<64xi32> to tensor<64xi64>
+    %rem = arith.remsi %sum, %ns : tensor<64xi64>
+    tt.return %rem : tensor<64xi64>
+}
+
+// NARROW-LABEL: @test_narrow_signed_rem_nonzero_range_start
+// NARROW: arith.remsi {{.*}} : tensor<64xi32>
+tt.func @test_narrow_signed_rem_nonzero_range_start(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<64xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<64xi64>
+    %range = tt.make_range {end = 128 : i32, start = 64 : i32} : tensor<64xi32>
+    %range64 = arith.extsi %range : tensor<64xi32> to tensor<64xi64>
+    %sum = arith.addi %bases, %range64 : tensor<64xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<64xi64>
+    %rem = arith.remsi %sum, %ns : tensor<64xi64>
+    tt.return %rem : tensor<64xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_missing_hint
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_missing_hint(%factor: i32, %n: i32) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_odd_divisor_allowed
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_odd_divisor_allowed(%factor: i32, %n: i32 {tt.divisibility = 1 : i32}) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_unproven_base
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_unproven_base(%base: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64> {
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_range_exceeds_alignment
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_range_exceeds_alignment(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64> {
+    %c64 = arith.constant 64 : i32
+    %base = arith.muli %factor, %c64 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_negative_range
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_negative_range(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 0 : i32, start = -128 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_non_power_of_two_factor
+// NARROW-NOT: arith.remsi {{.*}} : tensor<64xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<64xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<64xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<64xi64>
+tt.func @test_no_narrow_signed_rem_non_power_of_two_factor(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<64xi64> {
+    %c96 = arith.constant 96 : i32
+    %base = arith.muli %factor, %c96 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<64xi64>
+    %range = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32>
+    %range64 = arith.extsi %range : tensor<64xi32> to tensor<64xi64>
+    %sum = arith.addi %bases, %range64 : tensor<64xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<64xi64>
+    %rem = arith.remsi %sum, %ns : tensor<64xi64>
+    tt.return %rem : tensor<64xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_native_i64_base
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_native_i64_base(%factor: i64, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i64
+    %base = arith.muli %factor, %c128 : i64
+    %bases = tt.splat %base : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_unsigned_base_extension
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_unsigned_base_extension(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extui %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_unsigned_divisor_extension
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_unsigned_divisor_extension(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extui %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_nonuniform_base_hint
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_nonuniform_base_hint(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %bases32 = tt.splat %base : i32 -> tensor<128xi32>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %varying = arith.addi %bases32, %range {tt.contiguity = 128 : i32, tt.divisibility = 128 : i32} : tensor<128xi32>
+    %varying64 = arith.extsi %varying : tensor<128xi32> to tensor<128xi64>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %varying64, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_narrow_signed_rem_preserves_other_users
+// NARROW: %[[PRESERVED_PRODUCER:.*]] = arith.muli {{.*}} : i32
+// NARROW: %[[WIDE_INDEX:.*]] = arith.addi {{.*}} : tensor<128xi64>
+// NARROW: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[NARROW_RESULT:.*]] = arith.extsi {{.*}} : tensor<128xi32> to tensor<128xi64>
+// NARROW: tt.return %[[NARROW_RESULT]], %[[WIDE_INDEX]], %[[PRESERVED_PRODUCER]]
+tt.func @test_narrow_signed_rem_preserves_other_users(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> (tensor<128xi64>, tensor<128xi64>, i32) {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem, %sum, %base : tensor<128xi64>, tensor<128xi64>, i32
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_selected_divisor
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_selected_divisor(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}, %cond: i1) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %cm1 = arith.constant -1 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 : tensor<128xi64>
+    %selected = arith.select %cond, %n, %cm1 : i32
+    %n64 = arith.extsi %selected : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+// NARROW-LABEL: @test_no_narrow_signed_rem_flagged_add
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: %[[WIDE_REM:.*]] = arith.remsi {{.*}} : tensor<128xi64>
+// NARROW-NOT: arith.remsi {{.*}} : tensor<128xi32>
+// NARROW: tt.return %[[WIDE_REM]] : tensor<128xi64>
+tt.func @test_no_narrow_signed_rem_flagged_add(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64> {
+    %c128 = arith.constant 128 : i32
+    %base = arith.muli %factor, %c128 : i32
+    %base64 = arith.extsi %base : i32 to i64
+    %bases = tt.splat %base64 : i64 -> tensor<128xi64>
+    %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+    %range64 = arith.extsi %range : tensor<128xi32> to tensor<128xi64>
+    %sum = arith.addi %bases, %range64 overflow<nsw> : tensor<128xi64>
+    %n64 = arith.extsi %n : i32 to i64
+    %ns = tt.splat %n64 : i64 -> tensor<128xi64>
+    %rem = arith.remsi %sum, %ns : tensor<128xi64>
+    tt.return %rem : tensor<128xi64>
+}
+
+module @narrow_encoding attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "cuda:80", "ttg.threads-per-warp" = 32 : i32} {
+    // NARROW-LABEL: tt.func @test_narrow_signed_rem_encoding
+    // NARROW: %[[ENC_RANGE:.*]] = tt.make_range {{.*}} : tensor<128xi32, #[[ENC:[A-Za-z0-9_]+]]>
+    // NARROW: %[[ENC_REM:.*]] = arith.remsi {{.*}} : tensor<128xi32, #[[ENC]]>
+    // NARROW: arith.extsi %[[ENC_REM]] : tensor<128xi32, #[[ENC]]> to tensor<128xi64, #[[ENC]]>
+    tt.func @test_narrow_signed_rem_encoding(%factor: i32, %n: i32 {tt.divisibility = 16 : i32}) -> tensor<128xi64, #narrow_layout> {
+        %c128 = arith.constant 128 : i32
+        %base = arith.muli %factor, %c128 : i32
+        %base64 = arith.extsi %base : i32 to i64
+        %bases = tt.splat %base64 : i64 -> tensor<128xi64, #narrow_layout>
+        %range = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32, #narrow_layout>
+        %range64 = arith.extsi %range : tensor<128xi32, #narrow_layout> to tensor<128xi64, #narrow_layout>
+        %sum = arith.addi %bases, %range64 : tensor<128xi64, #narrow_layout>
+        %n64 = arith.extsi %n : i32 to i64
+        %ns = tt.splat %n64 : i64 -> tensor<128xi64, #narrow_layout>
+        %rem = arith.remsi %sum, %ns : tensor<128xi64, #narrow_layout>
+        tt.return %rem : tensor<128xi64, #narrow_layout>
+    }
 }
