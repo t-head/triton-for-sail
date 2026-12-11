@@ -1052,7 +1052,7 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.shar
     // CHECK: tt.call @__triton_consan_commit_accesses
     ttpg.async_tma_copy_local_to_global %arg0[%c0_i32, %c0_i32] %0 : !tt.tensordesc<tensor<32x32xf32, #shared>>, !ttg.memdesc<32x32xf32, #shared, #smem, mutable>
     // CHECK: tt.call @__triton_consan_clear_outstanding_commits_transfer_reads
-    ttpg.async_tma_store_wait {pendings = 0 : i32}
+    ttpg.async_tma_store_wait {pendings = 0 : i32, read_only}
     tt.return
   }
 }

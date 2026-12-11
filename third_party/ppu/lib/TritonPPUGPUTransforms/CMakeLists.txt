@@ -3,7 +3,7 @@ add_triton_library(TritonPPUGPUTransforms
   AIULowering.cpp
   Utility.cpp
   PPUWGMMAPipeline.cpp
-  ProxFenceInsertion.cpp
+  ProxyFenceInsertion.cpp
   FenceInsertion.cpp
   TMALowering.cpp
   PlanCTA.cpp

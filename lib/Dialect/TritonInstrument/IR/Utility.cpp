@@ -122,6 +122,8 @@ bool hasTMAStore(ModuleOp module) {
   module.walk([&](Operation *op) {
     if (isa<AsyncTMACopyLocalToGlobalOp, TMAStoreWaitOp,
             mlir::triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp,
+            mlir::triton::ppu_gpu::AsyncTMAReduceOp,
+            mlir::triton::ppu_gpu::AsyncTMAScatterOp,
             mlir::triton::ppu_gpu::TMAStoreWaitOp>(op)) {
       hasTMAStore = true;
     }

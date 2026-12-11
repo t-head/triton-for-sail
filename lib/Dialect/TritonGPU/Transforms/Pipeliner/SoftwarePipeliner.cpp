@@ -67,7 +67,8 @@ static bool hasMMAv5WaitsInLastStage(scf::ForOp forOp,
   bool hasMMAv5 = false;
   bool hasWaitInLastStage = false;
   for (auto &op : forOp.getBody()->without_terminator()) {
-    if (isa<triton::nvidia_gpu::WaitBarrierOp>(op) &&
+    if (isa<triton::nvidia_gpu::WaitBarrierOp,
+            triton::ppu_gpu::WaitBarrierOp>(op) &&
         schedule[&op].first == maxStage) {
       hasWaitInLastStage = true;
     }

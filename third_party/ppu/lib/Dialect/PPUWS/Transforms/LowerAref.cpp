@@ -684,7 +684,8 @@ ExitOp createCombinedArefOps(SmallVector<EnterOp> &enterOps,
 SmallVector<Operation *> findSharedMemorySinkOps(Value value) {
   SmallVector<Operation *> sinkOps;
   for (Operation *user : value.getUsers()) {
-    if (isa<LocalLoadOp>(user)) {
+    if (isa<triton::ppu_gpu::WarpGroupDotOp,
+            triton::ppu_gpu::WarpGroupDotScaledOp, LocalLoadOp>(user)) {
       sinkOps.push_back(user);
     } else if (user->hasTrait<OpTrait::MemDescViewTrait>()) {
       auto rec = findSharedMemorySinkOps(user->getResult(0));
@@ -735,6 +736,15 @@ void combineArefs(scf::ForOp loop) {
     SmallVector<ArefCreateOp> arefs;
     for (auto getEnterOp : getEnterOps) {
       arefs.push_back(cast<ArefCreateOp>(getEnterOp.getAref().getDefiningOp()));
+    }
+
+    // An aref with multiple consumers cannot be merged into only one of them.
+    if (llvm::any_of(arefs, [](ArefCreateOp aref) {
+          return llvm::count_if(aref->getUsers(), [](Operation *user) {
+                   return isa<ArefGetEnterOp>(user);
+                 }) > 1;
+        })) {
+      continue;
     }
 
     SmallVector<ArefPutEnterOp> putEnterOps;

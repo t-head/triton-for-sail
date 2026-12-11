@@ -80,6 +80,9 @@ target_link_libraries(triton-llvm-opt PRIVATE
   LLVMOption
   LLVMCodeGen
   )
+if(TARGET TritonPPUGPUTransforms)
+  target_link_libraries(triton-llvm-opt PRIVATE TritonPPUGPUTransforms)
+endif()
 export_executable_symbols_for_plugins(triton-llvm-opt)
 
 

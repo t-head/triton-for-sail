@@ -47,10 +47,13 @@
 
 // PPU passes
 #include "ppu/include/Dialect/PPUGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
+#include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "ppu/include/PPUGPUToLLVM/Passes.h"
 #include "ppu/include/TritonPPUGPUToLLVM/Passes.h"
 #include "ppu/include/TritonPPUGPUTransforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 
 namespace mlir {
 namespace test {
@@ -135,6 +138,11 @@ inline void registerTritonDialects(mlir::DialectRegistry &registry) {
 
   // TritonPPUGPUTransforms passes
   mlir::registerTritonPPUGPUPasses();
+  mlir::triton::registerAllocateSharedMemoryPPU();
+  mlir::triton::registerConvertTritonGPUToLLVMPPU();
+  mlir::triton::registerConvertPPUGPUToLLVM();
+  mlir::registerPPU0017TransformsPasses();
+  mlir::triton::registerPPUWSTransformsPasses();
 
   // Proton passes
   mlir::test::proton::registerTestScopeIdAllocationPass();
@@ -150,6 +158,8 @@ inline void registerTritonDialects(mlir::DialectRegistry &registry) {
       mlir::triton::TritonDialect, mlir::cf::ControlFlowDialect,
       mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect,
       mlir::triton::ppu_gpu::TritonPPUGPUDialect,
+      mlir::triton::ppugpu::PPUGPUDialect,
+      mlir::triton::ppuws::PPUWSDialect,
       mlir::triton::gpu::TritonGPUDialect,
       mlir::triton::instrument::TritonInstrumentDialect,
       mlir::math::MathDialect, mlir::arith::ArithDialect, mlir::scf::SCFDialect,
