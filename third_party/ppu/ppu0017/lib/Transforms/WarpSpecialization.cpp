@@ -72,6 +72,14 @@ public:
         loopNumStages = attr.getInt();
       if (loopNumStages <= 0)
         return;
+      // Pointer loads use the regular software pipeline instead of WS.
+      bool hasRegularLoad =
+          forOp->walk([&](triton::LoadOp) {
+                    return WalkResult::interrupt();
+                  })
+              .wasInterrupted();
+      if (hasRegularLoad)
+        return;
     }
 
     // FIXME: skip warpspec if there is else block. Need to improve

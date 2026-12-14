@@ -32,7 +32,9 @@ def PPUGPUWarpSpecialization : Pass<"ppugpu-warp-specialization", "mlir::ModuleO
   let description = [{
     This pass automatically partitions user-defined kernels into
     warp-specialized kernels, enabling finer-grained scheduling
-    and improved utilization of hardware resources.
+    and improved utilization of hardware resources. Warp specialization
+    requires all loads in the selected loops to use TMA. Loops containing
+    regular pointer loads are left to the standard software pipeline.
   }];
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect"];

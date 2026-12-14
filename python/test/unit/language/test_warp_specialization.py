@@ -305,6 +305,98 @@ def test_warp_specialize_tma_matmul(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_S
 
 
 @triton.jit
+def matmul_pointer_ws_kernel(a_ptr, b_ptr, c_ptr):
+    offs_m = tl.arange(0, 128)
+    offs_n = tl.arange(0, 128)
+    offs_k = tl.arange(0, 64)
+    accumulator = tl.zeros((128, 128), dtype=tl.float32)
+    for k in tl.range(0, 2, warp_specialize=True, num_stages=2):
+        a = tl.load(a_ptr + offs_m[:, None] * 128 + k * 64 + offs_k[None, :])
+        b = tl.load(b_ptr + offs_n[:, None] * 128 + k * 64 + offs_k[None, :])
+        accumulator = tl.dot(a, b.T, accumulator)
+    tl.store(c_ptr + offs_m[:, None] * 128 + offs_n[None, :], accumulator.to(tl.float16))
+
+
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+def test_warp_specialize_pointer_load_fallback():
+    A = torch.randn((128, 128), dtype=torch.float16, device="cuda")
+    B = torch.randn((128, 128), dtype=torch.float16, device="cuda")
+    C = torch.empty((128, 128), dtype=torch.float16, device="cuda")
+
+    kernel = matmul_pointer_ws_kernel[(1, )](A, B, C, num_warps=4)
+    assert "ttg.warp_specialize" not in kernel.asm["ttgir"]
+
+    ref_out = torch.empty((128, 128), dtype=torch.float16, device="cuda")
+    acblas.matmul(A, B, ref_out)
+    torch.testing.assert_close(ref_out, C, atol=0.03, rtol=0.03)
+
+
+@triton.jit
+def matmul_mixed_ws_kernel(a_ptr, b_ptr, c_ptr):
+    offs_m = tl.arange(0, 128)
+    offs_n = tl.arange(0, 128)
+    offs_k = tl.arange(0, 64)
+    a_desc = tl.make_tensor_descriptor(a_ptr, shape=[128, 128], strides=[128, 1], block_shape=[128, 64])
+    accumulator = tl.zeros((128, 128), dtype=tl.float32)
+    for k in tl.range(0, 2, warp_specialize=True, num_stages=2):
+        a = a_desc.load((0, k * 64))
+        b = tl.load(b_ptr + offs_n[:, None] * 128 + k * 64 + offs_k[None, :])
+        accumulator = tl.dot(a, b.T, accumulator)
+    tl.store(c_ptr + offs_m[:, None] * 128 + offs_n[None, :], accumulator.to(tl.float16))
+
+
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+def test_warp_specialize_mixed_load_fallback():
+    A = torch.randn((128, 128), dtype=torch.float16, device="cuda")
+    B = torch.randn((128, 128), dtype=torch.float16, device="cuda")
+    C = torch.empty((128, 128), dtype=torch.float16, device="cuda")
+
+    def alloc_fn(size, align, stream):
+        return torch.empty(size, dtype=torch.int8, device="cuda")
+
+    triton.set_allocator(alloc_fn)
+    kernel = matmul_mixed_ws_kernel[(1, )](A, B, C, num_warps=4)
+    assert "ttg.warp_specialize" not in kernel.asm["ttgir"]
+
+    ref_out = torch.empty((128, 128), dtype=torch.float16, device="cuda")
+    acblas.matmul(A, B, ref_out)
+    torch.testing.assert_close(ref_out, C, atol=0.03, rtol=0.03)
+
+
+@triton.jit
+def pointer_load_fallback_kernel(x_ptr, out_ptr, MODE: tl.constexpr):
+    offs = tl.arange(0, 128)
+    acc = tl.zeros((128, ), dtype=tl.float32)
+    for k in tl.range(0, 2, warp_specialize=True, num_stages=2):
+        if MODE == 0:
+            x = tl.load(x_ptr + k * 256 + offs, mask=offs < 64, other=1.0)
+        elif MODE == 1:
+            x = tl.load(x_ptr + k * 256 + offs, volatile=True)
+        else:
+            x = tl.load(x_ptr + k * 256 + offs * 2)
+        acc += x
+    tl.store(out_ptr + offs, acc)
+
+
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_warp_specialize_pointer_load_edge_case_fallback(mode):
+    x = torch.randn((2, 256), dtype=torch.float16, device="cuda")
+    out = torch.empty((128, ), dtype=torch.float32, device="cuda")
+    kernel = pointer_load_fallback_kernel[(1, )](x, out, mode, num_warps=4)
+    assert "ttg.warp_specialize" not in kernel.asm["ttgir"]
+
+    if mode == 0:
+        ref = x[:, :128].float().sum(dim=0)
+        ref[64:] = 2.0
+    elif mode == 1:
+        ref = x[:, :128].float().sum(dim=0)
+    else:
+        ref = x[:, :256:2].float().sum(dim=0)
+    torch.testing.assert_close(out, ref)
+
+
+@triton.jit
 def matmul_tma_persistent_ws_kernel(  #
         a_ptr, b_ptr, c_ptr,  #
         a_stride0, a_stride1,  #
