@@ -24,6 +24,7 @@
 #include "Utility.h"
 #include "mlir/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
+#include "llvm/Support/ErrorHandling.h"
 
 #include <set>
 
@@ -89,13 +90,14 @@ void processProducerCommitOp(OpBuilder &builder, ttppuws::ProducerCommitOp op,
   auto loc = op.getLoc();
   ttpg::ArriveBarrierOp arriveOp;
 
-  if (loadType == ttppuws::TokenLoadType::TMALoadOp) {
-    // Get the count from the barriers: trace the local_alloc for the barrier
-    // then find the count from init_barrier
-    arriveOp = ttpg::ArriveBarrierOp::create(builder, loc, bufferFull, fullCnt);
-  } else {
-    assert(false);
+  if (loadType != ttppuws::TokenLoadType::TMALoadOp) {
+    llvm::report_fatal_error(
+        "PPU0017 warp specialization only supports TMA producer commits");
   }
+
+  // Get the count from the barriers: trace the local_alloc for the barrier
+  // then find the count from init_barrier
+  arriveOp = ttpg::ArriveBarrierOp::create(builder, loc, bufferFull, fullCnt);
 
   assert(op.getOperation()->hasAttr("async_task_id"));
   setAsyncTaskIds(arriveOp, getAsyncTaskIds(op.getOperation()));
