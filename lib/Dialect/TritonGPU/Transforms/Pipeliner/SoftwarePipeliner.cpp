@@ -42,11 +42,15 @@ static void pipelineWgmma(ModuleOp moduleOp, unsigned numStages) {
 
   for (scf::ForOp forOp : loops) {
     if (getNumStagesOrDefault(forOp, numStages) >= 1) {
-      bool isPPUWgmma = forOp
-                            ->walk([&](triton::ppu_gpu::WarpGroupDotOp op) {
-                              return WalkResult::interrupt();
-                            })
-                            .wasInterrupted();
+      bool isPPUWgmma =
+          forOp
+              ->walk([&](Operation *op) {
+                if (isa<triton::ppu_gpu::WarpGroupDotOp,
+                        triton::ppu_gpu::WarpGroupDotScaledOp>(op))
+                  return WalkResult::interrupt();
+                return WalkResult::advance();
+              })
+              .wasInterrupted();
 
       if (isPPUWgmma) {
         mlir::triton::asyncLaunchDotsPPU(forOp);
