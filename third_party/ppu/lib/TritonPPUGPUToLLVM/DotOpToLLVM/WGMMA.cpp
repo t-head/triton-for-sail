@@ -797,9 +797,10 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
     }
   }
 
-  // Synchronize across warp-groups and wait for async wgmma to complete
+  // Synchronize across warp-groups
   NVVM::WgmmaGroupSyncAlignedOp::create(rewriter, loc);
-  mmaResults = emitWait(rewriter, loc, mmaResults, 0);
+  if (!op.getIsAsync())
+    mmaResults = emitWait(rewriter, loc, mmaResults, 0);
 
   SmallVector<Value> results =
       unpackAccumulator(rewriter, loc, mmaResults, dTensorTy);
