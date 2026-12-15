@@ -212,6 +212,7 @@ def matmul_pipelined_kernel(a_ptr, b_ptr, c_ptr, as_ptr, bs_ptr, M, N, K: ttgl.c
 
     BKP: ttgl.constexpr = BLOCK_SIZE_K // 2
     ttgl.static_assert(BKP >= 32, "mma_scaled requires packed K >= 32")
+    ttgl.static_assert(K % BLOCK_SIZE_K == 0, "mxfp4 gluon GEMM requires K divisible by BLOCK_SIZE_K")
     aiu_a: ttgl.constexpr = PPUAIUSharedLayout.get_default_for(num_warps, [BLOCK_SIZE_M, BKP], 8, version_major=2)
     aiu_b: ttgl.constexpr = PPUAIUSharedLayout.get_default_for(num_warps, [BKP, BLOCK_SIZE_N], 8, version_major=2,
                                                                order=[0, 1])
@@ -262,6 +263,8 @@ matmul_kernel = triton.autotune(configs=get_gluon_configs(), key=['M', 'N', 'K']
 def matmul(a, b, a_scale, b_scale, M, N, K):
     assert a.shape[1] == b.shape[0], "Incompatible dimensions"
     assert a.is_contiguous(), "Matrix A must be contiguous"
+    # aiu_b uses order=[0,1]: packed B must be K-major (the example's .T input).
+    assert b.stride(0) == 1 and b.stride(1) == K // 2, "Packed B must be K-major (pass packed_B.T)"
     c = torch.empty((M, N), device=a.device, dtype=torch.float32)
     grid = lambda META: (triton.cdiv(M, META['BLOCK_SIZE_M']) * triton.cdiv(N, META['BLOCK_SIZE_N']), )
     matmul_kernel[grid](a, b, c, a_scale, b_scale, M, N, K, a_scale.stride(0))

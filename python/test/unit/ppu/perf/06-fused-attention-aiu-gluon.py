@@ -57,6 +57,10 @@ FA_CONFIGS = [
     for w in [4, 8]
 ]
 
+# For HEAD_DIM=64: only these configs ever win or land within 2% of the winner.
+FA_KEEP_D64 = {(64, 64, 2, 4), (64, 64, 3, 4), (128, 64, 2, 8), (128, 64, 3, 4), (128, 64, 3, 8)}
+BWD_KEEP_D64 = {(32, 32, 3, 8), (64, 64, 2, 8), (32, 32, 2, 8), (32, 64, 3, 8), (64, 32, 2, 8), (32, 32, 2, 4)}
+
 
 def get_gluon_configs(head_dim, fp8_v=False):
     version = get_ppu_version()
@@ -69,6 +73,8 @@ def get_gluon_configs(head_dim, fp8_v=False):
     for c in FA_CONFIGS:
         BM, BN, num_buffers = c.kwargs['BLOCK_M'], c.kwargs['BLOCK_N'], c.kwargs['num_buffers']
         num_warps = c.num_warps
+        if head_dim == 64 and (BM, BN, num_buffers, num_warps) not in FA_KEEP_D64:
+            continue
         if BM < 16 * num_warps:
             continue
         if not (16 <= BN <= head_dim and BN % 16 == 0):
@@ -579,6 +585,8 @@ def get_bwd_configs(head_dim):
     smem_budget = max_shared_mem(triton.runtime.driver.active.get_current_device())
     configs = []
     for (BM1, BN2, num_warps, num_buffers) in BWD_CONFIGS:
+        if head_dim == 64 and (BM1, BN2, num_buffers, num_warps) not in BWD_KEEP_D64:
+            continue
         BN1 = BM2 = 128
         if BM2 < 16 * num_warps or BN1 % BM1 != 0 or BM2 % BN2 != 0:
             continue
@@ -617,7 +625,8 @@ class _attention_aiu_gluon(torch.autograd.Function):
         # when v is in float8_e5m2 it is transposed.
         HEAD_DIM_V = v.shape[-1]
         assert HEAD_DIM_Q == HEAD_DIM_K and HEAD_DIM_K == HEAD_DIM_V
-        assert HEAD_DIM_K in {16, 32, 64, 128, 256}
+        assert HEAD_DIM_K in {32, 64, 128, 256}
+        assert q.shape == k.shape == v.shape, "self-attention requires equal q/k/v shapes"
         fp8_v = v.dtype == torch.float8_e5m2
         if fp8_v:
             if get_ppu_version() != 2:
@@ -657,6 +666,7 @@ class _attention_aiu_gluon(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, do):
+        assert ctx.causal, "Gluon FA backward only supports causal=True"
         q, k, v, o, M = ctx.saved_tensors
         assert do.is_contiguous()
         assert q.stride() == k.stride() == v.stride() == o.stride() == do.stride()
@@ -679,11 +689,11 @@ class _attention_aiu_gluon(torch.autograd.Function):
         _attn_bwd_preprocess_gluon[pre_grid](o, do, delta, BATCH, N_HEAD, N_CTX=N_CTX, BLOCK_M=PRE_BLOCK,
                                              HEAD_DIM=ctx.HEAD_DIM, num_warps=4)
         grid = (N_CTX // BLOCK_N1, 1, BATCH * N_HEAD)
-        get_autotuned_bwd_kernel(HEAD_DIM)[grid](
+        get_autotuned_bwd_kernel(ctx.HEAD_DIM)[grid](
             q, arg_k, v, ctx.sm_scale, do, dq, dk, dv, M, delta,  #
             q.stride(0), q.stride(1), q.stride(2), q.stride(3),  #
             N_HEAD, N_CTX=N_CTX, BLOCK_N1=BLOCK_N1, BLOCK_M2=BLOCK_M2, BLK_SLICE_FACTOR=BLK_SLICE_FACTOR,
-            HEAD_DIM=HEAD_DIM, VERSION=get_ppu_version())
+            HEAD_DIM=ctx.HEAD_DIM, VERSION=get_ppu_version())
         return dq, dk, dv, None, None
 
 
@@ -817,15 +827,16 @@ for mode in ["fwd", "bwd"]:
     for causal in [True, False]:
         if mode == "bwd" and not causal:
             continue
+        has_fp8 = TORCH_HAS_FP8 and mode == "fwd"
         configs.append(
             triton.testing.Benchmark(
                 x_names=["N_CTX"],
                 x_vals=[2**i for i in range(10, 15)],
                 line_arg="provider",
-                line_vals=["triton-fp16"] + (["triton-fp8"] if TORCH_HAS_FP8 else []) +
-                (["flash"] if HAS_FLASH else []) + ["gluon-fp16"] + (["gluon-fp8"] if TORCH_HAS_FP8 else []),
-                line_names=["Triton [FP16]"] + (["Triton [FP8]"] if TORCH_HAS_FP8 else []) +
-                (["Flash-2"] if HAS_FLASH else []) + ["Gluon [FP16]"] + (["Gluon [FP8]"] if TORCH_HAS_FP8 else []),
+                line_vals=["triton-fp16"] + (["triton-fp8"] if has_fp8 else []) + (["flash"] if HAS_FLASH else []) +
+                ["gluon-fp16"] + (["gluon-fp8"] if has_fp8 else []),
+                line_names=["Triton [FP16]"] + (["Triton [FP8]"] if has_fp8 else []) +
+                (["Flash-2"] if HAS_FLASH else []) + ["Gluon [FP16]"] + (["Gluon [FP8]"] if has_fp8 else []),
                 styles=[("red", "-"), ("blue", "-"), ("green", "-"), ("black", "-"), ("black", "--")],
                 ylabel="TFLOPS",
                 plot_name=f"fused-attention-batch{BATCH}-head{N_HEADS}-d{HEAD_DIM}-{mode}-causal={causal}-gluon",

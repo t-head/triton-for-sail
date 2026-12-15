@@ -229,7 +229,7 @@ def matmul_pipelined_kernel(a_ptr, b_ptr, c_ptr, M, N, K: ttgl.constexpr, BLOCK_
     acc = ttgl.full([BLOCK_SIZE_M, BLOCK_SIZE_N], 0.0, ttgl.float32, layout=mma_layout)
 
     # Explicit NB-buffer software pipeline.
-    num_k_tiles: ttgl.constexpr = K // BLOCK_SIZE_K
+    num_k_tiles: ttgl.constexpr = ttgl.cdiv(K, BLOCK_SIZE_K)
     prefetch: ttgl.constexpr = min(num_buffers - 1, num_k_tiles)
     copy_idx = 0
     read_idx = 0
@@ -273,7 +273,9 @@ matmul_kernel = triton.autotune(configs=get_gluon_configs(), key=['M', 'N', 'K']
 def matmul_pipelined(a, b, activation=""):
     # Check constraints.
     assert a.shape[1] == b.shape[0], "Incompatible dimensions"
+    assert a.dtype == torch.float16 and b.dtype == torch.float16, "Only float16 inputs are supported"
     assert a.is_contiguous(), "Matrix A must be contiguous"
+    assert b.is_contiguous(), "Matrix B must be contiguous"
     M, K = a.shape
     K, N = b.shape
     # Allocates output.
