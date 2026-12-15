@@ -260,12 +260,18 @@ def matmul_pipelined_kernel(a_ptr, b_ptr, c_ptr, as_ptr, bs_ptr, M, N, K: ttgl.c
 matmul_kernel = triton.autotune(configs=get_gluon_configs(), key=['M', 'N', 'K'])(matmul_pipelined_kernel)
 
 
-def matmul(a, b, a_scale, b_scale, M, N, K):
-    assert a.shape[1] == b.shape[0], "Incompatible dimensions"
+def matmul(a, b, a_scale, b_scale, M, N, K, out=None):
+    assert a.shape == (M, K // 2), "packed A must have shape (M, K//2)"
+    assert b.shape == (K // 2, N), "packed B must have shape (K//2, N)"
     assert a.is_contiguous(), "Matrix A must be contiguous"
     # aiu_b uses order=[0,1]: packed B must be K-major (the example's .T input).
     assert b.stride(0) == 1 and b.stride(1) == K // 2, "Packed B must be K-major (pass packed_B.T)"
-    c = torch.empty((M, N), device=a.device, dtype=torch.float32)
+    # The kernel indexes both scales with a_scale.stride(0) and unit column stride.
+    assert a_scale.shape == (M, K // 32) and b_scale.shape == (N, K // 32), \
+        "scales must have shapes (M, K//32) and (N, K//32)"
+    assert a_scale.stride(1) == 1 and b_scale.stride(1) == 1, "scales must have unit column stride"
+    assert a_scale.stride(0) == b_scale.stride(0), "a/b scales must share the same row stride"
+    c = out if out is not None else torch.empty((M, N), device=a.device, dtype=torch.float32)
     grid = lambda META: (triton.cdiv(M, META['BLOCK_SIZE_M']) * triton.cdiv(N, META['BLOCK_SIZE_N']), )
     matmul_kernel[grid](a, b, c, a_scale, b_scale, M, N, K, a_scale.stride(0))
     return c
@@ -344,7 +350,8 @@ def benchmark(M, N, K, provider):
             lambda: _baseline_matmul_aiu()(a, b, output, M, N, K, a_scale, b_scale, VEC_SIZE, True),
             quantiles=quantiles)
     else:
-        ms, min_ms, max_ms = triton.testing.do_bench(lambda: matmul(a, b, a_scale, b_scale, M, N, K),
+        output = a.new_empty((M, N), dtype=torch.float32)
+        ms, min_ms, max_ms = triton.testing.do_bench(lambda: matmul(a, b, a_scale, b_scale, M, N, K, out=output),
                                                      quantiles=quantiles)
     perf = lambda ms: 2 * M * N * K * 1e-12 / (ms * 1e-3)
     return perf(ms), perf(max_ms), perf(min_ms)

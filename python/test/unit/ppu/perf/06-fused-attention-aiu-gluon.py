@@ -58,7 +58,7 @@ FA_CONFIGS = [
 ]
 
 # For HEAD_DIM=64: only these configs ever win or land within 2% of the winner.
-FA_KEEP_D64 = {(64, 64, 2, 4), (64, 64, 3, 4), (128, 64, 2, 8), (128, 64, 3, 4), (128, 64, 3, 8)}
+FA_KEEP_D64 = {(64, 64, 2, 4), (64, 64, 3, 4), (128, 64, 2, 8), (128, 64, 3, 4), (128, 64, 3, 8), (64, 32, 3, 4)}
 BWD_KEEP_D64 = {(32, 32, 3, 8), (64, 64, 2, 8), (32, 32, 2, 8), (32, 64, 3, 8), (64, 32, 2, 8), (32, 32, 2, 4)}
 
 
@@ -286,7 +286,7 @@ def _attn_fwd_aiu_gluon(Q, K, V, sm_scale, M, Out,  #
 
     out_lay: ttgl.constexpr = get_mma_result_layout(mma_layout, HEAD_DIM)
     ttgl.static_assert(out_lay is not None)
-    o = ttgl.convert_layout(acc, out_lay).to(ttgl.float16)
+    o = ttgl.convert_layout(acc, out_lay).to(o_ptr.dtype.element_ty)
     offs_m_out = start_m * BLOCK_M + ttgl.arange(0, BLOCK_M, layout=ttgl.SliceLayout(1, out_lay))
     offs_d = ttgl.arange(0, HEAD_DIM, layout=ttgl.SliceLayout(0, out_lay))
     o_ptrs = o_ptr + offs_m_out[:, None] * stride_om + offs_d[None, :] * stride_on
@@ -598,9 +598,9 @@ def get_bwd_configs(head_dim):
                 PPUAIUSharedLayout.get_default_for(num_warps, shape, 16, version_major=version, order=order)
         except (ValueError, AssertionError):
             continue
-        # Worst-case live smem: resident k,v + q,do; dkdv 4 views (masked+unmasked); dq 3 views.
-        smem = 4 * 128 * head_dim * 2 + 4 * num_buffers * (BM1 // 2 + BM1) * head_dim * 2 \
-            + 3 * num_buffers * (BN2 // 2 + BN2) * head_dim * 2
+        # Configs that still exceed the real budget fail compilation and autotune prunes them.
+        smem = 2 * 128 * head_dim * 2 + max(4 * num_buffers * BM1 * head_dim * 2,
+                                            2 * 128 * head_dim * 2 + 3 * num_buffers * BN2 * head_dim * 2)
         if smem > smem_budget:
             continue
         configs.append(
@@ -631,12 +631,14 @@ class _attention_aiu_gluon(torch.autograd.Function):
         if fp8_v:
             if get_ppu_version() != 2:
                 raise RuntimeError("Gluon fp8 FA forward requires PPU0015 (native fp8 MMA is v2-only)")
+            assert q.dtype == k.dtype == torch.float8_e5m2, "fp8 attention requires e5m2 q/k"
             # fp8 V uses the baseline permute trick: logical [Z, H, N_CTX, D]
             # backed by physical [D, N_CTX] row-major (dense per batch/head).
             assert q.is_contiguous() and k.is_contiguous(), "q/k must be contiguous"
             assert v.stride(2) == 1 and v.stride(3) == q.shape[2], "fp8 v must be the transposed (permuted) layout"
             assert v.stride(0) == q.stride(0) and v.stride(1) == q.stride(1), "fp8 v batch/head strides must match q"
         else:
+            assert q.dtype == k.dtype == v.dtype == torch.float16, "q/k/v must all be float16"
             assert q.is_contiguous() and k.is_contiguous() and v.is_contiguous(), "q/k/v must be contiguous"
         o = torch.empty_like(q)
 
