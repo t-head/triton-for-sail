@@ -25,6 +25,8 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "ppu/ppu0017/include/Transforms/Passes.h"
+#include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 
@@ -96,7 +98,15 @@ public:
       return;
 
     OpBuilder builder(funcOp);
-    unsigned numWarpGroups = 3;
+    bool hasScaledDot =
+        funcOp
+            ->walk([&](Operation *op) {
+              if (isa<triton::ppu_gpu::WarpGroupDotScaledOp>(op))
+                return WalkResult::interrupt();
+              return WalkResult::advance();
+            })
+            .wasInterrupted();
+    unsigned numWarpGroups = hasScaledDot ? 2 : 3;
     // FIXME: skip data partitioning with on-host TMA.
     bool success = false;
     for (; numWarpGroups >= 2; numWarpGroups--) {
