@@ -3394,6 +3394,19 @@ struct TritonGPUInferLayoutInterface
       }
     }
 
+    // A transposed view still uses the AIU strategy of the original allocation.
+    if (auto enc = dyn_cast<PPUAIUSharedEncodingAttr>(operandEncoding)) {
+      if (failed(checkRank(enc.getCGALayout().getRank())))
+        return failure();
+
+      CGAEncodingAttr cgaLayout = permuteCGALayout(enc.getCGALayout(), order);
+      resultEncoding = PPUAIUSharedEncodingAttr::get(
+          ctx, enc.getVersionMajor(), enc.getAIUStrategy(),
+          applyPermutation(invOrderUnsigned, enc.getOrder()), cgaLayout,
+          enc.getKOffset());
+      return success();
+    }
+
     if (auto enc = dyn_cast<BlockedEncodingAttr>(operandEncoding)) {
       if (failed(checkRank(enc.getCGALayout().getRank())))
         return failure();

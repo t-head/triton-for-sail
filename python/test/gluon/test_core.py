@@ -2687,6 +2687,46 @@ def test_ppu_aiu_load(BM, BN, num_warps, dtype):
     torch.testing.assert_close(out, a)
 
 
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
+@pytest.mark.parametrize("BM, BN", [(32, 128), (128, 32), (32, 32), (32, 64)])
+@pytest.mark.parametrize("num_warps", [2, 4])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("consumer", ["blocked", "dot_b", "mma"])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_ppu_aiu_transposed_shared_load(BM, BN, num_warps, dtype, consumer, transpose, device):
+
+    @gluon.jit
+    def kernel(x, y, BM: ttgl.constexpr, BN: ttgl.constexpr, SHARED: ttgl.constexpr, LOAD: ttgl.constexpr,
+               BLOCKED: ttgl.constexpr, TRANSPOSE: ttgl.constexpr):
+        smem = ttgl.allocate_shared_memory(x.dtype.element_ty, [BM, BN], SHARED)
+        ppu0015.aiu.aiu_load(smem, x, [16, BN], [BM + 32, BN * 3])
+        ppu0015.async_copy.commit_group()
+        ppu0015.async_copy.wait_group(0)
+        ttgl.barrier()
+        if TRANSPOSE:
+            value = smem.permute((1, 0)).load(LOAD)
+        else:
+            value = smem.load(LOAD)
+        value = ttgl.convert_layout(value, BLOCKED)
+        rows: ttgl.constexpr = BN if TRANSPOSE else BM
+        cols: ttgl.constexpr = BM if TRANSPOSE else BN
+        row = ttgl.arange(0, rows, layout=ttgl.SliceLayout(1, BLOCKED))
+        col = ttgl.arange(0, cols, layout=ttgl.SliceLayout(0, BLOCKED))
+        ttgl.store(y + row[:, None] * cols + col[None, :], value)
+
+    shared = PPUAIUSharedLayout.get_default_for(num_warps, [BM, BN], 16, version_major=2)
+    blocked = ttgl.BlockedLayout([1, 4], [4, 8], [num_warps, 1], [1, 0])
+    mma = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[num_warps, 1], instr_shape=[16, 16])
+    layouts = {"blocked": blocked, "dot_b": ttgl.DotOperandLayout(operand_index=1, parent=mma, k_width=2), "mma": mma}
+    x = torch.randn((BM + 32, BN * 3), device=device, dtype=dtype)
+    expected = x[16:16 + BM, BN:2 * BN]
+    if transpose:
+        expected = expected.T
+    y = torch.empty(expected.shape, device=device, dtype=dtype)
+    kernel[(1, )](x, y, BM, BN, shared, layouts[consumer], blocked, transpose, num_warps=num_warps)
+    torch.testing.assert_close(y, expected, rtol=0, atol=0)
+
+
 @pytest.mark.skipif(not is_ppu(), reason="Requires PPU")
 @pytest.mark.parametrize("XBLOCK, YBLOCK, xnumel", [(32, 32, 20), (64, 64, 33), (64, 128, 17), (128, 128, 65)])
 @pytest.mark.parametrize("num_warps", [1, 2, 4, 8])
