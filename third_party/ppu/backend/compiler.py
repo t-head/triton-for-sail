@@ -186,6 +186,7 @@ class HGGCOptions:
     def __post_init__(self):
         default_libdir = Path(__file__).parent / 'lib'
         extern_libs = {} if self.extern_libs is None else dict(self.extern_libs)
+        extern_libs.setdefault('grid', str(default_libdir / 'grid.ll'))
         if not extern_libs.get('libdevice', None):
             extern_libs['libdevice'] = knobs.ppu.libdevice_path or str(default_libdir / 'libdevice.ppu.bc')
 
@@ -476,7 +477,10 @@ class PPUBackend(BaseBackend):
 
     def make_hgbin(self, src, metadata, opt, capability):
         with tempfile.NamedTemporaryFile(delete=False, mode="w", suffix=".tix") as fsrc:
-            fsrc.write(src)
+            # The SDK formatter rejects LLVM's address-only capture attribute
+            # on some pointer-to-integer conversions. Dropping it conservatively
+            # allows full capture without changing memory operations.
+            fsrc.write(src.replace(" captures(address) ", " "))
             fsrc.flush()
 
             log_file = os.path.join(metadata.get("cache_dir"), metadata.get("cache_file_name") + ".log")

@@ -635,7 +635,7 @@ setup(
             "include/**/*.h.inc",
             "include/**/*.td",
         ],
-        "triton.backends.ppu": ["bin/sail-irformatter"],
+        "triton.backends.ppu": ["bin/sail-irformatter", "lib/grid.ll"],
     },
     ext_modules=[CMakeExtension("triton", "triton/_C/")],
     cmdclass={

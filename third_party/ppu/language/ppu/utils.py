@@ -123,3 +123,29 @@ def convert_custom_float8_internal(arg, dst_ty, fp_downcast_rounding, has_minx2,
 @core.builtin
 def convert_custom_float8(arg, dst_ty, fp_downcast_rounding=None, _semantic=None):
     return convert_custom_float8_internal(arg, dst_ty, fp_downcast_rounding, has_minx2=True, _semantic=_semantic)
+
+
+@core.extern
+def grid_sync(addr, step, _semantic=None):
+    """Release and rendezvous all resident CTAs at a uniform program point.
+
+    addr is a scalar device address of a zero-initialized int32. Positive
+    increments must total exactly 2**31 per round (modulo 2**32).
+    """
+    if not _semantic.builder.options.launch_cooperative_grid:
+        raise ValueError("grid_sync requires launch_cooperative_grid=True")
+    if addr.type != core.int64 or step.type != core.int32:
+        raise TypeError("grid_sync requires an int64 address and an int32 increment")
+    signatures = {(core.int64, core.int32): ("__triton_ppu_grid_sync", core.int32)}
+    return core.extern_elementwise("", "", [addr, step], signatures, is_pure=False, _semantic=_semantic)
+
+
+@core.extern
+def wait_tag(addr, value, tag, _semantic=None):
+    """Poll each system-scope atomic 64-bit word until the top 32 bits equal tag.
+
+    value must be an atomic snapshot of the same aligned address. The returned
+    snapshot includes the payload. This relaxed operation does not order other data.
+    """
+    signatures = {(core.int64, core.int64, core.int32): ("__triton_ppu_wait_tag", core.int64)}
+    return core.extern_elementwise("", "", [addr, value, tag], signatures, is_pure=False, _semantic=_semantic)
