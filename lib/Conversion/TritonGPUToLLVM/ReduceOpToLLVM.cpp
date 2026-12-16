@@ -219,10 +219,18 @@ private:
           key.insert(key.begin() + axis, 0);
           resultVals.push_back(accs[key][i]);
         }
+        auto layout = triton::gpu::toLinearLayout(resultTy);
+        auto outDims = llvm::to_vector(layout.getOutDimNames());
+        if (layout.sublayoutIsZero({rewriter.getStringAttr("lane")}, outDims)) {
+          for (Value &val : resultVals)
+            val = targetInfo.toUniform(rewriter, loc, val);
+        }
         results[i] = packLLElements(loc, getTypeConverter(), resultVals,
                                     rewriter, resultTy);
-      } else
-        results[i] = accs.begin()->second[i];
+      } else {
+        results[i] =
+            targetInfo.toUniform(rewriter, loc, accs.begin()->second[i]);
+      }
     }
     rewriter.replaceOp(op, results);
   }
@@ -603,11 +611,18 @@ private:
           resultVals[j] = b.load(elemTy, readPtr);
         }
 
+        auto layout = triton::gpu::toLinearLayout(resultTy);
+        auto outDims = llvm::to_vector(layout.getOutDimNames());
+        if (layout.sublayoutIsZero({rewriter.getStringAttr("lane")}, outDims)) {
+          for (Value &val : resultVals)
+            val = targetInfo.toUniform(rewriter, loc, val);
+        }
         results[i] = packLLElements(loc, getTypeConverter(), resultVals,
                                     rewriter, resultTy);
       } else {
         // 0d-tensor -> scalar
-        results[i] = b.load(elemTy, smemBases[i]);
+        Value result = b.load(elemTy, smemBases[i]);
+        results[i] = targetInfo.toUniform(rewriter, loc, result);
       }
     }
     rewriter.replaceOp(op, results);
