@@ -271,6 +271,9 @@ def matmul(a, b, a_scale, b_scale, M, N, K, out=None):
         "scales must have shapes (M, K//32) and (N, K//32)"
     assert a_scale.stride(1) == 1 and b_scale.stride(1) == 1, "scales must have unit column stride"
     assert a_scale.stride(0) == b_scale.stride(0), "a/b scales must share the same row stride"
+    # The kernel stores with row * N + col, so out must be contiguous (M, N).
+    assert out is None or (out.shape == (M, N) and out.is_contiguous()), \
+        "out must be contiguous with shape (M, N)"
     c = out if out is not None else torch.empty((M, N), device=a.device, dtype=torch.float32)
     grid = lambda META: (triton.cdiv(M, META['BLOCK_SIZE_M']) * triton.cdiv(N, META['BLOCK_SIZE_N']), )
     matmul_kernel[grid](a, b, c, a_scale, b_scale, M, N, K, a_scale.stride(0))

@@ -136,7 +136,7 @@ def perform_tile(read_idx, k_smem, v_smem, q, acc, m_i, l_i, offs_m, offs_n, lo,
         qk = ppu0015.mma_v2(q, k, qk_acc)
     if MASKED:
         mask = offs_m[:, None] >= (start_n + offs_n[None, :])
-        qk = qk * qk_scale + ttgl.where(mask, 0.0, -1.0e6)
+        qk = ttgl.where(mask, qk * qk_scale, float("-inf"))
         m_ij = ttgl.maximum(m_i, ttgl.max(qk, 1))
         qk = qk - m_ij[:, None]
     else:
