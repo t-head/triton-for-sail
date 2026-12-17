@@ -119,8 +119,12 @@ AIULoadStrategy(unsigned numWarps, unsigned xElems, unsigned channelElems,
         channelElems % 16 != 0)
       return failure();
 
-    unsigned swizzledBytes = channelElems * elemBytes <= 64 ? 64 : 128;
     unsigned channelBytes = elemBytes * channelElems;
+    unsigned swizzledBytes = channelBytes <= 64 ? 64 : 128;
+    // Only 32-byte channels have a padded allocation and a matching
+    // hardware copy mode. Smaller tiles would address beyond the buffer.
+    if (channelBytes < swizzledBytes && channelBytes != 32)
+      return failure();
     unsigned cubeC =
         channelBytes < swizzledBytes ? channelElems : swizzledBytes / elemBytes;
     unsigned warpCMax = (channelElems + cubeC - 1) / cubeC;

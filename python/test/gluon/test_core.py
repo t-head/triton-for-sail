@@ -2778,6 +2778,15 @@ def test_ppu_aiu_shared_views(producer, view, consumer, device):
 
 
 @pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
+def test_ppu_aiu_int8_channel_width():
+    with pytest.raises(ValueError, match="unsupported AIU load tile"):
+        PPUAIUSharedLayout.get_default_for(2, [32, 16], 8, version_major=2)
+    layout = PPUAIUSharedLayout.get_default_for(2, [32, 32], 8, version_major=2)
+    assert layout.aiu_strategy[0] == 32
+    assert layout.aiu_strategy[4] == 64
+
+
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
 @pytest.mark.parametrize("operand", [0, 1])
 def test_ppu_aiu_int8_dot_load(operand, device):
 
