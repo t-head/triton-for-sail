@@ -32,10 +32,16 @@ def PPUGPUWarpSpecialization : Pass<"ppugpu-warp-specialization", "mlir::ModuleO
   let description = [{
     This pass automatically partitions user-defined kernels into
     warp-specialized kernels, enabling finer-grained scheduling
-    and improved utilization of hardware resources.
+    and improved utilization of hardware resources. Warp specialization
+    requires all loads in the selected loops to use TMA. Loops containing
+    regular pointer loads are left to the standard software pipeline.
+    Multi-CTA kernels also use the standard software pipeline because
+    producer-consumer token lowering currently supports only one CTA.
   }];
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::TritonDialect",
+                           "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::triton::ppuws::PPUWSDialect"];
   let options = [
     Option<"numStages", "num-stages",
@@ -98,7 +104,7 @@ def PPUGPUTestWSCodePartition: Pass<"ppugpu-test-ws-code-partition", "mlir::Modu
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::TritonDialect",
-                           "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
+                           "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::triton::ppuws::PPUWSDialect"];
   let options = [
     Option<"numBuffers", "num-buffers",

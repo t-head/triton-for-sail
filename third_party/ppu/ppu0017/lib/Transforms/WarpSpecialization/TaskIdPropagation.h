@@ -21,8 +21,8 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#ifndef PPUHOPPER_ANALYSIS_TASKIDPROPAGATION_H
-#define PPUHOPPER_ANALYSIS_TASKIDPROPAGATION_H
+#ifndef PPU0017_ANALYSIS_TASKIDPROPAGATION_H
+#define PPU0017_ANALYSIS_TASKIDPROPAGATION_H
 
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -108,10 +108,10 @@ public:
 
   void visitBranchOperand(OpOperand &operand) override;
 
-  void visitCallOperand(OpOperand &operand) override;
-
   void visitNonControlFlowArguments(RegionSuccessor &successor,
                                     ArrayRef<BlockArgument> arguments) override;
+
+  void visitCallOperand(OpOperand &operand) override;
 
   void setToExitState(TaskIdLattice *lattice) override;
 
@@ -125,4 +125,4 @@ public:
 
 } // namespace mlir::triton::ppu
 
-#endif // PPUHOPPER_ANALYSIS_TASKIDPROPAGATION_H
+#endif // PPU0017_ANALYSIS_TASKIDPROPAGATION_H

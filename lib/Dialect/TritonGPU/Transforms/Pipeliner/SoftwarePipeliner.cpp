@@ -42,9 +42,15 @@ static void pipelineWgmma(ModuleOp moduleOp, unsigned numStages) {
 
   for (scf::ForOp forOp : loops) {
     if (getNumStagesOrDefault(forOp, numStages) >= 1) {
-      bool isPPUWgmma = forOp->walk([&](triton::ppu_gpu::WarpGroupDotOp op) {
-        return WalkResult::interrupt();
-      }).wasInterrupted();
+      bool isPPUWgmma =
+          forOp
+              ->walk([&](Operation *op) {
+                if (isa<triton::ppu_gpu::WarpGroupDotOp,
+                        triton::ppu_gpu::WarpGroupDotScaledOp>(op))
+                  return WalkResult::interrupt();
+                return WalkResult::advance();
+              })
+              .wasInterrupted();
 
       if (isPPUWgmma) {
         mlir::triton::asyncLaunchDotsPPU(forOp);
@@ -61,7 +67,8 @@ static bool hasMMAv5WaitsInLastStage(scf::ForOp forOp,
   bool hasMMAv5 = false;
   bool hasWaitInLastStage = false;
   for (auto &op : forOp.getBody()->without_terminator()) {
-    if (isa<triton::nvidia_gpu::WaitBarrierOp>(op) &&
+    if (isa<triton::nvidia_gpu::WaitBarrierOp,
+            triton::ppu_gpu::WaitBarrierOp>(op) &&
         schedule[&op].first == maxStage) {
       hasWaitInLastStage = true;
     }

@@ -21,13 +21,12 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#ifndef PPU_DIALECT_HOPPER_TRANSFORMS_CODEPARTITIONUTILITY_H_
-#define PPU_DIALECT_HOPPER_TRANSFORMS_CODEPARTITIONUTILITY_H_
+#ifndef PPU_DIALECT_PPU0017_TRANSFORMS_CODEPARTITIONUTILITY_H_
+#define PPU_DIALECT_PPU0017_TRANSFORMS_CODEPARTITIONUTILITY_H_
 
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 
 #include "Utility.h"
 #include <algorithm>
@@ -37,7 +36,7 @@ namespace mlir {
 
 namespace tt = mlir::triton;
 
-enum class DataChannelKind { SMEM, TMEM };
+namespace ppu {
 
 struct Channel {
 public:
@@ -62,7 +61,6 @@ public:
   Operation *op;
   unsigned operandIdx;
   unsigned numBuffers;
-  DataChannelKind channelKind = DataChannelKind::SMEM;
 };
 
 struct CommChannel {
@@ -70,44 +68,10 @@ struct CommChannel {
   // Producer barrier is only needed when the producer op itself can update the
   // barrier inline, such as the TMA load.
   std::optional<Value> producerBarrier;
-  // Consumer barrier is only needed when the consumer op itself can update the
-  // barrier inline, such as the TCGen5MMAOp.
-  DenseMap<int, Value> consumerBarriers;
 };
-
-namespace ttng = ::mlir::triton::nvidia_gpu;
-namespace triton {
-namespace ppu_gpu {
-struct TmemDataChannel : Channel {
-  ttng::TMEMAllocOp tmemAllocOp;
-  ttng::TCGen5MMAOp tmemMmaOp;
-  Operation *tmemProducerOp;
-
-  TmemDataChannel(int producer, SmallVector<int> &consumers,
-                  ttng::TMEMAllocOp tmemAllocOp, ttng::TCGen5MMAOp tmemMmaOp,
-                  Operation *tmemLoadOp, unsigned operandIdx,
-                  unsigned numBuffers)
-      : Channel(producer, consumers, tmemLoadOp, operandIdx, numBuffers),
-        tmemAllocOp(tmemAllocOp), tmemProducerOp(tmemAllocOp),
-        tmemMmaOp(tmemMmaOp) {
-    assert(consumers.size() == 1 &&
-           "TmemDataChannel must have a single consumer");
-    channelKind = DataChannelKind::TMEM;
-  }
-
-  ttng::TMEMAllocOp getAllocOp() { return tmemAllocOp; }
-  ttng::TCGen5MMAOp getMmaOp() { return tmemMmaOp; }
-  virtual Operation *getSrcOp() { return tmemProducerOp; }
-};
-} // namespace ppu_gpu
-} // namespace triton
-
-namespace ppu {
 
 bool enclosing(scf::IfOp ifOp, Operation *op);
 bool enclosing(scf::ForOp forOp, Operation *op);
-
-
 
 // Return number of AccumCnts for the given ctrlOp. Add a single
 // AccumCnt for all channels under opsWithBufferReuse and it will be the
@@ -159,4 +123,4 @@ void specializeRegion(triton::FuncOp funcOp, unsigned requestedRegisters);
 } // namespace ppu
 } // namespace mlir
 
-#endif // PPU_DIALECT_HOPPER_TRANSFORMS_CODEPARTITIONUTILITY_H_
+#endif // PPU_DIALECT_PPU0017_TRANSFORMS_CODEPARTITIONUTILITY_H_

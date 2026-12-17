@@ -21,13 +21,13 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TritonPPUGPUToLLVM/TIXAsmFormat.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 
 #include "Utility.h"
 
@@ -47,12 +47,12 @@ Value getElectWarp0OrThread0(const ppu::TargetInfo &targetInfo, Location loc,
 }
 
 struct FenceAsyncSharedOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::FenceAsyncSharedOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::FenceAsyncSharedOp> {
   using ConvertOpToLLVMPattern<
-      triton::nvidia_gpu::FenceAsyncSharedOp>::ConvertOpToLLVMPattern;
+      triton::ppu_gpu::FenceAsyncSharedOp>::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::FenceAsyncSharedOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::FenceAsyncSharedOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto kind = NVVM::ProxyKind::async_shared;
     auto space = op.getBCluster() ? NVVM::SharedSpace::shared_cluster
@@ -65,7 +65,7 @@ struct FenceAsyncSharedOpConversion
 };
 
 struct InitBarrierOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::InitBarrierOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::InitBarrierOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
   const ppu::TargetInfo *targetInfo;
   InitBarrierOpConversion(LLVMTypeConverter &typeConverter,
@@ -74,7 +74,7 @@ struct InitBarrierOpConversion
         targetInfo(&targetInfo) {}
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::InitBarrierOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::InitBarrierOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op->getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
@@ -101,7 +101,7 @@ struct InitBarrierOpConversion
 };
 
 struct InvalBarrierOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::InvalBarrierOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::InvalBarrierOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
   const ppu::TargetInfo *targetInfo;
   InvalBarrierOpConversion(LLVMTypeConverter &typeConverter,
@@ -111,7 +111,7 @@ struct InvalBarrierOpConversion
         targetInfo(&targetInfo) {}
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::InvalBarrierOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::InvalBarrierOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op->getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
@@ -137,11 +137,11 @@ struct InvalBarrierOpConversion
 };
 
 struct BarrierExpectConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::BarrierExpectOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::BarrierExpectOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::BarrierExpectOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::BarrierExpectOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op->getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
@@ -169,7 +169,7 @@ struct BarrierExpectConversion
 };
 
 struct WaitBarrierOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::WaitBarrierOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::WaitBarrierOp> {
   const ppu::TargetInfo *targetInfo;
   WaitBarrierOpConversion(LLVMTypeConverter &typeConverter,
                           PatternBenefit benefit,
@@ -178,7 +178,7 @@ struct WaitBarrierOpConversion
         targetInfo(&targetInfo) {}
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::WaitBarrierOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::WaitBarrierOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto smemObj = LLVM::getSharedMemoryObjectFromStruct(
         op.getLoc(), adaptor.getAlloc(),
@@ -253,11 +253,11 @@ struct WaitBarrierOpConversion
 };
 
 struct ArriveBarrierOpConversion
-    : public ConvertOpToLLVMPattern<triton::nvidia_gpu::ArriveBarrierOp> {
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::ArriveBarrierOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::nvidia_gpu::ArriveBarrierOp op, OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::ArriveBarrierOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     // TODO: Add phase result as needed.
     std::stringstream tixAsm;
@@ -268,6 +268,10 @@ struct ArriveBarrierOpConversion
     tixAsm << ";";
 
     TritonLLVMOpBuilder b(op.getLoc(), rewriter);
+    auto smemObj = LLVM::getSharedMemoryObjectFromStruct(
+        op.getLoc(), adaptor.getAlloc(),
+        typeConverter->convertType(op.getAlloc().getType().getElementType()),
+        rewriter);
     Value id = getThreadId(rewriter, op.getLoc());
     Value pred = b.icmp_eq(id, b.i32_val(0));
     if (op.getPred())
@@ -276,7 +280,7 @@ struct ArriveBarrierOpConversion
     TIXBuilder tixBuilder;
     SmallVector<TIXBuilder::Operand *, 2> operands = {
         tixBuilder.newOperand(pred, "b"),
-        tixBuilder.newOperand(adaptor.getAlloc(), "r")};
+        tixBuilder.newOperand(smemObj.getBase(), "r")};
 
     auto arriveOp = *tixBuilder.create(tixAsm.str());
     arriveOp(operands, /*onlyAttachMLIRArgs=*/true);

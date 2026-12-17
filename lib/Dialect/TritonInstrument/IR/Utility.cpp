@@ -202,6 +202,7 @@ bool hasWGMMA(ModuleOp module) {
     if (isa<WarpGroupDotOp, WarpGroupDotWaitOp,
             mlir::triton::ppu_gpu::WarpGroupDotOp,
             mlir::triton::ppu_gpu::WarpGroupDotScaledOp,
+            mlir::triton::ppu_gpu::WarpGroupDotWaitOp,
             mlir::triton::nvidia_gpu::WarpGroupDotWaitOp>(op)) {
       hasWGMMA = true;
     }
@@ -212,7 +213,11 @@ bool hasWGMMA(ModuleOp module) {
 bool hasTMAStore(ModuleOp module) {
   bool hasTMAStore = false;
   module.walk([&](Operation *op) {
-    if (isa<AsyncTMACopyLocalToGlobalOp, TMAStoreWaitOp>(op)) {
+    if (isa<AsyncTMACopyLocalToGlobalOp, TMAStoreWaitOp,
+            mlir::triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp,
+            mlir::triton::ppu_gpu::TMAStoreWaitOp,
+            mlir::triton::ppu_gpu::AsyncTMAReduceOp,
+            mlir::triton::ppu_gpu::AsyncTMAScatterOp>(op)) {
       hasTMAStore = true;
     }
   });

@@ -21,6 +21,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "Utilities.h"
 #include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -38,17 +39,15 @@
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
 #include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonGPU/Transforms/MMAv5PipelineUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Partition.h"
 #include "triton/Dialect/TritonGPU/Transforms/PartitionBuilder.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace mlir::triton;
 using namespace mlir::triton::gpu;
-using namespace mlir::triton::nvidia_gpu;
 using namespace mlir::triton::ppuws;
 
 #define DEBUG_TYPE "ppuws-lower-aref"
@@ -92,32 +91,6 @@ void assignStageCluster(Operation *op,
     }
     setStageCluster(builder, op, stageCluster);
   }
-}
-
-bool isOperandPipelineable(Value v, scf::ForOp forOp) {
-  auto isPipelineable = [](Operation *op) {
-    return isa<ArefPutEnterOp, ArefGetEnterOp, ArefBufferOp>(op);
-  };
-
-  Operation *foundDef = nullptr;
-  return triton::nvidia_gpu::isOperandPipelineableBase(v, forOp, foundDef,
-                                                       isPipelineable);
-}
-
-void setIsAsync(triton::nvidia_gpu::MMAv5OpInterface mmaOp) {
-  bool isAsync = true;
-  auto forOp = mmaOp->getParentOfType<scf::ForOp>();
-  if (auto scaledOp = dyn_cast<triton::nvidia_gpu::TCGen5MMAScaledOp>(
-          mmaOp.getOperation())) {
-    if (!triton::nvidia_gpu::areScalesPipelineable(scaledOp, forOp)) {
-      isAsync = false;
-    }
-    if (!isOperandPipelineable(scaledOp.getAScale(), forOp) ||
-        !isOperandPipelineable(scaledOp.getBScale(), forOp)) {
-      isAsync = false;
-    }
-  }
-  mmaOp.setIsAsync(isAsync);
 }
 
 struct ArefValue {
@@ -178,7 +151,6 @@ BarrierCount getArrivalCount(ArefCreateOp op) {
       producerGroups.insert(partitionIds.front());
       for (auto kind : castAsyncOpAttrs(putExitOp.getAsyncOps())) {
         switch (kind) {
-        case AsyncOp::TC5MMA:
         case AsyncOp::TMALoad:
         case AsyncOp::NONE:
           count.consumerPendingCount += 1;
@@ -194,7 +166,6 @@ BarrierCount getArrivalCount(ArefCreateOp op) {
       consumerGroups.insert(partitionIds.front());
       for (auto kind : castAsyncOpAttrs(getExitOp.getAsyncOps())) {
         switch (kind) {
-        case AsyncOp::TC5MMA:
         case AsyncOp::WGMMA:
         case AsyncOp::NONE:
           count.producerPendingCount += 1;
@@ -220,12 +191,12 @@ Value createBarriers(ImplicitLocOpBuilder &b1, ImplicitLocOpBuilder &b2,
   Value barrierAlloc = createScalarAlloc(b1, b1.getI64Type(), numBarriers);
   for (unsigned i = 0; i < numBarriers; i++) {
     Value barrierView = createSingleBufferView(b1, barrierAlloc, i);
-    InitBarrierOp::create(b1, barrierView, arrivalCount);
+    ppu_gpu::InitBarrierOp::create(b1, barrierView, arrivalCount);
   }
   // Invalidate and deallocate the barriers.
   for (unsigned i = 0; i < numBarriers; i++) {
     Value barrierView = createSingleBufferView(b2, barrierAlloc, i);
-    InvalBarrierOp::create(b2, barrierView);
+    ppu_gpu::InvalBarrierOp::create(b2, barrierView);
   }
   LocalDeallocOp::create(b2, barrierAlloc);
   return barrierAlloc;
@@ -262,41 +233,52 @@ getSubViews(ArefValue arefVal, Value stage, Location loc, OpBuilder &rewriter,
   SmallVector<Value> views;
   for (auto buffer : arefVal.buffers) {
     auto memDescType = cast<MemDescType>(buffer.getType());
-    if (isa<nvidia_gpu::TensorMemoryScalesEncodingAttr>(
-            memDescType.getEncoding())) {
-      // tmem scales encoding doesn't support multi-buffering, use buffer as-is
-      views.push_back(buffer);
-    } else {
-      auto shape = memDescType.getShape();
-      SmallVector<int64_t> tensorShape(shape.begin() + 1, shape.end());
-      auto memDescTypeNew = MemDescType::get(
-          tensorShape, memDescType.getElementType(), memDescType.getEncoding(),
-          memDescType.getMemorySpace(), true);
-      auto singleBuffer =
-          MemDescIndexOp::create(rewriter, loc, memDescTypeNew, buffer, stage);
-      assignStageCluster(singleBuffer, partitionWsTagIds, stageCluster,
-                         rewriter);
-      views.push_back(singleBuffer);
-    }
+    auto shape = memDescType.getShape();
+    SmallVector<int64_t> tensorShape(shape.begin() + 1, shape.end());
+    auto memDescTypeNew = MemDescType::get(
+        tensorShape, memDescType.getElementType(), memDescType.getEncoding(),
+        memDescType.getMemorySpace(), true);
+    auto singleBuffer =
+        MemDescIndexOp::create(rewriter, loc, memDescTypeNew, buffer, stage);
+    assignStageCluster(singleBuffer, partitionWsTagIds, stageCluster, rewriter);
+    views.push_back(singleBuffer);
   }
 
   return views;
 }
 
-void createTMALoad(triton::ppuws::DescriptorLoadOp op, PatternRewriter &rewriter,
-                   Value barrierAlloc, Value pred) {
-  auto newLoadOp =
-      triton::nvidia_gpu::AsyncTMACopyGlobalToLocalOp::create(
-          rewriter, op.getLoc(), op.getDesc(), op.getIndices(), barrierAlloc,
-          op.getResult(), pred);
+void createTMALoad(triton::ppuws::DescriptorLoadOp op,
+                   PatternRewriter &rewriter, Value barrierAlloc, Value pred) {
+  auto indices = mlir::triton::ppu_gpu::translateTMAIndices(
+      rewriter, op.getLoc(),
+      op.getDesc().getType().getBlockType().getEncoding(), op.getIndices());
+  for (auto [newIdx, oldIdx] : llvm::zip(indices, op.getIndices())) {
+    // translateTMAIndices may create ops, we need to annotated them
+    if (newIdx != oldIdx) {
+      auto partitionIds = getPartitionWsTagIds(op);
+      auto stageCluster = getStageCluster(op);
+      assignStageCluster(newIdx.getDefiningOp(), partitionIds, stageCluster,
+                         rewriter);
+      for (auto val : newIdx.getDefiningOp()->getOperands()) {
+        if (auto op = val.getDefiningOp()) {
+          if (!hasPartition(op)) {
+            assignStageCluster(op, partitionIds, stageCluster, rewriter);
+          }
+        }
+      }
+    }
+  }
+  auto newLoadOp = triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp::create(
+      rewriter, op.getLoc(), op.getDesc(), indices, barrierAlloc,
+      op.getResult(), pred);
   assignStageCluster(newLoadOp, getPartitionWsTagIds(op), getStageCluster(op),
                      rewriter);
-}
+};
 
 void createTMAGather(triton::ppuws::DescriptorGatherOp op,
                      PatternRewriter &rewriter, Value barrierAlloc,
                      Value pred) {
-  auto newGatherOp = triton::nvidia_gpu::AsyncTMAGatherOp::create(
+  auto newGatherOp = triton::ppu_gpu::AsyncTMAGatherOp::create(
       rewriter, op.getLoc(), op.getDesc(), op.getXOffsets(), op.getYOffset(),
       barrierAlloc, op.getResult(), pred);
   assignStageCluster(newGatherOp, getPartitionWsTagIds(op), getStageCluster(op),
@@ -325,7 +307,7 @@ void lowerTMALoad(ArefPutEnterOp op, Value fullBarrier,
   auto pred = arith::ConstantIntOp::create(rewriter, loc, 1, 1);
   assignStageCluster(pred, getPartitionWsTagIds(op), getStageCluster(op),
                      rewriter);
-  auto expectOp = triton::nvidia_gpu::BarrierExpectOp::create(
+  auto expectOp = triton::ppu_gpu::BarrierExpectOp::create(
       rewriter, loc, fullBarrier, txCount, pred);
   assignStageCluster(expectOp, getPartitionWsTagIds(op), getStageCluster(op),
                      rewriter);
@@ -346,14 +328,14 @@ void lowerTMALoad(ArefPutEnterOp op, Value fullBarrier,
 
 void insertWaitOp(PatternRewriter &rewriter, Operation *op, Value barrier,
                   Value phase, Value stage) {
-  auto waitOp = WaitBarrierOp::create(rewriter, op->getLoc(), barrier, phase);
+  auto waitOp = ppu_gpu::WaitBarrierOp::create(
+      rewriter, op->getLoc(), barrier, phase);
   assignStageCluster(waitOp, getPartitionWsTagIds(op), getStageCluster(op),
                      rewriter);
 }
 
 void rewritePutEnterOp(ArefPutEnterOp op, PatternRewriter &rewriter,
-                       ArefValue arefVal,
-                       const DenseSet<MMAv5OpInterface> &mmav5Ops) {
+                       ArefValue arefVal) {
   auto loc = op.getLoc();
   rewriter.setInsertionPointAfter(op);
 
@@ -386,9 +368,6 @@ void rewritePutEnterOp(ArefPutEnterOp op, PatternRewriter &rewriter,
          "Expecting matching Aref on the ArefPutExitOp");
 
   auto asyncKinds = castAsyncOpAttrs(exitOp.getAsyncOps());
-  auto hasAsyncLoad = [](AsyncOp kind) {
-    return kind == AsyncOp::TMALoad || kind == AsyncOp::CpAsync;
-  };
   auto hasTMA = [](AsyncOp kind) { return kind == AsyncOp::TMALoad; };
 
   if (llvm::any_of(asyncKinds, hasTMA)) {
@@ -396,12 +375,6 @@ void rewritePutEnterOp(ArefPutEnterOp op, PatternRewriter &rewriter,
         getFullBarrier(rewriter, loc, arefVal, op.getStage(),
                        getPartitionWsTagIds(op), getStageCluster(op));
     lowerTMALoad(op, fullBarrier, rewriter, arefVal);
-  }
-
-  if (llvm::any_of(asyncKinds, hasAsyncLoad)) {
-    for (auto mmav5 : mmav5Ops) {
-      setIsAsync(mmav5);
-    }
   }
 
   for (auto [oldBuffer, view] : llvm::zip(op.getBuffers(), views)) {
@@ -466,12 +439,7 @@ void insertArriveBarrier(Location loc, ArrayRef<AsyncOp> asyncOps,
     switch (asyncOpEnum) {
     case AsyncOp::NONE:
     case AsyncOp::WGMMA:
-      arriveOp = nvidia_gpu::ArriveBarrierOp::create(rewriter, loc, mbar, 1);
-      break;
-    case AsyncOp::TC5MMA:
-    case AsyncOp::TMEMCopy:
-      arriveOp = nvidia_gpu::TCGen5CommitOp::create(rewriter, loc, mbar,
-                                                    Value(), ValueRange{});
+      arriveOp = ppu_gpu::ArriveBarrierOp::create(rewriter, loc, mbar, 1);
       break;
     case AsyncOp::TMALoad:
       // nothing to do, the arrive is done by HW
@@ -488,41 +456,7 @@ void insertArriveBarrier(Location loc, ArrayRef<AsyncOp> asyncOps,
 void rewritePutExitOp(ArefPutExitOp op, PatternRewriter &rewriter,
                       ArefValue arefVal) {
   auto loc = op->getLoc();
-  auto stageCluster = getStageCluster(op);
-  auto asyncKinds = castAsyncOpAttrs(op.getAsyncOps());
   rewriter.setInsertionPointAfter(op);
-
-  bool needFence = [&]() {
-    bool isGenericProxy = llvm::any_of(
-        asyncKinds, [](AsyncOp kind) { return kind == AsyncOp::NONE; });
-    if (!isGenericProxy) {
-      return false;
-    }
-    auto tmem = TensorMemorySpaceAttr::get(op.getContext());
-    auto arefType = cast<ArefType>(op.getAref().getType());
-    // Currently we assume that an aref does not contain both SMEM and TMEM.
-    // So checking only the first buffer is fine.
-    auto arefBufType = cast<MemDescType>(arefType.getBaseType()[0]);
-    if (arefBufType.getMemorySpace() == tmem) {
-      return false;
-    }
-    for (auto arefUser : op.getAref().getUsers()) {
-      if (auto getExit = dyn_cast<ArefGetExitOp>(arefUser)) {
-        bool isConsumerMMAv5 =
-            llvm::any_of(castAsyncOpAttrs(getExit.getAsyncOps()),
-                         [](AsyncOp kind) { return kind == AsyncOp::TC5MMA; });
-        if (isConsumerMMAv5) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }();
-
-  if (needFence) {
-    auto fence = FenceAsyncSharedOp::create(rewriter, loc, /*bCluster=*/false);
-    assignStageCluster(fence, getPartitionWsTagIds(op), stageCluster, rewriter);
-  }
 
   Value fullBarrier =
       getFullBarrier(rewriter, loc, arefVal, op.getStage(),
@@ -559,7 +493,8 @@ void rewriteGetExitOp(ArefGetExitOp op, PatternRewriter &rewriter,
   }();
 
   if (needFence) {
-    auto fence = FenceAsyncSharedOp::create(rewriter, loc, /*bCluster=*/false);
+    auto fence = ppu_gpu::FenceAsyncSharedOp::create(
+        rewriter, loc, /*bCluster=*/false);
     assignStageCluster(fence, getPartitionWsTagIds(op), stageCluster, rewriter);
   }
 
@@ -568,34 +503,6 @@ void rewriteGetExitOp(ArefGetExitOp op, PatternRewriter &rewriter,
                       getPartitionWsTagIds(op), getStageCluster(op));
   insertArriveBarrier(loc, asyncKinds, rewriter, emptyBarrier,
                       getPartitionWsTagIds(op), stageCluster);
-}
-
-DenseSet<MMAv5OpInterface> getAsyncMMAv5Consumers(Value aref) {
-  DenseSet<MMAv5OpInterface> mmav5Ops;
-  for (auto arefUser : aref.getUsers()) {
-    if (auto getEnter = dyn_cast<ArefGetEnterOp>(arefUser)) {
-      if (hasPartition(getEnter) && getPartitionIds(getEnter).front() == 0) {
-        // Ignore mmav5 ops in the default partition. They are not warp
-        // specialized.
-        continue;
-      }
-
-      for (auto consumer : getEnter->getUsers()) {
-        if (auto mmav5 = dyn_cast<MMAv5OpInterface>(consumer)) {
-          mmav5Ops.insert(mmav5);
-        } else if (auto forOp = consumer->getParentOfType<scf::ForOp>()) {
-          auto users =
-              getTopLevelUsersInLoop(consumer, forOp, [](Operation *user) {
-                return isa<MMAv5OpInterface>(user);
-              });
-          for (auto user : users) {
-            mmav5Ops.insert(cast<MMAv5OpInterface>(user));
-          }
-        }
-      }
-    }
-  }
-  return mmav5Ops;
 }
 
 class LowerArefCreate : public OpRewritePattern<ArefCreateOp> {
@@ -608,16 +515,10 @@ public:
     SetVector<Operation *> opToDelete;
     opToDelete.insert(op.getOperation());
 
-    // setIsAsync(true) will be invoked on these mmav5 ops during
-    // rewritePutEnterOp when the producer is async loads. Since collecting
-    // consumer mmav5 ops requires the corresponding get enter op to be still
-    // used in the IR, collect them here.
-    auto mmav5Ops = getAsyncMMAv5Consumers(op.getResult());
-
     for (auto userOp : op->getUsers()) {
       opToDelete.insert(userOp);
       if (auto user = dyn_cast<ArefPutEnterOp>(userOp)) {
-        rewritePutEnterOp(user, rewriter, aref, mmav5Ops);
+        rewritePutEnterOp(user, rewriter, aref);
       } else if (auto user = dyn_cast<ArefGetEnterOp>(userOp)) {
         rewriteGetEnterOp(user, rewriter, aref);
       } else if (auto user = dyn_cast<ArefPutExitOp>(userOp)) {
@@ -669,7 +570,7 @@ void multiBufferAref(const SmallVector<ArefCreateOp> &arefOps, int numStages) {
 
     bool eligible = true;
     for (auto opnd : arefOp.getOperands()) {
-      if (!opnd.getDefiningOp() || isa<TMEMAllocOp>(opnd.getDefiningOp())) {
+      if (!opnd.getDefiningOp()) {
         eligible = false;
       }
     }
@@ -778,7 +679,8 @@ ExitOp createCombinedArefOps(SmallVector<EnterOp> &enterOps,
 SmallVector<Operation *> findSharedMemorySinkOps(Value value) {
   SmallVector<Operation *> sinkOps;
   for (Operation *user : value.getUsers()) {
-    if (isa<MMAv5OpInterface, LocalLoadOp>(user)) {
+    if (isa<ppu_gpu::WarpGroupDotOp, ppu_gpu::WarpGroupDotScaledOp,
+            LocalLoadOp>(user)) {
       sinkOps.push_back(user);
     } else if (user->hasTrait<OpTrait::MemDescViewTrait>()) {
       auto rec = findSharedMemorySinkOps(user->getResult(0));
@@ -829,6 +731,15 @@ void combineArefs(scf::ForOp loop) {
     SmallVector<ArefCreateOp> arefs;
     for (auto getEnterOp : getEnterOps) {
       arefs.push_back(cast<ArefCreateOp>(getEnterOp.getAref().getDefiningOp()));
+    }
+
+    // An aref with multiple consumers cannot be merged into only one of them.
+    if (llvm::any_of(arefs, [](ArefCreateOp aref) {
+          return llvm::count_if(aref->getUsers(), [](Operation *user) {
+                   return isa<ArefGetEnterOp>(user);
+                 }) > 1;
+        })) {
+      continue;
     }
 
     SmallVector<ArefPutEnterOp> putEnterOps;

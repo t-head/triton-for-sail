@@ -13,9 +13,8 @@
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Schedule.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -368,11 +367,18 @@ static llvm::MapVector<Operation *, int>
 splitRSDots(const llvm::MapVector<Operation *, int> &dots) {
   llvm::MapVector<Operation *, int> ret;
   for (auto [dot, iterArgIdx] : dots) {
+    if (isa<ttpg::WarpGroupDotScaledOp>(dot)) {
+      ret.insert({dot, iterArgIdx});
+      continue;
+    }
     auto newDots = splitRSDot(cast<ttpg::WarpGroupDotOp>(dot));
     for (auto newDot : newDots) {
       ret.insert({newDot, iterArgIdx});
     }
   }
+  llvm::stable_sort(ret, [](const auto &lhs, const auto &rhs) {
+    return lhs.first->isBeforeInBlock(rhs.first);
+  });
   return ret;
 }
 
@@ -415,13 +421,7 @@ splitRSDots(const llvm::MapVector<Operation *, int> &dots) {
 //     That is, the second async dot can use the result of the first one without
 //     an intervening wait.  However, the only operation that can legally read
 //     %accum before the wait is another warp_group_dot, and this only works for
-//     the `c` operand, not `a` or `b`.  See
-//     https://docs.nvidia.com/cuda/parallel-thread-execution/#asynchronous-warpgroup-level-matrix-instructions-wgmma-fence
-//     (ttpg::WarpGroupDotOp corresponds to wgmma.fence followed by one or more
-//     wgmma.async ops, so our understanding is that the two
-//     ttpg::WarpGroupDotOps don't have to correspond to wgmma.async ops with
-//     the same shapes as specified in the docs, because there's an intervening
-//     fence.)
+//     the `c` operand, not `a` or `b`.
 //
 // If the op can be properly async, this function returns the index of the dot
 // in the loop's iter_args.  (Rule (2) above ensures this is well-defined.)
@@ -699,7 +699,7 @@ static void insertAsyncWarpGroupDotWaitInLoop(
   threadValuesThroughWait(wait, addlWaitOperands);
 }
 
-// Convert MMAv3 ttpg::WarpGroupDotOps {isAsync = False} (i.e. Hopper wgmma)
+// Convert MMAv3 ttpg::WarpGroupDotOps {isAsync = False} (i.e. PPU0017 wgmma)
 // into ttpg::WarpGroupDotOps {isAsync = True} and insert
 // ttpg::WarpGroupDotWaitOps as necessary.
 //

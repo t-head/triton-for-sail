@@ -21,7 +21,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#ifndef PPU_DIALECT_HOPPER_TRANSFORMS_UTILITY_H_
+#ifndef PPU_DIALECT_PPU0017_TRANSFORMS_UTILITY_H_
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -105,4 +105,4 @@ private:
 } // namespace ppu
 } // namespace mlir
 
-#endif // PPU_DIALECT_HOPPER_TRANSFORMS_UTILITY_H_
+#endif // PPU_DIALECT_PPU0017_TRANSFORMS_UTILITY_H_

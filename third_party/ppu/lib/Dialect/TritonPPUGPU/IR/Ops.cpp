@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023 NVIDIA Corporation & Affiliates. All rights reserved.
+ * Copyright (c) 2026 T-Head Semiconductor Co., Ltd. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining
  * a copy of this software and associated documentation files
@@ -33,8 +33,7 @@
  #include "triton/Dialect/TritonGPU/IR/Dialect.h"
  #include "triton/Dialect/TritonGPU/IR/TritonGPUInterfaces.h"
  #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
- #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
- #include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
+ #include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
  #include "llvm/Support/ErrorHandling.h"
  
  using namespace mlir::triton::gpu;
@@ -72,7 +71,7 @@
    auto resTy = getD().getType();
    auto ppummaEnc = dyn_cast<PPUMmaEncodingAttr>(resTy.getEncoding());
    if (!ppummaEnc || !ppummaEnc.isPPU0017Wgmma())
-     return emitOpError("WGMMA result layout must be Hopper NVMMA");
+     return emitOpError("WGMMA result layout must be PPU0017 NVMMA");
  
    if (!isa<NVMMASharedEncodingAttr, DotOperandEncodingAttr,
             SharedLinearEncodingAttr>(getA().getType().getEncoding()))
@@ -178,7 +177,7 @@ LogicalResult WarpGroupDotScaledOp::verify() {
   auto resTy = getD().getType();
   auto ppummaEnc = dyn_cast<PPUMmaEncodingAttr>(resTy.getEncoding());
   if (!ppummaEnc || !ppummaEnc.isPPU0017Wgmma())
-    return emitOpError("WGMMA result layout must be Hopper NVMMA");
+    return emitOpError("WGMMA result layout must be PPU0017 NVMMA");
 
   if (!isa<NVMMASharedEncodingAttr, SharedLinearEncodingAttr>(
           getA().getType().getEncoding()))
@@ -265,6 +264,8 @@ bool WarpGroupDotScaledOp::verifyDims() {
  LogicalResult InitBarrierOp::verify() {
    if (failed(verifyBarrierType(*this, getAlloc().getType())))
      return failure();
+   if (getCount() < 1)
+     return emitOpError("count must be greater than or equal to 1");
    return success();
  }
  
@@ -321,6 +322,23 @@ bool WarpGroupDotScaledOp::verifyDims() {
    return success();
  }
 
+LogicalResult TensormapCreateOp::verify() {
+  auto rank = getBoxDim().size();
+  if (getGlobalDim().size() != rank) {
+    return emitError("Rank mismatch for global dim. Got ")
+           << getGlobalDim().size() << " but expected " << rank;
+  }
+  if (getGlobalStride().size() + 1 != rank) {
+    return emitError("Rank mismatch for global stride. Got ")
+           << getGlobalStride().size() << " but expected " << rank - 1;
+  }
+  if (getElementStride().size() != rank) {
+    return emitError("Rank mismatch for element stride. Got ")
+           << getElementStride().size() << " but expected " << rank;
+  }
+  return success();
+}
+
  static LogicalResult verifyAsyncTMALoadOp(Operation *op,
                                            TensorDescInterface desc,
                                            TypedValue<MemDescType> barrier,
@@ -338,73 +356,36 @@ bool WarpGroupDotScaledOp::verifyDims() {
    Attribute srcEnc = srcType.getEncoding();
    // `cp.async.bulk.tensor` to global memory and `cp.reduce.async.bulk.tensor`
    // do not support fp4_padded operands.
-   if (nvidia_gpu::isFp4Padded(srcEnc))
+   if (isFp4Padded(srcEnc))
      return op->emitOpError("does not support fp4_padded operands");
    return verifyTMAEncoding(op, desc.getType(), srcEnc);
  }
 
- // Helper to determine if the descriptor type is for im2col mode
- static bool isIm2ColDescriptor(Type descType) {
-   return isa<nvidia_gpu::TensorDescIm2ColType>(descType);
- }
-
  static LogicalResult verifyAsyncTMACoords(Operation *op, ValueRange coords,
-                                           TensorDescInterface desc,
-                                           bool isIm2Col) {
+                                           TensorDescInterface desc) {
    unsigned blockRank = desc.getBlockType().getRank();
-
-   if (isIm2Col) {
-     // For IM2COL mode, coordinates are for the full tensor (3D-5D)
-     // not the 2D block shape
-     if (coords.size() < 3)
-       return op->emitOpError(
-                  "IM2COL mode requires at least 3D coordinates, but got ")
-              << coords.size() << "D";
-     if (coords.size() > 5)
-       return op->emitOpError(
-                  "IM2COL mode supports at most 5D coordinates, but got ")
-              << coords.size() << "D";
-   } else {
-     // For TILED mode, coordinates must match the block rank
-     if (coords.size() != blockRank) {
-       return op->emitOpError("expected ")
-              << blockRank << " coordinates, but got " << coords.size();
-     }
-     if (coords.size() < 1 || coords.size() > 5)
-       return op->emitOpError("must have between 1 and 5 coordinates");
+   // PPU tensor descriptors use TILED mode: coordinates match the block rank.
+   if (coords.size() != blockRank) {
+     return op->emitOpError("expected ")
+            << blockRank << " coordinates, but got " << coords.size();
    }
+   if (coords.size() < 1 || coords.size() > 5)
+     return op->emitOpError("must have between 1 and 5 coordinates");
    return success();
  }
 
- static LogicalResult verifyTMAMode(Operation *op, bool isIm2Col,
-                                    ValueRange coords, ValueRange offsets) {
-   if (isIm2Col) {
-     if (offsets.empty())
-       return op->emitOpError("IM2COL mode requires offsets to be provided");
-
-     // For IM2COL mode, the number of offsets should be coord.size() - 2
-     // 4D tensors (4 coords) need 2 offsets, 5D tensors (5 coords) need 3
-     // offsets
-     size_t expectedOffsets = coords.size() - 2;
-     if (offsets.size() != expectedOffsets) {
-       return op->emitOpError("IM2COL mode with ")
-              << coords.size() << "D coordinates requires " << expectedOffsets
-              << " offsets, but got " << offsets.size();
-     }
-   } else {
-     // TILED mode should not have offsets
-     if (!offsets.empty())
-       return op->emitOpError("TILED mode does not support offsets");
-   }
+ static LogicalResult verifyTMAMode(Operation *op, ValueRange offsets) {
+   // TILED mode should not have offsets
+   if (!offsets.empty())
+     return op->emitOpError("TILED mode does not support offsets");
    return success();
  }
 
  // -- AsyncTMACopyGlobalToLocalOp --
  LogicalResult AsyncTMACopyGlobalToLocalOp::verify() {
    auto descType = getDesc().getType();
-   bool isIm2Col = isIm2ColDescriptor(descType);
    auto descInterface = cast<TensorDescInterface>(descType);
-   if (failed(verifyAsyncTMACoords(*this, getCoord(), descInterface, isIm2Col)))
+   if (failed(verifyAsyncTMACoords(*this, getCoord(), descInterface)))
      return failure();
    auto resultType = getResult().getType();
    if (failed(verifyDescriptorLoadStoreOp(*this, descType, resultType)))
@@ -412,14 +393,13 @@ bool WarpGroupDotScaledOp::verifyDims() {
    if (failed(verifyAsyncTMALoadOp(*this, descInterface, getBarrier(),
                                    resultType)))
      return failure();
-   return verifyTMAMode(*this, isIm2Col, getCoord(), getOffsets());
+   return verifyTMAMode(*this, getOffsets());
  }
 
  // -- AsyncTMACopyLocalToGlobalOp --
  LogicalResult AsyncTMACopyLocalToGlobalOp::verify() {
    // Store ops only support TILED mode
-   if (failed(verifyAsyncTMACoords(*this, getCoord(), getDesc().getType(),
-                                   /*isIm2Col=*/false)))
+   if (failed(verifyAsyncTMACoords(*this, getCoord(), getDesc().getType())))
      return failure();
    MemDescType srcType = getSrc().getType();
    if (failed(verifyDescriptorLoadStoreOp(*this, getDesc().getType(), srcType)))
@@ -430,8 +410,7 @@ bool WarpGroupDotScaledOp::verifyDims() {
  // -- AsyncTMAReduceOp --
  LogicalResult AsyncTMAReduceOp::verify() {
    // Reduce ops only support TILED mode
-   if (failed(verifyAsyncTMACoords(*this, getCoord(), getDesc().getType(),
-                                   /*isIm2Col=*/false)))
+   if (failed(verifyAsyncTMACoords(*this, getCoord(), getDesc().getType())))
      return failure();
    MemDescType srcType = getSrc().getType();
    if (failed(verifyDescriptorLoadStoreOp(*this, getDesc().getType(), srcType)))
@@ -446,7 +425,7 @@ bool WarpGroupDotScaledOp::verifyDims() {
                                    resultType)))
      return failure();
    // `tile::gather4` does not support fp4_padded operands.
-   if (nvidia_gpu::isFp4Padded(resultType.getEncoding()))
+   if (isFp4Padded(resultType.getEncoding()))
      return emitOpError("does not support fp4_padded operands");
    return verifyGatherScatterOp(*this,
                                getDesc().getType().getSignlessBlockType(),

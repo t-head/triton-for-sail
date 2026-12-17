@@ -30,10 +30,9 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
-#include "ppu/hopper/include/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 
 #define DEBUG_TYPE "ppugpu-ws-task-id-propagate"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
@@ -42,7 +41,6 @@
 using namespace mlir::dataflow;
 namespace tt = ::mlir::triton;
 namespace ttg = ::mlir::triton::gpu;
-namespace ttng = ::mlir::triton::nvidia_gpu;
 namespace ttp = ::mlir::triton::ppu;
 
 namespace mlir {
@@ -91,7 +89,7 @@ int doTaskIdPropagate(triton::FuncOp &funcOp) {
 } // namespace ppu
 
 #define GEN_PASS_DEF_PPUGPUTESTWSTASKIDPROPAGATE
-#include "ppu/hopper/include/Transforms/Passes.h.inc"
+#include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 class PPUGPUTestWSTaskIdPropagatePass
     : public impl::PPUGPUTestWSTaskIdPropagateBase<

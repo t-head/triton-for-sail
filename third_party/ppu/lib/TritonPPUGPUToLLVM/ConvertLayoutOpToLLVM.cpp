@@ -31,8 +31,8 @@
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Tools/GenericSwizzling.h"
 #include "triton/Tools/LayoutUtils.h"
 
@@ -361,8 +361,8 @@ private:
     }
 
     // Cluster barrier
-    triton::nvidia_gpu::ClusterArriveOp::create(rewriter, loc, false);
-    triton::nvidia_gpu::ClusterWaitOp::create(rewriter, loc);
+    triton::ppu_gpu::ClusterArriveOp::create(rewriter, loc, false);
+    triton::ppu_gpu::ClusterWaitOp::create(rewriter, loc);
 
     // Load from remote shared memory
     {
@@ -401,8 +401,8 @@ private:
     }
 
     // Cluster barrier
-    triton::nvidia_gpu::ClusterArriveOp::create(rewriter, loc, false);
-    triton::nvidia_gpu::ClusterWaitOp::create(rewriter, loc);
+    triton::ppu_gpu::ClusterArriveOp::create(rewriter, loc, false);
+    triton::ppu_gpu::ClusterWaitOp::create(rewriter, loc);
 
     return success();
   }

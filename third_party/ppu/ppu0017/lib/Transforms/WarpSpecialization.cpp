@@ -24,8 +24,9 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
-#include "ppu/hopper/include/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 
@@ -43,7 +44,7 @@ void doTokenLowering(triton::FuncOp &funcOp, unsigned numConsumerGroups);
 } // namespace ppu
 
 #define GEN_PASS_DEF_PPUGPUWARPSPECIALIZATION
-#include "ppu/hopper/include/Transforms/Passes.h.inc"
+#include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 class PPUGPUWarpSpecializationPass
     : public impl::PPUGPUWarpSpecializationBase<PPUGPUWarpSpecializationPass> {
@@ -52,6 +53,10 @@ public:
       PPUGPUWarpSpecializationPass>::PPUGPUWarpSpecializationBase;
 
   void runOnFuncOp(triton::FuncOp funcOp) {
+    auto moduleOp = funcOp->getParentOfType<ModuleOp>();
+    if (mlir::triton::gpu::TritonGPUDialect::getNumCTAs(moduleOp) != 1)
+      return;
+
     SmallVector<scf::ForOp> loops;
     funcOp->walk([&](scf::ForOp forOp) {
       if (forOp->hasAttr(mlir::triton::kWarpSpecializeAttrName) &&
@@ -60,6 +65,17 @@ public:
     });
     if (loops.empty())
       return;
+
+    for (scf::ForOp loop : loops) {
+      bool hasRegularLoad =
+          loop
+              ->walk([&](triton::LoadOp) {
+                return WalkResult::interrupt();
+              })
+              .wasInterrupted();
+      if (hasRegularLoad)
+        return;
+    }
 
     int numWarps = mlir::triton::gpu::lookupNumWarps(funcOp);
     if (numWarps != 4)
@@ -79,11 +95,25 @@ public:
       return;
 
     OpBuilder builder(funcOp);
-    auto moduleOp = funcOp->getParentOfType<ModuleOp>();
-    unsigned numWarpGroups = 3;
+    // Scaled dots cannot be partitioned across consumer warp groups.
+    bool hasScaledDot =
+        funcOp
+            ->walk([&](Operation *op) {
+              if (isa<triton::ppu_gpu::WarpGroupDotScaledOp>(op))
+                return WalkResult::interrupt();
+              return WalkResult::advance();
+            })
+            .wasInterrupted();
+    unsigned numWarpGroups = hasScaledDot ? 2 : 3;
     // FIXME: skip data partitioning with on-host TMA.
     bool success = false;
     for (; numWarpGroups >= 2; numWarpGroups--) {
+      auto snapshot = cast<triton::FuncOp>(funcOp->clone());
+      auto restoreSnapshot = [&]() {
+        funcOp->setAttrs(snapshot->getAttrs());
+        funcOp.getBody().takeBody(snapshot.getBody());
+        snapshot->destroy();
+      };
       // Partition key ops into multiple async tasks.
       ppu::doTaskPartition(funcOp, numWarpGroups);
       if (dumpIntermediateSteps) {
@@ -93,8 +123,10 @@ public:
       }
       // Propagate taskId.
       int retCode = ppu::doTaskIdPropagate(funcOp);
-      if (retCode == -1)
+      if (retCode == -1) {
+        restoreSnapshot();
         continue;
+      }
       if (dumpIntermediateSteps) {
         llvm::dbgs()
             << "// -----// WarpSpec internal IR Dump After: doTaskIdPropagate\n"
@@ -109,9 +141,10 @@ public:
               << moduleOp << "\n\n\n";
         }
         success = true;
+        snapshot->destroy();
         break;
       }
-      // Clear async_task.
+      restoreSnapshot();
     }
     if (!success) {
       mlir::emitError(

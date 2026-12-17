@@ -39,7 +39,6 @@ def ConvertTritonGPUToLLVMPPU : Pass<"convert-triton-gpu-to-llvm-ppu", "mlir::Mo
                              "mlir::LLVM::LLVMDialect",
                              "mlir::triton::TritonDialect",
                              "mlir::triton::gpu::TritonGPUDialect",
-                             "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
                              "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                              "mlir::triton::ppugpu::PPUGPUDialect",
                              "mlir::NVVM::NVVMDialect"];

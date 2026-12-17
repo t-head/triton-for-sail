@@ -58,15 +58,15 @@ def PPUWSAssignStagePhase : Pass<"ppuws-assign-stage-phase", "mlir::ModuleOp"> {
     "mlir::triton::ppuws::PPUWSDialect",
     "mlir::triton::TritonDialect",
     "mlir::triton::gpu::TritonGPUDialect",
-    "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect"
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect"
   ];
 }
 
 def PPUWSLowerAref : Pass<"ppuws-lower-aref", "mlir::ModuleOp"> {
-  let summary = "Convert ppuws.aref.* to ttng.*barrier* ops.";
+  let summary = "Convert ppuws.aref.* to ttpg.*barrier* ops.";
 
   let description = [{
-    Convert ppuws.aref.* to ttng.*barrier* ops.
+    Convert ppuws.aref.* to ttpg.*barrier* ops.
 
     The pass will convert each aref to a matched value and barrier set,
     and will determined appropriate waits/signalling for values being
@@ -80,7 +80,7 @@ def PPUWSLowerAref : Pass<"ppuws-lower-aref", "mlir::ModuleOp"> {
     "mlir::triton::ppuws::PPUWSDialect",
     "mlir::triton::TritonDialect",
     "mlir::triton::gpu::TritonGPUDialect",
-    "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect"
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect"
   ];
 
   let options = [
@@ -110,26 +110,7 @@ def PPUWSInsertAref: Pass<"ppuws-insert-aref", "mlir::ModuleOp"> {
     "mlir::triton::ppuws::PPUWSDialect",
     "mlir::triton::TritonDialect",
     "mlir::triton::gpu::TritonGPUDialect",
-    "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect"
-  ];
-}
-
-def PPUWSInsertTmemAref: Pass<"ppuws-insert-tmem-aref", "mlir::ModuleOp"> {
-  let summary = "Insert tmem arefs between producer and consumer partitions.";
-
-  let description = [{
-    Insert arefs when TMEM partition ownership changes.
-
-    In contrast to the InsertAref pass, this pass uses ArefPut/ArefGet as ping-pong
-    ownership transfer between two groups. Currently, this pass limits ownership
-    of a specific TMEM buffer to no more than two groups.
-  }];
-
-  let dependentDialects = [
-    "mlir::triton::ppuws::PPUWSDialect",
-    "mlir::triton::TritonDialect",
-    "mlir::triton::gpu::TritonGPUDialect",
-    "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect"
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect"
   ];
 }
 

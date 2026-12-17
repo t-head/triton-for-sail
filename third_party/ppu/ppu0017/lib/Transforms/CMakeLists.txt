@@ -1,4 +1,4 @@
-add_triton_library(PPUHopperTransforms
+add_triton_library(PPU0017Transforms
   WarpSpecialization.cpp
   WarpSpecialization/CodePartitionUtility.cpp
   WarpSpecialization/TaskIdPropagation.cpp
@@ -13,9 +13,11 @@ add_triton_library(PPUHopperTransforms
   WarpSpecialization/WSTaskPartition.cpp
 
   DEPENDS
-  PPUHopperTransformsIncGen
+  PPU0017TransformsIncGen
 
   LINK_LIBS PUBLIC
+  PPUWSIR
+  TritonPPUGPUIR
   TritonIR
   TritonGPUIR
   MLIRTransformUtils

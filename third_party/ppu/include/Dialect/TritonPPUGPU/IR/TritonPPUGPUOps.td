@@ -43,6 +43,11 @@ include "TritonPPUGPUAttrDefs.td"
 class TT_PPUGPU_Op<string mnemonic, list<Trait> traits = []> :
     Op<TritonPPUGPU_Dialect, mnemonic, !listconcat(traits, [])>;
 
+// Barrier/TMA ops use the same layout verification as the reference; existing
+// AIU/MMA ops keep their current traits.
+class TT_PPUGPU_TMA_Op<string mnemonic, list<Trait> traits = []> :
+    TT_PPUGPU_Op<mnemonic, !listconcat(traits, [VerifyTensorLayoutsTrait])>;
+
 //
 // Interfaces
 //
@@ -87,7 +92,7 @@ def AsyncAIUCopyGlobalToLocalOp : TT_PPUGPU_Op<"async_aiu_copy_global_to_local",
   }];
 }
 
-def TTPG_FenceAsyncSharedOp : TT_PPUGPU_Op<"fence_async_shared"> {
+def TTPG_FenceAsyncSharedOp : TT_PPUGPU_TMA_Op<"fence_async_shared"> {
   let arguments = (ins BoolAttr:$bCluster);
 
   let summary = "fence proxy async";
@@ -214,7 +219,7 @@ def TTPG_WarpGroupDotWaitOp : TT_PPUGPU_Op<"warp_group_dot_wait", [DeclareOpInte
   let hasVerifier = 1;
 }
 
-def TTPG_InitBarrierOp : TT_PPUGPU_Op<"init_barrier"> {
+def TTPG_InitBarrierOp : TT_PPUGPU_TMA_Op<"init_barrier"> {
   let summary = "Initialize a barrier in the given shared memory allocation.";
 
   let description = [{
@@ -233,14 +238,12 @@ def TTPG_InitBarrierOp : TT_PPUGPU_Op<"init_barrier"> {
   let hasVerifier = 1;
 }
 
-def TTPG_InvalBarrierOp : TT_PPUGPU_Op<"inval_barrier"> {
+def TTPG_InvalBarrierOp : TT_PPUGPU_TMA_Op<"inval_barrier"> {
   let summary = "Invalidate a barrier allocation.";
 
   let description = [{
     Invalidate a barrier allocation so that it can be re-used. According to PTX
     spec this has to be done before any reuse of the memory used by mbarrier.
-
-    https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#parallel-synchronization-and-communication-instructions-mbarrier-inval
   }];
 
   let hasVerifier = 1;
@@ -248,7 +251,7 @@ def TTPG_InvalBarrierOp : TT_PPUGPU_Op<"inval_barrier"> {
   let assemblyFormat = "$alloc attr-dict `:` qualified(type($alloc))";
 }
 
-def TTPG_BarrierExpectOp : TT_PPUGPU_Op<"barrier_expect"> {
+def TTPG_BarrierExpectOp : TT_PPUGPU_TMA_Op<"barrier_expect"> {
   let summary = "Signal a barrier of an expected number of bytes to be copied.";
 
   let description = [{
@@ -268,7 +271,7 @@ def TTPG_BarrierExpectOp : TT_PPUGPU_Op<"barrier_expect"> {
   }];
 }
 
-def TTPG_WaitBarrierOp : TT_PPUGPU_Op<"wait_barrier", [AttrSizedOperandSegments]> {
+def TTPG_WaitBarrierOp : TT_PPUGPU_TMA_Op<"wait_barrier", [AttrSizedOperandSegments]> {
   let summary = "wait until the mbarrier phase completes.";
 
   let description = [{
@@ -280,9 +283,6 @@ def TTPG_WaitBarrierOp : TT_PPUGPU_Op<"wait_barrier", [AttrSizedOperandSegments]
 
     Accepts optional list of memory. If present, it is assumed that any of the
     dependencies may be accessed until the barrier completes.
-
-    The barrier behavior is described here:
-    https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-asynchronous-copy-completion-mechanisms
   }];
 
   let arguments = (ins
@@ -314,7 +314,7 @@ def TTPG_WaitBarrierOp : TT_PPUGPU_Op<"wait_barrier", [AttrSizedOperandSegments]
   let hasVerifier = 1;
 }
 
-def TTPG_ArriveBarrierOp : TT_PPUGPU_Op<"arrive_barrier"> {
+def TTPG_ArriveBarrierOp : TT_PPUGPU_TMA_Op<"arrive_barrier"> {
   let summary = "perform the arrive operation on an mbarrier";
   let description = [{
     The `ttpg.arrive_barrier` operation performs the "arrive" operation on an
@@ -351,7 +351,7 @@ def TTPG_ArriveBarrierOp : TT_PPUGPU_Op<"arrive_barrier"> {
   let hasVerifier = 1;
 }
 
-def TTPG_AsyncCopyMbarrierArriveOp : TT_PPUGPU_Op<"async_copy_mbarrier_arrive"> {
+def TTPG_AsyncCopyMbarrierArriveOp : TT_PPUGPU_TMA_Op<"async_copy_mbarrier_arrive"> {
   let summary = "arrive on mbarrier once all previously issued copies are completed";
   let arguments = (ins
     Arg<TTG_MemDescType, "", [MemWrite<SharedMemory>]>:$barrier,
@@ -361,7 +361,7 @@ def TTPG_AsyncCopyMbarrierArriveOp : TT_PPUGPU_Op<"async_copy_mbarrier_arrive"> 
 }
 
 
-def TTPG_AsyncTMACopyGlobalToLocalOp : TT_PPUGPU_Op<"async_tma_copy_global_to_local", [AttrSizedOperandSegments]> {
+def TTPG_AsyncTMACopyGlobalToLocalOp : TT_PPUGPU_TMA_Op<"async_tma_copy_global_to_local", [AttrSizedOperandSegments]> {
   let summary = "copy data based on descriptor from global memory to local memory asynchronously";
 
   let description = [{
@@ -370,20 +370,6 @@ def TTPG_AsyncTMACopyGlobalToLocalOp : TT_PPUGPU_Op<"async_tma_copy_global_to_lo
     local memory pointed by the memory descriptor instead of a distributed
     tensor. The data copied depends on the global memory descriptor pointed to
     by `desc`.
-
-    The tensor mode is determined by the descriptor type:
-    - tt.tensordesc: TILED mode - Regular tiled tensor memory access
-      - See: https://docs.nvidia.com/cuda/parallel-thread-execution/#tensor-tiled-mode
-    - ttng.tensordesc_im2col: IM2COL mode - Im2col mode for convolution-friendly access patterns
-      - In IM2COL mode, 'coord' is the coordinates in the input tensor
-        - For example, for a 4D tensor (NHWC), 'coord' is [batch_idx, channel_idx, h, w]
-      - In IM2COL mode, additional `offsets` must be provided (uint16 values)
-        - For 3D tensors (NWC): 1 offset (offset_w)
-        - For 4D tensors (NHWC): 2 offsets (offset_w, offset_h)
-        - For 5D tensors (NDHWC): 3 offsets (offset_w, offset_h, offset_d)
-        - General rule: number of offsets = coord.size() - 2
-      - See: https://docs.nvidia.com/cuda/parallel-thread-execution/#tensor-im2col-mode
-
   }];
 
   let hasVerifier = 1;
@@ -420,7 +406,7 @@ def TTPG_AsyncTMACopyGlobalToLocalOp : TT_PPUGPU_Op<"async_tma_copy_global_to_lo
   }];
 }
 
-def TTPG_AsyncTMACopyLocalToGlobalOp : TT_PPUGPU_Op<"async_tma_copy_local_to_global"> {
+def TTPG_AsyncTMACopyLocalToGlobalOp : TT_PPUGPU_TMA_Op<"async_tma_copy_local_to_global"> {
   let summary = "copy data based on descriptor from local memory to global memory asynchronously";
 
   let description = [{
@@ -445,7 +431,7 @@ def TTPG_AsyncTMACopyLocalToGlobalOp : TT_PPUGPU_Op<"async_tma_copy_local_to_glo
   let hasVerifier = 1;
 }
 
-def TTPG_AsyncTMAReduceOp : TT_PPUGPU_Op<"async_tma_reduce", [MemoryEffects<[MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>]> {
+def TTPG_AsyncTMAReduceOp : TT_PPUGPU_TMA_Op<"async_tma_reduce", [MemoryEffects<[MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>]> {
   let summary = "reduce result in gmem based on a TMA descriptor";
 
   let description = [{
@@ -470,7 +456,7 @@ def TTPG_AsyncTMAReduceOp : TT_PPUGPU_Op<"async_tma_reduce", [MemoryEffects<[Mem
   let hasVerifier = 1;
 }
 
-def TTPG_AsyncTMAGatherOp : TT_PPUGPU_Op<"async_tma_gather"> {
+def TTPG_AsyncTMAGatherOp : TT_PPUGPU_TMA_Op<"async_tma_gather"> {
   let summary = "gather data based on descriptor from global memory to local memory asynchronously";
 
   let description = [{
@@ -496,7 +482,7 @@ def TTPG_AsyncTMAGatherOp : TT_PPUGPU_Op<"async_tma_gather"> {
   let hasVerifier = 1;
 }
 
-def TTPG_AsyncTMAScatterOp : TT_PPUGPU_Op<"async_tma_scatter"> {
+def TTPG_AsyncTMAScatterOp : TT_PPUGPU_TMA_Op<"async_tma_scatter"> {
   let summary = "scatter data from local memory into global memory based on a descriptor asynchronously";
 
   let description = [{
@@ -522,7 +508,7 @@ def TTPG_AsyncTMAScatterOp : TT_PPUGPU_Op<"async_tma_scatter"> {
   let hasVerifier = 1;
 }
 
-def TTPG_TMAStoreWaitOp : TT_PPUGPU_Op<"async_tma_store_wait", [MemWaitOpTrait]> {
+def TTPG_TMAStoreWaitOp : TT_PPUGPU_TMA_Op<"async_tma_store_wait", [MemWaitOpTrait]> {
   let summary = "wait until all the inputs are read.";
   let arguments = (ins I32Attr:$pendings);
   let description = [{
@@ -531,6 +517,70 @@ def TTPG_TMAStoreWaitOp : TT_PPUGPU_Op<"async_tma_store_wait", [MemWaitOpTrait]>
   }];
 
   let assemblyFormat = "attr-dict";
+}
+
+
+
+def TTPG_ReinterpretTensorDescOp : TT_PPUGPU_TMA_Op<"reinterpret_tensor_descriptor", [Pure]> {
+  let summary = "Reinterpret a pointer as a tensor descriptor";
+
+  let description = [{
+     This Op exists to help the transition from untyped raw TMA objects to typed Tensor descriptor objects.
+     Ideally, we can remove this once the APIs are fully fleshed out.
+  }];
+
+  let arguments = (ins TT_Ptr:$rawDesc);
+  let results = (outs TT_TensorDescType:$result);
+  let assemblyFormat = [{
+    $rawDesc attr-dict `:` qualified(type($rawDesc)) `to` qualified(type($result))
+  }];
+}
+
+def TTPG_TensormapCreateOp : TT_PPUGPU_TMA_Op<"tensormap_create", [
+  MemoryEffects<[MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>,
+  AttrSizedOperandSegments
+]> {
+  let summary = "Create a TMA descriptor on device";
+
+  let description = [{
+    This operation creates a TMA descriptor from a global memory address and a set of
+    descriptor parameters. The descriptor is written to global memory at `desc_ptr`.
+  }];
+
+  let arguments = (ins
+    TT_PtrType:$desc_ptr,
+    TT_PtrType:$global_address,
+    Variadic<I32>:$box_dim,
+    Variadic<I32>:$global_dim,
+    Variadic<I64>:$global_stride,
+    Variadic<I32>:$element_stride,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<15>]>:$elem_type,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<2>]>:$interleave_layout,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<3>]>:$swizzle_mode,
+    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<1>]>:$fill_mode
+  );
+  let extraClassDeclaration = [{
+    int32_t getRank() {
+      return getBoxDim().size();
+    }
+  }];
+  let assemblyFormat = [{
+    $desc_ptr `,` $global_address `,`
+    `[` $box_dim `]` `,`
+    `[` $global_dim `]` `,`
+    `[` $global_stride `]` `,`
+    `[` $element_stride `]`
+    attr-dict `:` functional-type(operands, results)
+  }];
+  let hasVerifier = 1;
+}
+
+def TTPG_TensormapFenceproxyAcquireOp : TT_PPUGPU_TMA_Op<
+  "tensormap_fenceproxy_acquire", [MemoryEffects<[MemWrite<GlobalMemory>]>]
+> {
+  let summary = "Acquire fence on a tensormap object";
+  let arguments = (ins TT_PtrType:$desc_ptr);
+  let assemblyFormat = "$desc_ptr attr-dict `:` qualified(type($desc_ptr))";
 }
 
 

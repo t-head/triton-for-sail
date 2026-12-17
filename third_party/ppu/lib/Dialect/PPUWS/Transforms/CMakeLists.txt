@@ -4,7 +4,6 @@ add_triton_library(PPUWSTransforms
   InsertAref.cpp
   Utilities.cpp
   AssignStagePhase.cpp
-  InsertTmemAref.cpp
 
   DEPENDS
   PPUWSTransformsIncGen
@@ -12,7 +11,7 @@ add_triton_library(PPUWSTransforms
   LINK_LIBS PUBLIC
   TritonIR
   TritonGPUIR
-  TritonNvidiaGPUIR
+  TritonPPUGPUIR
   PPUWSIR
   MLIRTransformUtils
 )

@@ -40,17 +40,16 @@
 #include "mlir/Transforms/Passes.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
 #include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Partition.h"
 #include "triton/Dialect/TritonGPU/Transforms/PartitionBuilder.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace mlir::triton;
 using namespace mlir::triton::gpu;
-using namespace mlir::triton::nvidia_gpu;
 using namespace mlir::triton::ppuws;
 
 #define DEBUG_TYPE "ppuws-lower-aref"

@@ -102,7 +102,7 @@ triton::ppugpu::WGMMAScaleType getMmaScaleType(Value a, bool allowTF32) {
 //
 // These values are stored unrolled in `elements`.
 // The ordering of dimensions is as follows:
-// batch (only 1 batch for Hopper currently)
+// batch (only 1 batch for PPU0017 currently)
 // matM (m-index of the "warp matrix")
 // matK (k-index of the "warp matrix")
 // quadK (k-index of the "quad" in the core matrix)
@@ -773,9 +773,10 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
     }
   }
 
-  // Synchronize across warp-groups and wait for async wgmma to complete
+  // Synchronize across warp-groups
   NVVM::WgmmaGroupSyncAlignedOp::create(rewriter, loc);
-  mmaResults = emitWait(rewriter, loc, mmaResults, 0);
+  if (!op.getIsAsync())
+    mmaResults = emitWait(rewriter, loc, mmaResults, 0);
 
   SmallVector<Value> results =
       unpackAccumulator(rewriter, loc, mmaResults, dTensorTy);

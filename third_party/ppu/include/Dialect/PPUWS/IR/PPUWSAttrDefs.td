@@ -44,7 +44,6 @@ def PPUWS_TokenLoadTypeAttr : I32EnumAttr<
       I32EnumAttrCase<"AsyncLoadOp", 1, "asyncLoadOp">,
       I32EnumAttrCase<"TMALoadOp", 2, "tmaLoadOp">,
       I32EnumAttrCase<"LocalStoreOp", 3, "localStoreOp">,
-      I32EnumAttrCase<"TmemLoadOp", 4, "TmemLoadOp">,
     ]>{
   let cppNamespace = "::mlir::triton::ppuws";
 }
@@ -54,8 +53,6 @@ def PPUWS_AsyncOpAttr: I32EnumAttr<
   [
     I32EnumAttrCase<"NONE", 0, "none">,
     I32EnumAttrCase<"TMALoad", 1, "tma_load">,
-    I32EnumAttrCase<"TC5MMA", 2, "tc5mma">,
-    I32EnumAttrCase<"TMEMCopy", 3, "tmem_copy">,
     I32EnumAttrCase<"CpAsync", 4, "cp_async">,
     I32EnumAttrCase<"WGMMA", 5, "wgmma">,
   ]> {

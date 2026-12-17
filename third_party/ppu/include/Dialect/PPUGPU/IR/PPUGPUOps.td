@@ -33,7 +33,6 @@ include "PPUGPUAttrDefs.td"
 
 def LLVM_PointerGlobal : LLVM_PointerInAddressSpace<1>;
 def LLVM_PointerShared : LLVM_PointerInAddressSpace<3>;
-def LLVM_PointerTensorMemory : LLVM_PointerInAddressSpace<6>;
 
 
 def PPUGPU_Float : AnyTypeOf<[F8E4M3FN, F8E4M3FNUZ, F8E5M2, F8E5M2FNUZ, F16, BF16, F32, F64], "floating-point">;
@@ -169,15 +168,6 @@ def PPUGPU_LoadAcquireOp : PPUGPU_Op<"ld_acquire", [MemoryEffects<[MemRead]>]> {
   );
   let results = (outs PPUGPU_ScalarLike:$result);
   let assemblyFormat = "$sem `,` $scope `,` $addr (`,` $mask^)? attr-dict `:` functional-type($addr, $result)";
-}
-
-def PPUGPU_TensorMemoryBaseAddress : PPUGPU_Op<"tensor_memory_base", [Pure]> {
-  let description = [{
-    Op to represent base address of tensor memory in a kernel.
-    This is used to simplify lowering from TritonGPU to LLVM.
-  }];
-  let results = (outs LLVM_PointerTensorMemory:$result);
-  let assemblyFormat = "attr-dict";
 }
 
 

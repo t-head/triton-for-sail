@@ -29,7 +29,6 @@
 #include "triton/Dialect/TritonGPU/IR/Attributes.h"
 #include "triton/Dialect/TritonGPU/IR/Types.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVectorExtras.h"
 
@@ -70,25 +69,13 @@ template <typename T>
 static std::optional<Twine> verifySlice(T &origType, T &newType) {
   if (!origType || !newType)
     return "MLIR Types don't match";
-  if (isa<triton::nvidia_gpu::TensorMemoryScalesEncodingAttr>(
-          origType.getEncoding())) {
-    if (origType.getElementType() != newType.getElementType() ||
-        origType.getRank() != newType.getRank()) {
-      return "Ranks don't match for TensorMemoryScalesEncodingAttr";
-    }
-    for (size_t i = 0, e = newType.getShape().size(); i < e; i++) {
-      if (origType.getShape()[i] != newType.getShape()[i])
-        return "Dimensions don't match for TensorMemoryScalesEncodingAttr";
-    }
-  } else {
-    if (origType.getElementType() != newType.getElementType() ||
-        origType.getRank() - 1 != newType.getRank()) {
-      return "Ranks don't match";
-    }
-    for (size_t i = 0, e = newType.getShape().size(); i < e; i++) {
-      if (origType.getShape()[i + 1] != newType.getShape()[i])
-        return "Dimensions don't match";
-    }
+  if (origType.getElementType() != newType.getElementType() ||
+      origType.getRank() - 1 != newType.getRank()) {
+    return "Ranks don't match";
+  }
+  for (size_t i = 0, e = newType.getShape().size(); i < e; i++) {
+    if (origType.getShape()[i + 1] != newType.getShape()[i])
+      return "Dimensions don't match";
   }
   return std::nullopt;
 }
@@ -151,6 +138,12 @@ LogicalResult WarpGroupOp::verify() {
           "and the number of the operands of the corresponding "
           "ppuws.warp_group.yield op in the first region.");
     }
+    if (!llvm::equal(getResultTypes(), yieldOp->getOperandTypes())) {
+      return emitError(
+          "Mismatch in the types of results returned by ppuws.warp_group op "
+          "and the types of the operands of the corresponding "
+          "ppuws.warp_group.yield op in the first region.");
+    }
   }
   return success();
 }
@@ -174,7 +167,16 @@ ParseResult WarpGroupOp::parse(OpAsmParser &p, OperationState &result) {
 
   result.addAttribute(getNumWarpsAttrName(result.name),
                       p.getBuilder().getDenseI32ArrayAttr(partitionNumWarps));
-
+  if (p.parseOptionalArrowTypeList(result.types))
+    return failure();
+  if (result.types.empty() && !result.regions.empty() &&
+      !result.regions.front()->empty()) {
+    Block &firstBlock = result.regions.front()->front();
+    if (!firstBlock.empty()) {
+      if (auto yield = dyn_cast<WarpGroupYieldOp>(&firstBlock.back()))
+        result.addTypes(yield->getOperandTypes());
+    }
+  }
   return success();
 }
 
@@ -189,6 +191,7 @@ void WarpGroupOp::print(OpAsmPrinter &p) {
     p << " num_warps(" << numWarps << ") ";
     p.printRegion(region, /*printEntryBlockArgs=*/false);
   }
+  p.printOptionalArrowTypeList(getResultTypes());
 }
 
 void CreateTokenOp::build(::mlir::OpBuilder &builder,
