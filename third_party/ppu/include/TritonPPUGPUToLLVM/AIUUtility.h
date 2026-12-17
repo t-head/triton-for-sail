@@ -49,12 +49,17 @@ getExpandedSharedMemoryObject(ConversionPatternRewriter &rewriter, Location loc,
 Value getSliceKOffset(ConversionPatternRewriter &rewriter, Location loc,
                       Value tensor, int opIdx);
 
-DenseMap<unsigned, Value> getAIUSwizzledSharedPtrs(
-    Location loc, const TargetInfoBase &target, unsigned inVec,
-    RankedTensorType srcTy, triton::gpu::MemDescType memTy,
-    triton::gpu::PPUAIUSharedEncodingAttr resSharedLayout, Type resElemTy,
-    SharedMemoryObject smemObj, RewriterBase &rewriter,
-    SmallVectorImpl<Value> &offsetVals);
+struct AIUSharedPtrs {
+  unsigned vec;
+  SmallVector<Value> ptrs;
+};
+
+// Return one address per contiguous register vector, in unique register order.
+AIUSharedPtrs
+getAIUSwizzledSharedPtrs(Location loc, const TargetInfoBase &target,
+                         RankedTensorType regTy, triton::gpu::MemDescType memTy,
+                         const SharedMemoryObject &smemObj,
+                         RewriterBase &rewriter, unsigned maxVec = 16);
 
 inline FailureOr<llvm::SmallVector<unsigned>>
 AIULoadStrategy(unsigned numWarps, unsigned xElems, unsigned channelElems,
@@ -114,8 +119,12 @@ AIULoadStrategy(unsigned numWarps, unsigned xElems, unsigned channelElems,
         channelElems % 16 != 0)
       return failure();
 
-    unsigned swizzledBytes = channelElems * elemBytes <= 64 ? 64 : 128;
     unsigned channelBytes = elemBytes * channelElems;
+    unsigned swizzledBytes = channelBytes <= 64 ? 64 : 128;
+    // Only 32-byte channels have a padded allocation and a matching
+    // hardware copy mode. Smaller tiles would address beyond the buffer.
+    if (channelBytes < swizzledBytes && channelBytes != 32)
+      return failure();
     unsigned cubeC =
         channelBytes < swizzledBytes ? channelElems : swizzledBytes / elemBytes;
     unsigned warpCMax = (channelElems + cubeC - 1) / cubeC;
