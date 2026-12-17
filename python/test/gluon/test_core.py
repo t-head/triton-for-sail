@@ -2727,6 +2727,152 @@ def test_ppu_aiu_transposed_shared_load(BM, BN, num_warps, dtype, consumer, tran
     torch.testing.assert_close(y, expected, rtol=0, atol=0)
 
 
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
+@pytest.mark.parametrize("producer", ["alloc", "store", "async", "aiu"])
+@pytest.mark.parametrize("view", ["transpose", "slice_transpose", "transpose_slice"])
+@pytest.mark.parametrize("consumer", ["blocked", "dot_a"])
+def test_ppu_aiu_shared_views(producer, view, consumer, device):
+
+    @gluon.jit
+    def kernel(x, y, SHARED: ttgl.constexpr, BLOCKED: ttgl.constexpr, LOAD: ttgl.constexpr, PRODUCER: ttgl.constexpr,
+               VIEW: ttgl.constexpr, N: ttgl.constexpr):
+        row = ttgl.arange(0, 32, layout=ttgl.SliceLayout(1, BLOCKED))
+        col = ttgl.arange(0, 128, layout=ttgl.SliceLayout(0, BLOCKED))
+        ptr = x + row[:, None] * 128 + col[None, :]
+        if PRODUCER == "alloc":
+            smem = ttgl.allocate_shared_memory(x.dtype.element_ty, [32, 128], SHARED, ttgl.load(ptr))
+        else:
+            smem = ttgl.allocate_shared_memory(x.dtype.element_ty, [32, 128], SHARED)
+            if PRODUCER == "store":
+                smem.store(ttgl.load(ptr))
+            elif PRODUCER == "async":
+                ppu0015.async_copy.async_load(smem, ptr, row[:, None] < 24)
+            else:
+                ppu0015.aiu.aiu_load(smem, x, [0, 0], [32, 128])
+            if PRODUCER == "async" or PRODUCER == "aiu":
+                ppu0015.async_copy.commit_group()
+                ppu0015.async_copy.wait_group(0)
+        ttgl.barrier()
+        if VIEW == "slice_transpose":
+            value = smem.slice(64, 64, dim=1).permute((1, 0)).load(LOAD)
+        elif VIEW == "transpose_slice":
+            value = smem.permute((1, 0)).slice(64, 64, dim=0).load(LOAD)
+        else:
+            value = smem.permute((1, 0)).load(LOAD)
+        i = ttgl.arange(0, N, layout=ttgl.SliceLayout(1, BLOCKED))
+        j = ttgl.arange(0, 32, layout=ttgl.SliceLayout(0, BLOCKED))
+        ttgl.store(y + i[:, None] * 32 + j[None, :], ttgl.convert_layout(value, BLOCKED))
+
+    shared = PPUAIUSharedLayout.get_default_for(2, [32, 128], 16, version_major=2)
+    blocked = ttgl.BlockedLayout([1, 4], [4, 8], [2, 1], [1, 0])
+    mma = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[2, 1], instr_shape=[16, 16])
+    load = blocked if consumer == "blocked" else ttgl.DotOperandLayout(operand_index=0, parent=mma, k_width=2)
+    x = torch.randn((32, 128), device=device, dtype=torch.float16)
+    n = 128 if view == "transpose" else 64
+    y = torch.empty((n, 32), device=device, dtype=x.dtype)
+    kernel[(1, )](x, y, shared, blocked, load, producer, view, n, num_warps=2)
+    expected = x[:, -n:].T.clone()
+    if producer == "async":
+        expected[:, 24:] = 0
+    torch.testing.assert_close(y, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
+@pytest.mark.parametrize("operand", [0, 1])
+def test_ppu_aiu_int8_dot_load(operand, device):
+
+    @gluon.jit
+    def kernel(x, y, SHARED: ttgl.constexpr, DOT: ttgl.constexpr, BLOCKED: ttgl.constexpr, TRANSPOSE: ttgl.constexpr):
+        smem = ttgl.allocate_shared_memory(ttgl.int8, [32, 128], SHARED)
+        ppu0015.aiu.aiu_load(smem, x, [0, 0], [32, 128])
+        ppu0015.async_copy.commit_group()
+        ppu0015.async_copy.wait_group(0)
+        ttgl.barrier()
+        if TRANSPOSE:
+            value = smem.permute((1, 0)).load(DOT)
+        else:
+            value = smem.load(DOT)
+        m: ttgl.constexpr = 128 if TRANSPOSE else 32
+        n: ttgl.constexpr = 32 if TRANSPOSE else 128
+        row = ttgl.arange(0, m, layout=ttgl.SliceLayout(1, BLOCKED))
+        col = ttgl.arange(0, n, layout=ttgl.SliceLayout(0, BLOCKED))
+        ttgl.store(y + row[:, None] * n + col[None, :], ttgl.convert_layout(value, BLOCKED))
+
+    shared = PPUAIUSharedLayout.get_default_for(2, [32, 128], 8, version_major=2)
+    blocked = ttgl.BlockedLayout([1, 4], [4, 8], [2, 1], [1, 0])
+    mma = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[2, 1], instr_shape=[16, 16])
+    dot = ttgl.DotOperandLayout(operand_index=operand, parent=mma, k_width=4)
+    x = torch.randint(-128, 128, (32, 128), device=device, dtype=torch.int8)
+    expected = x.T if operand == 0 else x
+    y = torch.empty(expected.shape, device=device, dtype=x.dtype)
+    kernel[(1, )](x, y, shared, dot, blocked, operand == 0, num_warps=2)
+    torch.testing.assert_close(y, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
+@pytest.mark.parametrize("use_async", [False, True])
+def test_ppu_aiu_sliced_write(use_async, device):
+
+    @gluon.jit
+    def kernel(x, y, SHARED: ttgl.constexpr, BLOCKED: ttgl.constexpr, DOT: ttgl.constexpr, ASYNC: ttgl.constexpr):
+        smem = ttgl.allocate_shared_memory(x.dtype.element_ty, [32, 128], SHARED)
+        ppu0015.aiu.aiu_load(smem, x, [0, 0], [32, 128])
+        ppu0015.async_copy.commit_group()
+        ppu0015.async_copy.wait_group(0)
+        ttgl.barrier()
+        row = ttgl.arange(0, 32, layout=ttgl.SliceLayout(1, BLOCKED))
+        col = ttgl.arange(0, 64, layout=ttgl.SliceLayout(0, BLOCKED))
+        ptr = x + row[:, None] * 128 + col[None, :]
+        dst = smem.slice(64, 64, dim=1)
+        if ASYNC:
+            ppu0015.async_copy.async_load(dst, ptr)
+            ppu0015.async_copy.commit_group()
+            ppu0015.async_copy.wait_group(0)
+        else:
+            dst.store(ttgl.load(ptr))
+        ttgl.barrier()
+        # Read the whole tile with the hardware matrix load to check both halves.
+        result = smem.permute((1, 0)).load(DOT)
+        i = ttgl.arange(0, 128, layout=ttgl.SliceLayout(1, BLOCKED))
+        j = ttgl.arange(0, 32, layout=ttgl.SliceLayout(0, BLOCKED))
+        ttgl.store(y + i[:, None] * 32 + j[None, :], ttgl.convert_layout(result, BLOCKED))
+
+    shared = PPUAIUSharedLayout.get_default_for(2, [32, 128], 16, version_major=2)
+    blocked = ttgl.BlockedLayout([1, 4], [4, 8], [2, 1], [1, 0])
+    mma = PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[2, 1], instr_shape=[16, 16])
+    dot = ttgl.DotOperandLayout(operand_index=0, parent=mma, k_width=2)
+    x = torch.randn((32, 128), device=device, dtype=torch.bfloat16)
+    y = torch.empty((128, 32), device=device, dtype=x.dtype)
+    kernel[(1, )](x, y, shared, blocked, dot, use_async, num_warps=2)
+    torch.testing.assert_close(y, x[:, :64].repeat(1, 2).T, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
+@pytest.mark.parametrize("n, width", [(128, 128), (128, 64), (16, 16)])
+def test_ppu_aiu_batched_transpose(n, width, device):
+
+    @gluon.jit
+    def kernel(x, y, SHARED: ttgl.constexpr, BLOCKED: ttgl.constexpr, N: ttgl.constexpr, WIDTH: ttgl.constexpr):
+        linear: ttgl.constexpr = ttgl.BlockedLayout([4], [32], [2], [0])
+        offsets = ttgl.arange(0, 64 * N, layout=linear)
+        values = ttgl.convert_layout(ttgl.reshape(ttgl.load(x + offsets), (2, 32, N)), BLOCKED)
+        smem = ttgl.allocate_shared_memory(x.dtype.element_ty, [2, 32, N], SHARED, values)
+        ttgl.barrier()
+        if N == WIDTH:
+            result = smem.permute((0, 2, 1)).load(BLOCKED)
+        else:
+            result = smem.slice(N - WIDTH, WIDTH, dim=2).permute((0, 2, 1)).load(BLOCKED)
+        out = ttgl.arange(0, 64 * WIDTH, layout=linear)
+        ttgl.store(y + out, ttgl.convert_layout(ttgl.reshape(result, (64 * WIDTH, )), linear))
+
+    shared = PPUAIUSharedLayout.get_default_for(2, [2, 32, n], 16, version_major=2)
+    blocked = ttgl.BlockedLayout([1, 1, 4], [1, 4, 8], [1, 2, 1], [2, 1, 0])
+    x = torch.randn((2, 32, n), device=device, dtype=torch.float16)
+    y = torch.empty((2, width, 32), device=device, dtype=x.dtype)
+    kernel[(1, )](x, y, shared, blocked, n, width, num_warps=2)
+    torch.testing.assert_close(y, x[:, :, -width:].transpose(1, 2), rtol=0, atol=0)
+
+
 @pytest.mark.skipif(not is_ppu(), reason="Requires PPU")
 @pytest.mark.parametrize("XBLOCK, YBLOCK, xnumel", [(32, 32, 20), (64, 64, 33), (64, 128, 17), (128, 128, 65)])
 @pytest.mark.parametrize("num_warps", [1, 2, 4, 8])

@@ -121,6 +121,45 @@ LogicalResult lowerLdStMatrix(
   return failure();
 }
 
+LogicalResult lowerLocalLdSt(Location loc, RankedTensorType regTy,
+                             MemDescType memTy, SmallVector<Value> &vals,
+                             const SharedMemoryObject &smemObj,
+                             ConversionPatternRewriter &rewriter,
+                             const ppu::TargetInfo &targetInfo,
+                             const LLVMTypeConverter *typeConverter) {
+  if (!isa<PPUAIUSharedEncodingAttr>(memTy.getEncoding())) {
+    auto regLayout = toLinearLayout(regTy).removeZeroBasesAlongDim(
+        StringAttr::get(rewriter.getContext(), "register"));
+    return lowerLdStMatrix(loc, regLayout, memTy, vals, smemObj, rewriter,
+                           targetInfo, typeConverter);
+  }
+
+  // AIU's physical swizzle is not represented by its logical linear layout.
+  auto [vec, ptrs] = getAIUSwizzledSharedPtrs(loc, targetInfo, regTy, memTy,
+                                              smemObj, rewriter);
+  if (!vals.empty()) {
+    auto masks = getFreeVariableMasks(regTy);
+    masks[StringAttr::get(rewriter.getContext(), "block")] = 0;
+    auto pred = emitRedundantThreadPredicate(masks, rewriter, loc, targetInfo);
+    if (!pred)
+      pred = TritonLLVMOpBuilder(loc, rewriter).true_val();
+    for (auto [i, ptr] : llvm::enumerate(ptrs)) {
+      auto value =
+          packLLVector(loc, ArrayRef(vals).slice(i * vec, vec), rewriter);
+      targetInfo.storeShared(rewriter, loc, ptr, value, pred);
+    }
+  } else {
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    auto elemTy = smemObj.getBaseElemType();
+    for (auto ptr : ptrs) {
+      auto value = b.load(vec_ty(elemTy, vec), ptr);
+      value.setAlignment(vec * elemTy.getIntOrFloatBitWidth() / 8);
+      llvm::append_range(vals, unpackLLVector(loc, value, rewriter));
+    }
+  }
+  return success();
+}
+
 LogicalResult lowerPPULdMatrix(
     Location loc, RankedTensorType tensorTy, MemDescType memDescType,
     bool transpose, Value &src, // Output for ldmatrix
@@ -404,42 +443,36 @@ public:
     Value smemBase = smemObj.getBase();
     Attribute srcLayout = memDescType.getEncoding();
 
-    // Try to lower to ppu.ldmatrix.swzl for AIU load
-    if (auto sharedEnc = dyn_cast<PPUAIUSharedEncodingAttr>(srcLayout)) {
-      Attribute dstLayout = dstTy.getEncoding();
-      if (isa<DotOperandEncodingAttr>(dstLayout) &&
-          isa<PPUMmaEncodingAttr>(
-              cast<DotOperandEncodingAttr>(dstLayout).getParent())) {
+    if (auto aiu = dyn_cast<PPUAIUSharedEncodingAttr>(srcLayout)) {
+      // The swizzled matrix instruction only handles 2-D tiles, and its
+      // transpose mode requires at least 16-bit elements. Use explicit
+      // addresses for views with a potentially nonzero origin.
+      auto dot = dyn_cast<DotOperandEncodingAttr>(dstTy.getEncoding());
+      if (dot && isa<PPUMmaEncodingAttr>(dot.getParent()) &&
+          dstTy.getRank() == 2 &&
+          memDescType.getAllocShape().take_back(2) == dstTy.getShape() &&
+          (dstTy.getElementTypeBitWidth() >= 16 ||
+           aiu.getOrder()[0] == 1 - dot.getOpIdx()))
         return lowerAIUSharedToPPUDotOperand(op, adaptor, getTypeConverter(),
                                              rewriter);
-      } else {
-        return lowerAIUSharedToDistributed(op, adaptor, getTypeConverter(),
-                                           rewriter);
+    } else {
+      // Try to lower to ppu.ldmatrix
+      Value val;
+      for (bool transpose : {false, true}) {
+        if (succeeded(lowerPPULdMatrix(
+                op.getLoc(), dstTy, memDescType, transpose, val, smemBase,
+                llvmElemTy, rewriter, targetInfo, getTypeConverter()))) {
+          rewriter.replaceOp(op, val);
+          return success();
+        }
       }
     }
 
-    // Try to lower to ppu.ldmatrix
-    bool lowered = false;
-    Value val;
-    for (bool transpose : {false, true}) {
-      lowered = lowerPPULdMatrix(op.getLoc(), dstTy, memDescType, transpose,
-                                 val, smemBase, llvmElemTy, rewriter,
-                                 targetInfo, getTypeConverter())
-                    .succeeded();
-      if (lowered) {
-        rewriter.replaceOp(op, val);
-        return success();
-      }
-    }
-
-    // Try to lower to ldmatrix
     auto *typeConverter = getTypeConverter();
     llvm::SmallVector<Value> values;
-    auto regLayout = toLinearLayout(dstTy).removeZeroBasesAlongDim(
-        StringAttr::get(op.getContext(), "register"));
     auto result =
-        lowerLdStMatrix(op.getLoc(), regLayout, memDescType, values, smemObj,
-                        rewriter, targetInfo, getTypeConverter());
+        lowerLocalLdSt(op.getLoc(), dstTy, memDescType, values, smemObj,
+                       rewriter, targetInfo, getTypeConverter());
     if (failed(result)) {
       return failure();
     }
@@ -448,69 +481,6 @@ public:
     auto value =
         packLLElements(op.getLoc(), typeConverter, values, rewriter, structTy);
     rewriter.replaceOp(op, value);
-    return success();
-  }
-
-  LogicalResult
-  lowerAIUSharedToDistributed(triton::gpu::LocalLoadOp op,
-                              triton::gpu::LocalLoadOpAdaptor adaptor,
-                              const LLVMTypeConverter *typeConverter,
-                              ConversionPatternRewriter &rewriter) const {
-    auto loc = op.getLoc();
-    auto srcTy = op.getSrc().getType();
-    auto dstTy = op.getResult().getType();
-    auto smemObj = LLVM::getSharedMemoryObjectFromStruct(
-        loc, adaptor.getSrc(),
-        typeConverter->convertType(srcTy.getElementType()), rewriter);
-    auto elemTy = typeConverter->convertType(dstTy.getElementType());
-
-    auto b = TritonLLVMOpBuilder(loc, rewriter);
-    auto dstShape = dstTy.getShape();
-    assert(dstShape.size() <= 2 &&
-           "Unexpected rank of loadSharedToDistributed");
-    auto dstDistributedLayout = dstTy.getEncoding();
-    auto srcSharedLayout =
-        cast<triton::gpu::PPUAIUSharedEncodingAttr>(srcTy.getEncoding());
-    auto srcElemTy = srcTy.getElementType();
-    auto dstElemTy = dstTy.getElementType();
-    LDBG("loadSharedToDistributed elemTy "
-         << elemTy << " srcElemTy " << srcElemTy << " dstElemTy " << dstElemTy);
-
-    auto inOrd = llvm::to_vector(srcSharedLayout.getOrder());
-    auto outOrd = triton::gpu::getOrder(dstTy);
-    unsigned outVec =
-        inOrd == outOrd ? triton::gpu::getContigPerThread(dstTy)[outOrd[0]] : 1;
-
-    unsigned inVec = 128 / elemTy.getIntOrFloatBitWidth();
-    unsigned minVec = std::min(outVec, inVec);
-    unsigned outElems = triton::gpu::getTotalElemsPerThread(dstTy);
-    SmallVector<Value> offsetVals = {
-        LLVM::PPU::getStrides(smemObj, srcTy, loc, rewriter).size(),
-        b.i32_val(0)};
-
-    DenseMap<unsigned, Value> sharedPtrs;
-    sharedPtrs = LLVM::PPU::getAIUSwizzledSharedPtrs(
-        loc, targetInfo, outVec, dstTy, srcTy, srcSharedLayout, elemTy, smemObj,
-        rewriter, offsetVals);
-
-    assert(outElems % minVec == 0 && "Unexpected number of elements");
-    unsigned numVecs = outElems / minVec;
-    auto wordTy = vec_ty(elemTy, minVec);
-    SmallVector<Value> outVals(outElems);
-    for (unsigned i = 0; i < numVecs; ++i) {
-      Value smemAddr = sharedPtrs[i * minVec];
-      smemAddr = b.bitcast(smemAddr, ptr_ty(rewriter.getContext(), 3));
-      auto valVec = b.load(wordTy, smemAddr);
-      valVec.setAlignment(minVec * elemTy.getIntOrFloatBitWidth() / 8);
-      for (unsigned v = 0; v < minVec; ++v) {
-        Value currVal = b.extract_element(elemTy, valVec, b.i32_val(v));
-        outVals[i * minVec + v] = currVal;
-      }
-    }
-
-    Value result =
-        packTensorElements(loc, typeConverter, outVals, rewriter, dstTy);
-    rewriter.replaceOp(op, result);
     return success();
   }
 
@@ -614,12 +584,10 @@ struct LocalAllocOpConversion
     auto smemObj = SharedMemoryObject(
         smemBase, llvmElemTy, memDescType.getRank(), op.getLoc(), rewriter);
 
-    auto regLayout = toLinearLayout(regTy).removeZeroBasesAlongDim(
-        StringAttr::get(op.getContext(), "register"));
     auto values = unpackLLElements(op.getLoc(), adaptor.getSrc(), rewriter);
     auto result =
-        lowerLdStMatrix(op.getLoc(), regLayout, memDescType, values, smemObj,
-                        rewriter, targetInfo, getTypeConverter());
+        lowerLocalLdSt(op.getLoc(), regTy, memDescType, values, smemObj,
+                       rewriter, targetInfo, getTypeConverter());
     if (failed(result)) {
       return failure();
     }
@@ -651,12 +619,10 @@ struct LocalStoreOpConversion
     SharedMemoryObject smemObj = LLVM::getSharedMemoryObjectFromStruct(
         op.getLoc(), adaptor.getDst(), llvmElemTy, rewriter);
 
-    auto regLayout = toLinearLayout(srcTy).removeZeroBasesAlongDim(
-        StringAttr::get(op.getContext(), "register"));
     auto values = unpackLLElements(op.getLoc(), adaptor.getSrc(), rewriter);
     auto result =
-        lowerLdStMatrix(op.getLoc(), regLayout, memDescType, values, smemObj,
-                        rewriter, targetInfo, getTypeConverter());
+        lowerLocalLdSt(op.getLoc(), srcTy, memDescType, values, smemObj,
+                       rewriter, targetInfo, getTypeConverter());
     if (failed(result)) {
       return failure();
     }
