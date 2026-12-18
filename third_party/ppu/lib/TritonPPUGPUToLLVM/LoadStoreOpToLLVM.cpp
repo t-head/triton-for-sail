@@ -47,6 +47,7 @@
 #include "triton/Tools/LayoutUtils.h"
 
 #include <cassert>
+#include <optional>
 
 using namespace mlir;
 using namespace mlir::triton;
@@ -238,14 +239,12 @@ struct LoadOpConversion : public ConvertOpToLLVMPattern<triton::LoadOp>,
     // Get the LLVM values for `other`
     // TODO: (goostavz) handle when other is const but not splat, which
     //       should be rarely seen
-    bool otherIsSplatConstInt = false;
+    std::optional<APInt> splatVal;
     DenseElementsAttr constAttr;
-    int64_t splatVal = 0;
     if (other && isa<IntegerType>(valueElemTy) &&
         matchPattern(other, m_Constant(&constAttr)) && constAttr.isSplat() &&
         isa<IntegerType>(constAttr.getElementType())) {
-      otherIsSplatConstInt = true;
-      splatVal = constAttr.getSplatValue<APInt>().getSExtValue();
+      splatVal = constAttr.getSplatValue<APInt>();
     }
     SmallVector<Value> otherElems;
     if (other) {
@@ -315,12 +314,12 @@ struct LoadOpConversion : public ConvertOpToLLVMPattern<triton::LoadOp>,
 
           TIXInstr::Operand *opr{};
 
-          if (otherIsSplatConstInt) {
-            int64_t replicatedSplatVal = 0;
-            for (size_t s = 0; s < movWidth; s += valueElemNBits) {
-              replicatedSplatVal |= splatVal << s;
-            }
-            opr = tixBuilder.newConstantOperand(replicatedSplatVal);
+          if (splatVal) {
+            // Sign extension before replication clobbers adjacent narrow lanes.
+            APInt bits = splatVal->zextOrTrunc(valueElemNBits);
+            APInt packed = APInt::getSplat(movWidth, bits);
+            opr = tixBuilder.newConstantOperand(
+                packed.zextOrTrunc(64).getSExtValue());
           } else
             opr = tixBuilder.newOperand(v, readConstraint);
 
