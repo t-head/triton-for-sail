@@ -372,6 +372,9 @@ sphinx_gallery_conf = {
         'sphinx_gallery': None,
     },
     'abort_on_example_error': False,
+    # CI without a matching GPU sets TRITON_DOCS_EXECUTE_EXAMPLES=0 to render
+    # tutorial code without executing it.
+    'plot_gallery': os.getenv("TRITON_DOCS_EXECUTE_EXAMPLES", "1") != "0",
 }
 
 myst_sphinx_gallery_config = GalleryConfig(
