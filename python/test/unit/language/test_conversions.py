@@ -315,6 +315,19 @@ def test_typeconvert_upcast(src_dtype, dst_dtype, device):
     upcast_test(getattr(tl, src_dtype), getattr(tl, dst_dtype), *stuff, device=device)
 
 
+@pytest.mark.parametrize("BLOCK_SIZE", [128, 256])
+def test_typeconvert_ppu_e5m2_to_bf16(BLOCK_SIZE, device):
+    if not is_ppu():
+        pytest.skip("PPU E5M2 lowering")
+    bits = torch.arange(256, dtype=torch.uint8)
+    expected = bits.view(torch.float8_e5m2).float().bfloat16()
+    actual = launch_type_convert_triton(bits.to(device), tl.float8e5, tl.bfloat16, device,
+                                        BLOCK_SIZE=BLOCK_SIZE).cpu().view(torch.bfloat16)
+    torch.testing.assert_close(actual, expected, equal_nan=True, atol=0, rtol=0)
+    finite = torch.isfinite(expected)
+    torch.testing.assert_close(actual.view(torch.int16)[finite], expected.view(torch.int16)[finite])
+
+
 @pytest.mark.parametrize("src_dtype, src_type", [
     (torch.float16, tl.float16),
     (torch.bfloat16, tl.bfloat16),
