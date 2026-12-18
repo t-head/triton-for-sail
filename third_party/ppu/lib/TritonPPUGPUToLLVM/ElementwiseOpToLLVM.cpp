@@ -127,66 +127,6 @@ static const Fp8ConversionDesc Fp8E5M2_to_Fp16(bool hasNativeFP) {
   return ret;
 }
 
-static const Fp8ConversionDesc Fp8E5M2_to_Bf16(bool hasNativeFP) {
-  Fp8ConversionDesc ret;
-  if (!hasNativeFP) {
-    ret = {
-        "{                                        \n"
-        ".reg .b32 a<2>, b<2>, c<4>, d<4>, e112;  \n" // if input = 0xf1f2f3f4
-        "ppu.mov.u32 e112, 0x77800000;                \n"
-        "ppu.prmt.b32 a0, 0, $2, 0x5140;              \n" // a0 = 0xf300f400
-        "ppu.prmt.b32 a1, 0, $2, 0x7362;              \n" // a1 = 0xf100f200
-        "ppu.lop3.b32 b0, a0, 0x7fff7fff, 0, 0xc0;    \n" // b0 = a0 &
-                                                          // 0x7fff7fff
-        "ppu.lop3.b32 b1, a1, 0x7fff7fff, 0, 0xc0;    \n" // (strip sign)
-        "ppu.shr.b32  b0, b0, 3;                      \n" // b0 >>= 3
-        "ppu.shr.b32  b1, b1, 3;                      \n" // shift into bf16
-                                                          // position
-        "ppu.and.b32 c0, b0, 0xFFFF0000;              \n" // c0 = f3
-        "ppu.shl.b32 c1, b0, 16;                      \n" // c1 = f4
-        "ppu.and.b32 c2, b1, 0xFFFF0000;              \n" // c2 = f1
-        "ppu.shl.b32 c3, b1, 16;                      \n" // c3 = f2
-        "ppu.mul.f32 d0, c0, e112;                    \n" // d0 = c0 *
-                                                          // 0x77800000
-        "ppu.mul.f32 d1, c1, e112;                    \n" // d1 = c1 *
-                                                          // 0x77800000
-        "ppu.mul.f32 d2, c2, e112;                    \n" // d2 = c2 *
-                                                          // 0x77800000
-        "ppu.mul.f32 d3, c3, e112;                    \n" // d3 = c3 *
-                                                          // 0x77800000
-        "ppu.prmt.b32 b0, d0, d1, 0x3276;             \n" // b0 = 0xd3d4
-        "ppu.prmt.b32 b1, d2, d3, 0x3276;             \n" // b1 = 0xd1d2
-        "ppu.lop3.b32 $0, b0, 0x80008000, a0, 0xf8;   \n" // out0 =
-                                                          // b0|(0x80008000&a0)
-        "ppu.lop3.b32 $1, b1, 0x80008000, a1, 0xf8;   \n" // (restore sign)
-        "}",
-        32, 32, 4};
-  } else {
-    ret = {
-        "{                                       \n"
-        ".reg .b32 a<2>, b<2>;                  \n" // if input = 0xf1f2f3f4
-        ".reg .b32 e112;                        \n"
-        "ppu.mov.u32 e112, 0x77807780;              \n" // 2**112 represented as
-                                                        // bf16x2
-        "ppu.prmt.b32 a0, 0, $2, 0x5140;            \n" // a0 = 0xf300f400
-        "ppu.prmt.b32 a1, 0, $2, 0x7362;            \n" // a1 = 0xf100f200
-        "ppu.lop3.b32 b0, a0, 0x7fff7fff, 0, 0xc0;  \n" // b0 = a0 & 0x7fff7fff
-        "ppu.lop3.b32 b1, a1, 0x7fff7fff, 0, 0xc0;  \n" // (strip sign)
-        "ppu.shr.b32  b0, b0, 3;                    \n" // b0 >>= 3
-        "ppu.shr.b32  b1, b1, 3;                    \n" // shift into bf16
-                                                        // position
-        "ppu.lop3.b32 b0, b0, 0x80008000, a0, 0xf8; \n" // out0 =
-                                                        // b0|(0x80008000&a0)
-        "ppu.lop3.b32 b1, b1, 0x80008000, a1, 0xf8; \n" // (restore sign)
-        "ppu.mul.rn.bf16x2 $0, b0, e112;            \n" // b0.exp += 2**7-2**4
-        "ppu.mul.rn.bf16x2 $1, b1, e112;            \n" // exponent compensate =
-                                                        // 112
-        "}",
-        32, 32, 4};
-  }
-  return ret;
-}
-
 static const Fp8ConversionDesc Bf16_to_Fp8E5M2 = {
     "{                                       \n"
     ".reg .b16 a<2>;                         \n"
@@ -451,9 +391,6 @@ struct FpToFpOpConversion
              Fp_to_Fp8E5M2_RTNE(computeCapability, /*fromFp32=*/false)},
             {{F16TyID, F8E5M2TyID, RoundingMode::RTZ}, Fp16_to_Fp8E5M2_RTZ},
             // F8 -> BF16
-            // mul{.rnd}.bf16 and mul{.rnd}.bf16x2 requires sm_90 or higher.
-            {{F8E5M2TyID, BF16TyID, undefRounding},
-             Fp8E5M2_to_Bf16(computeCapability >= 80)},
             // cvt with .bf16.f16' requires .target sm_90 or higher
             {{F8E4M3TyID, BF16TyID, undefRounding},
              Fp8E4M3Nv_to_Bf16(computeCapability >= 89)},
@@ -559,9 +496,13 @@ struct FpToFpOpConversion
              llvm::isa<Float8E4M3FNType>(dstElementType))) ||
           roundingMode.value() == RoundingMode::RTZ)) ||
         (useSoftwareFp8 && srcElementType.isBF16());
-    bool isDstFP32 = dstElementType.isF32();
+    // E5M2 widens exactly to FP16, including infinities and NaNs. Rebiasing
+    // the exponent by multiplication would turn those into finite values.
+    bool e5m2ToBf16 =
+        isa<Float8E5M2Type>(srcElementType) && dstElementType.isBF16();
+    bool widenFromFp16 = dstElementType.isF32() || e5m2ToBf16;
     Type srcType = useFP16IntermediateSrc ? f16_ty : srcElementType;
-    Type dstType = isDstFP32 ? f16_ty : dstElementType;
+    Type dstType = widenFromFp16 ? f16_ty : dstElementType;
     auto [cvtFunc, numElements] =
         getConversionFunc(srcType, dstType, roundingMode);
     SmallVector<Value> inVals;
@@ -583,9 +524,13 @@ struct FpToFpOpConversion
     SmallVector<Value> outVals = cvtFunc(loc, rewriter, inVals);
     assert(outVals.size() == inVals.size());
     outVals.resize(std::min(numElements, operands.size()));
-    if (isDstFP32)
-      for (Value &v : outVals)
+    if (widenFromFp16) {
+      for (Value &v : outVals) {
         v = convertFp16ToFp32(loc, rewriter, v);
+        if (e5m2ToBf16)
+          v = convertFp32ToBf16(loc, rewriter, v, RoundingMode::RTNE);
+      }
+    }
     // Pack values
     return outVals;
   }
