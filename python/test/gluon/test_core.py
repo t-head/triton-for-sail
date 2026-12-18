@@ -2671,7 +2671,7 @@ def test_ppu_aiu_load(BM, BN, num_warps, dtype, order):
         aiu_lay = PPUAIUSharedLayout.get_default_for(num_warps, [BM, BN], bw, version_major=1, order=order)
         root_shape = (BM, BN)
     else:
-        aiu_lay = ppu0015.aiu.get_default_layout(num_warps, [BM, BN], bw, order=order)
+        aiu_lay = PPUAIUSharedLayout.get_default_for(num_warps, [BM, BN], bw, version_major=2, order=order)
         root_shape = aiu_lay.shape
     ttgl_dtype = ttgl.float16 if dtype == torch.float16 else ttgl.float32
 
@@ -2743,7 +2743,7 @@ def test_ppu_shared_linear_writer_reader_combinations(aiu_writer, read_rows, rea
     ppu_reader_experiment(experiment_plan)
     source = torch.arange(256, device="cuda", dtype=torch.float32).to(torch.float16).reshape(16, 16)
     output = torch.empty((read_rows, read_cols), device="cuda", dtype=torch.float16)
-    shared = ppu0015.aiu.get_default_layout(1, [16, 16], 16)
+    shared = PPUAIUSharedLayout.get_default_for(1, [16, 16], 16, version_major=2)
     root_shape = shared.shape
 
     @gluon.jit
@@ -2905,7 +2905,7 @@ def test_ppu_shared_linear_fp32_transpose(panel, operand_index, origin):
     read_rows, read_cols = (16, 8) if operand_index == 0 else (8, 16)
     source = torch.arange(rows * cols, device="cuda", dtype=torch.float32).reshape(rows, cols)
     output = torch.empty((read_rows, read_cols), device="cuda", dtype=torch.float32)
-    shared = ppu0015.aiu.get_default_layout(1, [rows, cols], 32, order=shared_order)
+    shared = PPUAIUSharedLayout.get_default_for(1, [rows, cols], 32, version_major=2, order=shared_order)
     root = shared.shape
 
     @gluon.jit
@@ -2973,7 +2973,7 @@ def test_ppu_shared_linear_slice_transpose(linear, staged, origin):
     source = torch.arange(512, device="cuda", dtype=torch.float32).to(torch.float16).reshape(16, 32)
     output = torch.empty((16, 16), device="cuda", dtype=torch.float16)
     if linear:
-        shared = ppu0015.aiu.get_default_layout(1, [16, 16], 16)
+        shared = PPUAIUSharedLayout.get_default_for(1, [16, 16], 16, version_major=2)
     else:
         shared = ttgl.SwizzledSharedLayout(8, 2, 4, [1, 0])
 
@@ -3131,8 +3131,8 @@ def test_ppu_aiu_mma_pipelined_compile(version, target, BK, fresh_triton_cache):
         aiu_b = PPUAIUSharedLayout.get_default_for(num_warps, [BK, BN], 16, version_major=1)
         root_a, root_b = [BM, BK], [BK, BN]
     else:
-        aiu_a = ppu0015.aiu.get_default_layout(num_warps, [BM, BK], 16)
-        aiu_b = ppu0015.aiu.get_default_layout(num_warps, [BK, BN], 16)
+        aiu_a = PPUAIUSharedLayout.get_default_for(num_warps, [BM, BK], 16, version_major=2)
+        aiu_b = PPUAIUSharedLayout.get_default_for(num_warps, [BK, BN], 16, version_major=2)
         root_a, root_b = aiu_a.shape, aiu_b.shape
     out_lay = default_blocked_layout([BM, BN], num_warps)
     signature = {"a_ptr": "*fp16", "b_ptr": "*fp16", "out_ptr": "*fp32"}

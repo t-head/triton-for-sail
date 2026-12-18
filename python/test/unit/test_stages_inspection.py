@@ -40,12 +40,12 @@ def test_ppu_aiu_gluon_stride_binding(order, explicit_strides, tmp_path):
     if not hasattr(libtriton, "ppu"):
         pytest.skip("Requires the PPU compiler backend")
     from triton._C.libtriton import gluon_ir, ir, ppu
-    from triton.experimental.gluon.language.ppu.ppu0015.aiu import get_default_layout
+    from triton.experimental.gluon.language.ppu import PPUAIUSharedLayout
 
     context = ir.context()
     ir.load_dialects(context)
     ppu.load_dialects(context)
-    layout = get_default_layout(1, [16, 16], 16, order=order)
+    layout = PPUAIUSharedLayout.get_default_for(1, [16, 16], 16, version_major=2, order=order)
     root = layout.shape
     bases = str(layout.offset_bases)
     source = tmp_path / "aiu-binding.mlir"

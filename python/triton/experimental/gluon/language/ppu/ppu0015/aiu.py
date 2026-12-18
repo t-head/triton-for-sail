@@ -2,10 +2,10 @@ from ..._core import _unwrap_if_constexpr, builtin
 from ..._layouts import SharedLinearLayout
 from triton.language.core import int32
 
-__all__ = ["get_default_layout", "aiu_load"]
+__all__ = ["aiu_load"]
 
 
-def get_default_layout(num_warps, shape, element_bitwidth, order=None, cga_layout=None):
+def _get_default_layout(num_warps, shape, element_bitwidth, order=None, cga_layout=None):
     from triton._C.libtriton.ppu import compute_aiu_shared_layout
 
     shape = [_unwrap_if_constexpr(s) for s in _unwrap_if_constexpr(shape)]

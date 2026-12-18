@@ -6045,19 +6045,17 @@ def ppu_aiu_shared_layout_kernel(aiu_layout: ttgl.constexpr):
 @pytest.mark.skipif(not is_ppu(), reason="PPU frontend IR requires the PPU backend")
 @pytest.mark.parametrize("target", [PPU0015_TARGET])
 def test_ppu_aiu_shared_layout(target):
-    from triton.experimental.gluon.language.ppu import ppu0015
-
-    aiu_layout = ppu0015.aiu.get_default_layout(4, [64, 64], 16)
+    aiu_layout = PPUAIUSharedLayout.get_default_for(4, [64, 64], 16, version_major=2)
     assert isinstance(aiu_layout, ttgl.SharedLinearLayout)
     assert tuple(aiu_layout.shape) == (64, 64)
-    narrow_layout = ppu0015.aiu.get_default_layout(4, [64, 16], 16)
+    narrow_layout = PPUAIUSharedLayout.get_default_for(4, [64, 16], 16, version_major=2)
     assert tuple(narrow_layout.shape) == (64, 32)
-    transposed_layout = ppu0015.aiu.get_default_layout(4, [16, 64], 16, order=[0, 1])
+    transposed_layout = PPUAIUSharedLayout.get_default_for(4, [16, 64], 16, version_major=2, order=[0, 1])
     assert tuple(transposed_layout.shape) == (32, 64)
-    with pytest.raises(ValueError, match="ppu0015.aiu.get_default_layout"):
+    # The v1 dataclass itself rejects version_major=2; the unified factory dispatches it.
+    with pytest.raises(ValueError, match="get_default_for"):
         PPUAIUSharedLayout(version_major=2, aiu_strategy=[64, 16, 1, 4, 128], order=[1, 0])
-    with pytest.raises(ValueError, match="ppu0015.aiu.get_default_layout"):
-        PPUAIUSharedLayout.get_default_for(4, [64, 64], 16, version_major=2)
+    assert isinstance(PPUAIUSharedLayout.get_default_for(4, [64, 64], 16, version_major=2), ttgl.SharedLinearLayout)
     module = run_parser(ppu_aiu_shared_layout_kernel, *make_args(aiu_layout), target=target)
     expecttest.assert_expected_inline(
         anonymize_ir(module.str_nodebug()), """\

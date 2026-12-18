@@ -105,19 +105,24 @@ class PPUAIUSharedLayout(SharedLayout):
 
         if self.version_major != 1:
             raise ValueError("PPUAIUSharedLayout only supports version_major=1; "
-                             "for version 2 use ppu0015.aiu.get_default_layout")
+                             "for version 2 use PPUAIUSharedLayout.get_default_for(version_major=2)")
 
     @staticmethod
     def get_default_for(num_warps, shape, element_bitwidth, version_major, order=None, cga_layout=None, k_offset=0):
         """
-        Build a PPUAIUSharedLayout with the AIU load strategy computed by the
-        backend (host-side ``AIULoadStrategy``).
+        Build a shared layout for PPU AIU operations.
+
+        For version_major=1 this returns a PPUAIUSharedLayout (strategy-vector
+        encoding); for version_major=2 it returns a SharedLinearLayout whose
+        ``.shape`` gives the allocation shape.
         """
 
         version_major = _unwrap_if_constexpr(version_major)
+        if version_major == 2:
+            from .ppu0015.aiu import _get_default_layout
+            return _get_default_layout(num_warps, shape, element_bitwidth, order=order, cga_layout=cga_layout)
         if version_major != 1:
-            raise ValueError("PPUAIUSharedLayout only supports version_major=1; "
-                             "for version 2 use ppu0015.aiu.get_default_layout")
+            raise ValueError(f"PPUAIUSharedLayout supports version_major=1 or 2, got {version_major}")
         shape = [_unwrap_if_constexpr(s) for s in shape]
         rank = len(shape)
         assert rank >= 2, f"AIU load requires a tile of rank >= 2, got {rank}"
