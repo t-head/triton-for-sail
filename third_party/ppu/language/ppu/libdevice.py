@@ -1469,8 +1469,8 @@ def cyl_bessel_i1(arg0, _semantic=None):
 def erf(arg0, _semantic=None):
     return core.extern_elementwise(
         "", "", [arg0], {
-            (core.dtype("fp32"), ): ("__ppu_erff", core.dtype("fp32")),
-            (core.dtype("fp64"), ): ("__ppu_erf", core.dtype("fp64")),
+            (core.dtype("fp32"), ): ("__ppumath_erf_f32", core.dtype("fp32")),
+            (core.dtype("fp64"), ): ("__ppumath_erf_f64", core.dtype("fp64")),
         }, is_pure=True, _semantic=_semantic)
 
 
@@ -1588,8 +1588,8 @@ def pow(arg0, arg1, _semantic=None):
         "", "", [arg0, arg1], {
             (core.dtype("fp32"), core.dtype("int32")): ("__ppu_powif", core.dtype("fp32")),
             (core.dtype("fp64"), core.dtype("int32")): ("__ppu_powi", core.dtype("fp64")),
-            (core.dtype("fp32"), core.dtype("fp32")): ("__ppu_powf", core.dtype("fp32")),
-            (core.dtype("fp64"), core.dtype("fp64")): ("__ppu_pow", core.dtype("fp64")),
+            (core.dtype("fp32"), core.dtype("fp32")): ("__ppumath_pow_f32", core.dtype("fp32")),
+            (core.dtype("fp64"), core.dtype("fp64")): ("__ppumath_pow_f64", core.dtype("fp64")),
         }, is_pure=True, _semantic=_semantic)
 
 
