@@ -596,8 +596,18 @@ class TritonRewriteTensorDescriptorToPointerPass
     // Save each load's AIU flag before splitting the descriptor.
     op.walk([&](triton::DescriptorLoadOp load) {
       auto descOp = load.getDesc().getDefiningOp<triton::MakeTensorDescOp>();
-      if (descOp && descOp.getIsAIU())
+      if (descOp && descOp.getIsAIU()) {
         load->setAttr(kAIUEligibilityAttr, UnitAttr::get(op.getContext()));
+        return;
+      }
+      if (isHostSideDescriptor(load.getDesc())) {
+        auto arg = cast<BlockArgument>(load.getDesc());
+        auto funcOp = cast<FunctionOpInterface>(arg.getOwner()->getParentOp());
+        auto attr = funcOp.getArgAttrOfType<IntegerAttr>(arg.getArgNumber(),
+                                                         kAIUEligibilityAttr);
+        if (attr && attr.getInt() != 0)
+          load->setAttr(kAIUEligibilityAttr, UnitAttr::get(op.getContext()));
+      }
     });
 
     mlir::ConversionTarget target(getContext());

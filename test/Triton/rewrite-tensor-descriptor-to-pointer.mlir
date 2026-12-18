@@ -211,3 +211,32 @@ module {
 
 // CHECK-LABEL: @arg_attr
 // CHECK-SAME: %arg7: i32 {tt.divisibility = 16 : i32} loc({{.*}})) {
+
+// -----
+
+module {
+  tt.func public @host_aiu_load(%arg0: !tt.tensordesc<32x32xbf16> {tt.ppu.aiu_eligible = 1 : i32}, %arg1: i32, %arg2: i32) -> tensor<32x32xbf16> {
+    %0 = tt.descriptor_load %arg0[%arg1, %arg2] : !tt.tensordesc<32x32xbf16> -> tensor<32x32xbf16>
+    tt.return %0 : tensor<32x32xbf16>
+  }
+}
+
+// CHECK-LABEL: @host_aiu_load
+// CHECK-NOT: tt.load
+// CHECK: tt.aiu_load
+// CHECK-NOT: tt.load
+// CHECK: tt.return
+
+// -----
+
+module {
+  tt.func public @host_aiu_disabled(%arg0: !tt.tensordesc<32x32xbf16> {tt.ppu.aiu_eligible = 0 : i32}, %arg1: i32, %arg2: i32) -> tensor<32x32xbf16> {
+    %0 = tt.descriptor_load %arg0[%arg1, %arg2] : !tt.tensordesc<32x32xbf16> -> tensor<32x32xbf16>
+    tt.return %0 : tensor<32x32xbf16>
+  }
+}
+
+// CHECK-LABEL: @host_aiu_disabled
+// CHECK: tt.load
+// CHECK-NOT: tt.aiu_load
+// CHECK: tt.return

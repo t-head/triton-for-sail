@@ -225,6 +225,23 @@ class PPUBackend(BaseBackend):
         super().__init__(target)
         self.binary_ext = "hgbin"
 
+    @staticmethod
+    def parse_attr(desc):
+        ret = BaseBackend.parse_attr(desc)
+        if "AIU" in desc:
+            ret += [["tt.ppu.aiu_eligible", 1]]
+        return ret
+
+    @staticmethod
+    def get_tensor_descriptor_specialization(arg):
+        if os.getenv("PPU_DISABLE_AIU_PROMOTION", "").upper() in {"ON", "1", "YES", "TRUE", "Y"}:
+            return None
+        elem_size = arg.base.dtype.itemsize
+        if (len(arg.shape) == 2 and elem_size == 2 and arg.padding == "zero" and arg.block_shape[-2] % 16 == 0
+                and arg.block_shape[-1] * elem_size >= 32 and arg.shape[-1] == arg.strides[-2]):
+            return "AIU"
+        return None
+
     def parse_options(self, opts) -> Any:
         # Enable debug mode for ConSan, so device-side assertions are not optimized out
         if "instrumentation_mode" in opts and opts["instrumentation_mode"] == "consan":
