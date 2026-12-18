@@ -5394,7 +5394,9 @@ def test_arange(start, num_ctas, device):
                                                                for dtype_str in torch_dtypes
                                                                for size in [128, 512]
                                                                for size_diff in [0, 1, 2, 3, 4]
-                                                               for other in [0, 1]])
+                                                               for other in [0, 1]] +
+                         # An aligned mask packs multiple copies of the negative fill into each word.
+                         [(dtype_str, 2048, 848, -2) for dtype_str in ["int8", "int16"]])
 @pytest.mark.parametrize("num_ctas", num_ctas_list)
 def test_masked_load(dtype_str, size, size_diff, other, num_ctas, device):
     dtype = getattr(torch, dtype_str)
