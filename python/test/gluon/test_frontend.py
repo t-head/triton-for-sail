@@ -6036,10 +6036,10 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 
 
 @gluon.jit
-def ppu_aiu_shared_layout_kernel(aiu_layout: ttgl.constexpr, root_shape: ttgl.constexpr):
+def ppu_aiu_shared_layout_kernel(aiu_layout: ttgl.constexpr):
     ttgl.allocate_shared_memory(ttgl.float16, [64, 64],
                                 PPUAIUSharedLayout(version_major=1, aiu_strategy=[64, 16, 1, 4, 4], order=[1, 0]))
-    ttgl.allocate_shared_memory(ttgl.float16, root_shape, aiu_layout)
+    ttgl.allocate_shared_memory(ttgl.float16, aiu_layout.shape, aiu_layout)
 
 
 @pytest.mark.skipif(not is_ppu(), reason="PPU frontend IR requires the PPU backend")
@@ -6047,18 +6047,18 @@ def ppu_aiu_shared_layout_kernel(aiu_layout: ttgl.constexpr, root_shape: ttgl.co
 def test_ppu_aiu_shared_layout(target):
     from triton.experimental.gluon.language.ppu import ppu0015
 
-    aiu_layout, root_shape = ppu0015.aiu.get_default_layout(4, [64, 64], 16)
+    aiu_layout = ppu0015.aiu.get_default_layout(4, [64, 64], 16)
     assert isinstance(aiu_layout, ttgl.SharedLinearLayout)
-    assert root_shape == (64, 64)
-    narrow_layout, narrow_root = ppu0015.aiu.get_default_layout(4, [64, 16], 16)
-    assert narrow_root == tuple(narrow_layout.shape) == (64, 32)
-    transposed_layout, transposed_root = ppu0015.aiu.get_default_layout(4, [16, 64], 16, order=[0, 1])
-    assert transposed_root == tuple(transposed_layout.shape) == (32, 64)
+    assert tuple(aiu_layout.shape) == (64, 64)
+    narrow_layout = ppu0015.aiu.get_default_layout(4, [64, 16], 16)
+    assert tuple(narrow_layout.shape) == (64, 32)
+    transposed_layout = ppu0015.aiu.get_default_layout(4, [16, 64], 16, order=[0, 1])
+    assert tuple(transposed_layout.shape) == (32, 64)
     with pytest.raises(ValueError, match="ppu0015.aiu.get_default_layout"):
         PPUAIUSharedLayout(version_major=2, aiu_strategy=[64, 16, 1, 4, 128], order=[1, 0])
     with pytest.raises(ValueError, match="ppu0015.aiu.get_default_layout"):
         PPUAIUSharedLayout.get_default_for(4, [64, 64], 16, version_major=2)
-    module = run_parser(ppu_aiu_shared_layout_kernel, *make_args(aiu_layout, root_shape), target=target)
+    module = run_parser(ppu_aiu_shared_layout_kernel, *make_args(aiu_layout), target=target)
     expecttest.assert_expected_inline(
         anonymize_ir(module.str_nodebug()), """\
 #shared = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [64, 16, 1, 4, 4], order = [1, 0]}>

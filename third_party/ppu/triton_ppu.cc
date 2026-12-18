@@ -214,12 +214,8 @@ void init_triton_ppu(py::module_ &m) {
             shape, elementBitWidth, layoutOrder, cgaLayout, *strategy);
         if (failed(layout))
           throw py::value_error("Unsupported PPU0015 AIU shared layout");
-        std::vector<int64_t> rootShape;
-        for (auto dim : standardOutDimNames(&ctx, shape.size()))
-          rootShape.push_back(layout->getOutDimSize(dim));
         return py::make_tuple(layout->getBases().lookup(kOffset),
-                              layout->getBases().lookup(kBlock), 128,
-                              rootShape);
+                              layout->getBases().lookup(kBlock), 128);
       });
 
   m.def("set_reflect_ftz", [](llvm::Module *mod) {

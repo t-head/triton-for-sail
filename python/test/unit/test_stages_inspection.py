@@ -45,7 +45,8 @@ def test_ppu_aiu_gluon_stride_binding(order, explicit_strides, tmp_path):
     context = ir.context()
     ir.load_dialects(context)
     ppu.load_dialects(context)
-    layout, root = get_default_layout(1, [16, 16], 16, order=order)
+    layout = get_default_layout(1, [16, 16], 16, order=order)
+    root = layout.shape
     bases = str(layout.offset_bases)
     source = tmp_path / "aiu-binding.mlir"
     source.write_text(f'''
