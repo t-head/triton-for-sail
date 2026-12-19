@@ -636,7 +636,6 @@ def PPUAIUSharedEncodingAttr :
 
   let extraClassDeclaration = extraBaseClassDeclaration # [{
     bool isPPU0010() const;
-    bool isPPU0015() const;
     LinearLayout toLinearLayout(ArrayRef<int64_t> shape) const;
   }];
   let hasCustomAssemblyFormat = 1;

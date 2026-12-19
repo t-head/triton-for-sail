@@ -38,11 +38,16 @@ void populateConvertLayoutOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                            PatternBenefit benefit,
                                            bool isFpSanInstrumented);
 
+SmallVector<unsigned> inspectSharedReaderPlan(Type source, Type target,
+                                              uint64_t affineMaskBytes,
+                                              int32_t readerPlan);
+
 void populateMemoryOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                     const TargetInfo &targetInfo,
                                     RewritePatternSet &patterns,
                                     ModuleAxisInfoAnalysis &axisInfoAnalysis,
-                                    PatternBenefit benefit);
+                                    PatternBenefit benefit,
+                                    int32_t bulkReaderPlan = 0);
 
 void populateConvertLayoutOpToLLVMOptimizedPatterns(
     LLVMTypeConverter &typeConverter, const TargetInfo &targetInfo,

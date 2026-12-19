@@ -30,6 +30,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/TypeUtilities.h"
 
+#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "TritonPPUGPUToLLVM/TIXAsmFormat.h"
 
 #include "Dialect/TritonPPUGPU/IR/Dialect.h"
@@ -553,8 +554,13 @@ struct StoreOpConversion : public ConvertOpToLLVMPattern<triton::StoreOp>,
 
 struct AsyncAIUCopyGlobalToLocalOpConversion
     : public ConvertOpToLLVMPattern<
-          triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp> {
-  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
+          triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp>,
+      public LoadStoreConversionBase {
+  AsyncAIUCopyGlobalToLocalOpConversion(
+      LLVMTypeConverter &converter, const ppu::TargetInfo &targetInfo,
+      ModuleAxisInfoAnalysis &axisAnalysisPass, PatternBenefit benefit)
+      : ConvertOpToLLVMPattern(converter, benefit),
+        LoadStoreConversionBase(targetInfo, axisAnalysisPass) {}
 
   LogicalResult
   PPUAIUV1Conversion(triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp op,
@@ -697,41 +703,59 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
   PPUAIUV2Conversion(triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp op,
                      OpAdaptor adaptor,
                      ConversionPatternRewriter &rewriter) const {
+    auto tensorType = op.getResult().getType();
+    int numWarps = ttg::lookupNumWarps(op);
+    if (numWarps <= 0 || op.getShape().size() != 2 || op.getCoord().size() != 2)
+      return op.emitOpError(
+          "PPU0015 AIU copy requires a 2D tile and a positive warp count");
+    auto strategy = LLVM::PPU::getPPU0015AIUCopyStrategy(tensorType, numWarps);
+    if (failed(strategy))
+      return op.emitOpError(
+          "PPU0015 AIU copy has unsupported physical shared root or warp "
+          "count; "
+          "expected the default 64B/128B copy layout for this tile and warp "
+          "count (32B narrow panels require a 64B root)");
+    auto order = ttg::getOrder(tensorType);
+    auto &aiuLoad = *strategy;
+
     auto loc = op.getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
-    Type llvmElemTy =
-        typeConverter->convertType(op.getResult().getType().getElementType());
-
+    Type llvmElemTy = typeConverter->convertType(tensorType.getElementType());
     auto dstMemObj = LLVM::getSharedMemoryObjectFromStruct(
         loc, adaptor.getResult(), llvmElemTy, rewriter);
+    // Possible origins need a separate proof: addition need not preserve
+    // swizzle.
+    auto [offsetMask, blockMask] =
+        LLVM::SharedMemoryObject::getMaskSpanOffsetsAndBlocks(tensorType);
+    if (offsetMask != 0 || blockMask != 0) {
+      auto offsets = dstMemObj.getOffsets();
+      auto inRootOffsets =
+          ttg::dropPipeliningDim(ArrayRef(offsets), tensorType.getEncoding());
+      // Stage indexing already moves the base, not the in-root offset.
+      if (!llvm::all_of(inRootOffsets, [](Value offset) {
+            return matchPattern(offset, m_Zero());
+          }))
+        return op.emitOpError(
+            "PPU0015 AIU copy requires a provably zero in-root logical origin; "
+            "nonzero or unknown descriptor offsets are unsupported");
+    }
+    Value dstBase = dstMemObj.getShmemAffineBase(loc, rewriter, tensorType);
     auto voidTy = void_ty(op->getContext());
 
-    auto mod = op->getParentOfType<ModuleOp>();
-    int numWarps = ttg::lookupNumWarps(op);
-    int warpSize = ttg::TritonGPUDialect::getThreadsPerWarp(mod);
     Value warpID = mlir::triton::gpu::WarpIdOp::create(
         rewriter, loc, /*omitUniformHint=*/false);
     warpID = LLVM::PPU::toUniformB32(loc, rewriter, warpID);
 
     int elementSizeInBytes =
-        op.getResult().getType().getElementType().getIntOrFloatBitWidth() / 8;
-    int totalNumElements = product(op.getResult().getType().getShape());
-    int64_t size = totalNumElements * elementSizeInBytes;
+        tensorType.getElementType().getIntOrFloatBitWidth() / 8;
     int rank = op.getCoord().size();
 
-    /* AIU splite strategy
-     */
-    auto tensorType = op.getResult().getType();
-    auto resSharedLayout =
-        cast<ttg::PPUAIUSharedEncodingAttr>(tensorType.getEncoding());
-    auto aiuLoad = resSharedLayout.getAIUStrategy();
     unsigned cubeCElems = aiuLoad[0];
     unsigned cubeWElems = aiuLoad[1];
     unsigned swizzledBytes = aiuLoad[4];
     unsigned swizzledElems = swizzledBytes / elementSizeInBytes;
+    // The checked physical layout enforces the supported narrow-panel policy.
     unsigned aiuFactor = swizzledElems / cubeCElems;
-    assert((cubeCElems == 32 / elementSizeInBytes && aiuFactor == 2) ||
-           (cubeCElems != 32 / elementSizeInBytes && aiuFactor == 1));
     unsigned cubeElems = cubeWElems * cubeCElems * aiuFactor;
 
     unsigned warpCopyC = aiuLoad[2];
@@ -744,7 +768,6 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       swizzledMode = b.i32_val(1);
     }
 
-    auto order = resSharedLayout.getOrder();
     auto tileShape = tensorType.getShape();
     size_t tRank = tileShape.size();
     unsigned tileC = tileShape[tRank - 1];
@@ -823,8 +846,7 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       Value shMemOffsetCopies = b.i32_val(CopyElemsPerCTA * copyIdx);
       Value shMemOffsetWarps = b.mul(warpID, b.i32_val(cubeElems));
       Value shMemOffset = b.add(shMemOffsetCopies, shMemOffsetWarps);
-      Value shMemPtr =
-          b.gep(elemPtrTy, llvmElemTy, dstMemObj.getBase(), shMemOffset);
+      Value shMemPtr = b.gep(elemPtrTy, llvmElemTy, dstBase, shMemOffset);
 
       if (isNeedPred) {
         operands.push_back(tixBuilderAIU.newOperand(pred, "b"));
@@ -867,48 +889,50 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     assert(op.getEvict() == triton::EvictionPolicy::NORMAL &&
            "eviction policy not supported yet.");
     auto tensorType = op.getResult().getType();
-    if (auto resSharedLayout =
-            dyn_cast<ttg::PPUAIUSharedEncodingAttr>(tensorType.getEncoding())) {
-      auto order = resSharedLayout.getOrder();
-      if (order.size() != 2 || op.getShape().size() != 2 ||
-          op.getStrides().size() != 2)
-        return op.emitError("AIU loads require a two-dimensional tensor");
-      unsigned elemBytes =
-          tensorType.getElementType().getIntOrFloatBitWidth() / 8;
-      if (elemBytes != 1 && elemBytes != 2 && elemBytes != 4)
-        return op.emitError("AIU loads require 8-, 16-, or 32-bit elements");
-      auto inner = getConstantIntValue(op.getStrides()[order[0]]);
-      auto row = getConstantIntValue(op.getStrides()[order[1]]);
-      bool invalid = inner && *inner != 1;
-      if (resSharedLayout.isPPU0010()) {
-        if (row && *row < 0)
-          invalid = true;
+    auto encoding = tensorType.getEncoding();
+    int computeCapability = targetInfo.getComputeCapability();
+    auto legacy = dyn_cast<ttg::PPUAIUSharedEncodingAttr>(encoding);
+    bool isPPU0010 = computeCapability == 80 && legacy && legacy.isPPU0010();
+    bool isPPU0015 =
+        computeCapability == 89 && isa<ttg::SharedLinearEncodingAttr>(encoding);
+    if (!isPPU0010 && !isPPU0015)
+      return rewriter.notifyMatchFailure(
+          op, "AIU copy requires SharedLinear on cc89 or PPU0010 AIU shared "
+              "encoding on cc80");
 
-        auto length = getConstantIntValue(op.getShape()[order[0]]);
-        if (row && length)
-          invalid |= *row != *length;
-      } else if (row) {
-        constexpr int64_t maxRowStrideBytes = (int64_t{1} << 40) - 1;
-        invalid |= *row <= 0 || *row > maxRowStrideBytes / elemBytes;
-      }
-      if (invalid)
-        return op.emitError(
-            resSharedLayout.isPPU0010()
-                ? "PPU0010 AIU loads require dense rows and a unit contiguous "
-                  "stride"
-                : "AIU loads require a unit contiguous stride and a positive "
-                  "row byte stride fitting in 40 bits");
-      if (resSharedLayout.isPPU0010()) {
-        return PPUAIUV1Conversion(op, adaptor, rewriter);
-      } else if (resSharedLayout.isPPU0015()) {
-        return PPUAIUV2Conversion(op, adaptor, rewriter);
-      } else {
-        assert(false && "Unsuppored AIU Load");
-      }
-    } else {
-      assert(false && "Unsupported AIU shared layout");
+    auto order = ttg::getOrder(tensorType);
+    if (order.size() != 2 || op.getShape().size() != 2 ||
+        op.getStrides().size() != 2)
+      return op.emitError("AIU loads require a two-dimensional tensor");
+    if (!tensorType.getElementType().isIntOrFloat())
+      return op.emitError("AIU loads require 8-, 16-, or 32-bit elements");
+    unsigned elemBytes =
+        tensorType.getElementType().getIntOrFloatBitWidth() / 8;
+    if (elemBytes != 1 && elemBytes != 2 && elemBytes != 4)
+      return op.emitError("AIU loads require 8-, 16-, or 32-bit elements");
+    auto inner = getConstantIntValue(op.getStrides()[order[0]]);
+    auto row = getConstantIntValue(op.getStrides()[order[1]]);
+    bool invalid = inner && *inner != 1;
+    if (isPPU0010) {
+      if (row && *row < 0)
+        invalid = true;
+      auto length = getConstantIntValue(op.getShape()[order[0]]);
+      if (row && length)
+        invalid |= *row != *length;
+    } else if (row) {
+      constexpr int64_t maxRowStrideBytes = (int64_t{1} << 40) - 1;
+      invalid |= *row <= 0 || *row > maxRowStrideBytes / elemBytes;
     }
-    return failure();
+    if (invalid)
+      return op.emitError(
+          isPPU0010
+              ? "PPU0010 AIU loads require dense rows and a unit contiguous "
+                "stride"
+              : "AIU loads require a unit contiguous stride and a positive "
+                "row byte stride fitting in 40 bits");
+    if (isPPU0010)
+      return PPUAIUV1Conversion(op, adaptor, rewriter);
+    return PPUAIUV2Conversion(op, adaptor, rewriter);
   }
 };
 
@@ -1553,7 +1577,8 @@ void mlir::triton::ppu::populateLoadStoreOpToLLVMPatterns(
                                       axisInfoAnalysis, benefit);
   patterns.add<LoadOpConversion, StoreOpConversion>(
       typeConverter, targetInfo, computeCapability, axisInfoAnalysis, benefit);
-  patterns.add<AsyncAIUCopyGlobalToLocalOpConversion>(typeConverter, benefit);
+  patterns.add<AsyncAIUCopyGlobalToLocalOpConversion>(
+      typeConverter, targetInfo, axisInfoAnalysis, benefit);
   patterns.add<AsyncCommitGroupOpConversion, AsyncWaitOpConversion>(
       typeConverter, benefit);
 }

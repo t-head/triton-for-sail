@@ -76,7 +76,7 @@ LogicalResult lowerLdStMatrix(
     SmallVector<Value> &vals, // Input for stmatrix, output for ldmatrix
     Value smemBase, Value affineOffset, uint64_t maskSpanAffineOffset,
     Type llvmElemTy, ConversionPatternRewriter &rewriter,
-    const mlir::triton::ppu::TargetInfo &targetInfo);
+    const mlir::triton::ppu::TargetInfo &targetInfo, bool nativePPU = false);
 
 // Return true if the src and dst layout match.
 bool matchMmaV1AndDotOperandLayout(RankedTensorType srcTy,

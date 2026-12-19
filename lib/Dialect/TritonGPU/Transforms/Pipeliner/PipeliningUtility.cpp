@@ -420,7 +420,10 @@ Value mlir::triton::createAlloc(Operation *insertBefore, RankedTensorType ty,
   OpBuilder builder(insertBefore);
   Attribute sharedMemorySpace =
       ttg::SharedMemorySpaceAttr::get(insertBefore->getContext());
-  SmallVector<int64_t> bufferShape(ty.getShape().begin(), ty.getShape().end());
+  SmallVector<int64_t> bufferShape(ty.getShape());
+  if (auto linear = dyn_cast<ttg::SharedLinearEncodingAttr>(sharedEnc))
+    bufferShape =
+        llvm::to_vector_of<int64_t>(linear.getLinearLayout().getOutDimSizes());
   bufferShape.insert(bufferShape.begin(), distance);
   Type memdescType = ttg::MemDescType::get(bufferShape, ty.getElementType(),
                                            sharedEnc, sharedMemorySpace,
@@ -437,6 +440,8 @@ bool mlir::triton::isAIULoad(Operation *op) { return isa<tt::AIULoadOp>(op); }
 bool mlir::triton::canPipelineTMALoad(Operation *op) {
   auto tensorTy = cast<RankedTensorType>(op->getResultTypes()[0]);
   auto sharedEncoding = getSharedEncoding(op);
+  if (!sharedEncoding)
+    return false;
   int64_t stageSizeInBits =
       ttg::getAllocationElems(sharedEncoding, tensorTy.getShape()) *
       tensorTy.getElementTypeBitWidth();
@@ -449,6 +454,8 @@ bool mlir::triton::canBeAsyncLoad(Operation *op) {
   }
   assert(isa<tt::LoadOp>(op));
   ttg::SharedEncodingTrait sharedEncoding = mlir::triton::getSharedEncoding(op);
+  if (!sharedEncoding)
+    return false;
   // Do not create async loads for small loads (cp.async requires at least 4
   // bytes)
   int copyVecBytes = mlir::triton::getCopyVecBytes(
@@ -507,6 +514,12 @@ void mlir::triton::combineRedundantWaitOps(
 
 ttg::MemDescType mlir::triton::getBufferViewType(ttg::MemDescType allocTy,
                                                  bool mutableMemory) {
+  if (auto linear =
+          dyn_cast<ttg::SharedLinearEncodingAttr>(allocTy.getEncoding())) {
+    SmallVector<int64_t> rootShape(linear.getLinearLayout().getOutDimSizes());
+    return ttg::MemDescType::get(rootShape, allocTy.getElementType(), linear,
+                                 allocTy.getMemorySpace(), mutableMemory);
+  }
   return ttg::MemDescType::get(allocTy.getShape().drop_front(),
                                allocTy.getElementType(), allocTy.getEncoding(),
                                allocTy.getMemorySpace(), mutableMemory,
@@ -516,8 +529,11 @@ ttg::MemDescType mlir::triton::getBufferViewType(ttg::MemDescType allocTy,
 ttg::MemDescType
 mlir::triton::getMultiBufferedType(ttg::MemDescType memDescType,
                                    int32_t depth) {
-  auto shape = memDescType.getShape();
-  SmallVector<int64_t> bufferShape(shape.begin(), shape.end());
+  SmallVector<int64_t> bufferShape(memDescType.getShape());
+  if (auto linear =
+          dyn_cast<ttg::SharedLinearEncodingAttr>(memDescType.getEncoding()))
+    bufferShape =
+        llvm::to_vector_of<int64_t>(linear.getLinearLayout().getOutDimSizes());
   bufferShape.insert(bufferShape.begin(), depth);
   return ttg::MemDescType::get(
       bufferShape, memDescType.getElementType(), memDescType.getEncoding(),
@@ -533,8 +549,29 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(RankedTensorType ty) {
 }
 
 ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
+  auto mod = op->getParentOfType<ModuleOp>();
+  auto target =
+      mod ? mod->getAttrOfType<StringAttr>(ttg::AttrTargetName) : StringAttr();
+  bool isPPU0015 = target && target.getValue() == "ppu:89";
+  auto normalize =
+      [&](ttg::SharedEncodingTrait enc,
+          ArrayRef<int64_t> rootShape) -> ttg::SharedEncodingTrait {
+    if (!isPPU0015 || !enc || isa<ttg::SharedLinearEncodingAttr>(enc) ||
+        ttg::isPaddedEncoding(enc))
+      return enc;
+    if (!isa<ttg::SwizzledSharedEncodingAttr>(enc)) {
+      op->emitError("unsupported PPU0015 shared-memory encoding");
+      return {};
+    }
+    return ttg::SharedLinearEncodingAttr::get(
+        op->getContext(),
+        ttg::toLinearLayout(ttg::dropPipeliningDim(rootShape, enc), enc),
+        enc.getAlignment());
+  };
+
   // Try to use local alloc encoding if possible.
   ttg::SharedEncodingTrait localAllocEnc;
+  SmallVector<int64_t> localAllocShape;
   if (llvm::any_of(op->getUsers(), [&](Operation *user) {
         return isa<ttg::LocalAllocOp>(user);
       })) {
@@ -546,6 +583,7 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
           localAlloc.getType().getEncoding());
       if (!localAllocEnc) {
         localAllocEnc = enc;
+        localAllocShape = llvm::to_vector(localAlloc.getType().getAllocShape());
       }
       if (enc != localAllocEnc) {
         // Some users have different encoding than others.
@@ -563,13 +601,27 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
   auto order = ttg::getOrder(ty);
   if (auto load = dyn_cast<tt::DescriptorLoadLikeOpInterface>(op)) {
     // TMA encoding is set on the descriptor type
-    return ttng::getEncodingFromDescriptor(op, ty, load.getDesc());
+    return normalize(ttng::getEncodingFromDescriptor(op, ty, load.getDesc()),
+                     ty.getShape());
   }
 
   if (isAIULoad(op)) {
     auto aiuLoadOp = cast<tt::AIULoadOp>(op);
     auto aiuOrder = llvm::to_vector_of<unsigned>(aiuLoadOp.getOrder());
     int numWarps = ttg::lookupNumWarps(op);
+    if (isPPU0015) {
+      auto encoding =
+          LLVM::PPU::getPPU0015SharedEncoding(ty, numWarps, aiuOrder);
+      if (failed(encoding)) {
+        op->emitError("unsupported PPU0015 AIU shared-memory layout");
+        return {};
+      }
+      return *encoding;
+    }
+    if (!target || target.getValue() != "ppu:80") {
+      op->emitError("AIU load requires target ppu:80 or ppu:89");
+      return {};
+    }
     auto tileShape = ty.getShape();
     size_t rank = tileShape.size();
     auto elemBytes = ty.getElementTypeBitWidth() / 8;
@@ -579,26 +631,22 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
       tileC = tileShape[rank - 2];
       tileW = tileShape[rank - 1];
     }
-    auto mod = op->getParentOfType<ModuleOp>();
-    assert(mod && "Parent ModuleOp not found for AIULoadOp");
-    auto computeCapability = getPPUComputeCapability(mod);
-    unsigned version = (computeCapability == 80) ? 1 : 2;
-    auto aiuLoad = mlir::LLVM::PPU::AIULoadStrategy(numWarps, tileW, tileC,
-                                                    elemBytes, version);
+    auto aiuLoad =
+        mlir::LLVM::PPU::AIULoadStrategy(numWarps, tileW, tileC, elemBytes, 1);
     if (failed(aiuLoad)) {
-      op->emitError() << "unsupported AIU load tile for PPU AIU version "
-                      << version << ": channel width is " << tileC * elemBytes
+      op->emitError() << "unsupported AIU load tile for PPU AIU version 1"
+                      << ": channel width is " << tileC * elemBytes
                       << " bytes and contiguous width is " << tileW
                       << " elements";
       return {};
     }
 
-    return ttg::PPUAIUSharedEncodingAttr::get(ty.getContext(), version,
-                                              *aiuLoad, aiuOrder, cgaLayout);
+    return ttg::PPUAIUSharedEncodingAttr::get(ty.getContext(), 1, *aiuLoad,
+                                              aiuOrder, cgaLayout);
   }
 
   if (localAllocEnc)
-    return localAllocEnc;
+    return normalize(localAllocEnc, localAllocShape);
 
   // Try to use dot encoding if possible.
   bool incompatible = false;
@@ -607,11 +655,12 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
           .value_or(nullptr);
 
   if (localAllocEnc)
-    return localAllocEnc;
+    return normalize(localAllocEnc, ty.getShape());
 
   // Use generic layout. This won't be optimal for 2D tensors.
-  return ttg::SwizzledSharedEncodingAttr::get(ty.getContext(), 1, 1, 1, order,
-                                              cgaLayout);
+  return normalize(ttg::SwizzledSharedEncodingAttr::get(ty.getContext(), 1, 1,
+                                                        1, order, cgaLayout),
+                   ty.getShape());
 }
 
 int mlir::triton::getNumStagesOrDefault(scf::ForOp forOp,

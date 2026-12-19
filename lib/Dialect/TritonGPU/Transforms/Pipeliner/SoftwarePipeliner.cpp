@@ -142,10 +142,8 @@ needsAIUEpiloguePeeling(scf::ForOp loop,
     if (!copy || stage == maxStage)
       continue;
     // Transpose can move the contiguous dimension; use the layout order.
-    auto encoding = cast<PPUAIUSharedEncodingAttr>(
-        copy.getResult().getType().getEncoding());
-    auto delta =
-        getAIUOffsetDelta(copy.getCoord()[encoding.getOrder().front()], loop);
+    auto order = getOrder(copy.getResult().getType());
+    auto delta = getAIUOffsetDelta(copy.getCoord()[order.front()], loop);
     // Keep the default pipeline when the coordinate change is unknown.
     if (delta && *delta < 0)
       return true;

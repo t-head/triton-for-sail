@@ -51,6 +51,12 @@ def TritonPPUAIULoweringPass : Pass<"tritonppu-aiu-lowering", "mlir::ModuleOp"> 
                            "mlir::triton::TritonDialect"];
 }
 
+def TritonPPUGPUCanonicalizeSharedLayouts : Pass<"tritonppugpu-canonicalize-shared-layouts", "mlir::ModuleOp"> {
+  let summary = "Materialize PPU0015 shared memory with physical linear layouts";
+  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::TritonDialect"];
+}
+
 def TritonPPUGPUReorderInstructions: Pass<"tritonppugpu-reorder-instructions", "mlir::ModuleOp"> {
   let summary = "Reorder instructions";
 

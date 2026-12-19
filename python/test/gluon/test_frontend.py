@@ -295,6 +295,37 @@ def test_convert_layout_not_trivial(target):
 
 
 @gluon.jit
+def shared_load_default_kernel():
+    layout: ttgl.constexpr = ttgl.BlockedLayout([1], [32], [4], [0])
+    value = ttgl.full([128], 0, ttgl.int32, layout)
+    mem = ttgl.allocate_shared_memory(ttgl.int32, [128], ttgl.SwizzledSharedLayout(1, 1, 1, [0]), value)
+    first = mem.load(layout)
+    second = mem.load(layout)
+    return first, second
+
+
+@pytest.mark.parametrize("target", ALL_TARGETS)
+def test_shared_load_default(target):
+    mod = run_parser(shared_load_default_kernel, target=target)
+    text = mod.str_nodebug()
+    assert text.count("ttg.local_load") == 2
+    assert "ppu.bulk_reader_plan" not in text
+
+
+@gluon.jit
+def shared_load_reader_plan_keyword_kernel():
+    layout: ttgl.constexpr = ttgl.BlockedLayout([1], [32], [4], [0])
+    mem = ttgl.allocate_shared_memory(ttgl.int32, [128], ttgl.SwizzledSharedLayout(1, 1, 1, [0]))
+    return mem.load(layout, reader_plan=1)
+
+
+@pytest.mark.parametrize("target", ALL_TARGETS)
+def test_shared_load_reader_plan_keyword_removed(target):
+    with pytest.raises(CompilationError, match="unexpected keyword argument 'reader_plan'"):
+        run_parser(shared_load_reader_plan_keyword_kernel, target=target)
+
+
+@gluon.jit
 def shared_memory_kernel(XBLOCK: ttgl.constexpr, YBLOCK: ttgl.constexpr, layout_a: ttgl.constexpr,
                          layout_b: ttgl.constexpr, smem_layout: ttgl.constexpr):
     unused = ttgl.allocate_shared_memory(ttgl.int32, [XBLOCK, YBLOCK], smem_layout)
@@ -6005,22 +6036,36 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 
 
 @gluon.jit
-def ppu_aiu_shared_layout_kernel():
+def ppu_aiu_shared_layout_kernel(aiu_layout: ttgl.constexpr):
     ttgl.allocate_shared_memory(ttgl.float16, [64, 64],
-                                PPUAIUSharedLayout(version_major=2, aiu_strategy=[1, 1, 1, 1], order=[1, 0]))
+                                PPUAIUSharedLayout(version_major=1, aiu_strategy=[64, 16, 1, 4, 4], order=[1, 0]))
+    ttgl.allocate_shared_memory(ttgl.float16, aiu_layout.shape, aiu_layout)
 
 
 @pytest.mark.skipif(not is_ppu(), reason="PPU frontend IR requires the PPU backend")
 @pytest.mark.parametrize("target", [PPU0015_TARGET])
 def test_ppu_aiu_shared_layout(target):
-    module = run_parser(ppu_aiu_shared_layout_kernel, target=target)
+    aiu_layout = PPUAIUSharedLayout.get_default_for(4, [64, 64], 16, version_major=2)
+    assert isinstance(aiu_layout, ttgl.SharedLinearLayout)
+    assert tuple(aiu_layout.shape) == (64, 64)
+    narrow_layout = PPUAIUSharedLayout.get_default_for(4, [64, 16], 16, version_major=2)
+    assert tuple(narrow_layout.shape) == (64, 32)
+    transposed_layout = PPUAIUSharedLayout.get_default_for(4, [16, 64], 16, version_major=2, order=[0, 1])
+    assert tuple(transposed_layout.shape) == (32, 64)
+    # The v1 dataclass itself rejects version_major=2; the unified factory dispatches it.
+    with pytest.raises(ValueError, match="get_default_for"):
+        PPUAIUSharedLayout(version_major=2, aiu_strategy=[64, 16, 1, 4, 128], order=[1, 0])
+    assert isinstance(PPUAIUSharedLayout.get_default_for(4, [64, 64], 16, version_major=2), ttgl.SharedLinearLayout)
+    module = run_parser(ppu_aiu_shared_layout_kernel, *make_args(aiu_layout), target=target)
     expecttest.assert_expected_inline(
         anonymize_ir(module.str_nodebug()), """\
-#shared = #ttg.ppu_aiu_shared<{versionMajor = 2, AIUStrategy = [1, 1, 1, 1], order = [1, 0]}>
+#shared = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [64, 16, 1, 4, 4], order = [1, 0]}>
+#shared1 = #ttg.shared_linear<{offset = [[0, 1], [0, 2], [0, 4], [0, 8], [0, 16], [0, 32], [1, 8], [2, 16], [4, 32], [8, 0], [16, 0], [32, 0]]}, alignment = 128>
 #smem = #ttg.shared_memory
 module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "...", "ttg.threads-per-warp" = 32 : i32} {
   tt.func public @ppu_aiu_shared_layout_kernel() attributes {noinline = false} {
     %0 = ttg.local_alloc : () -> !ttg.memdesc<64x64xf16, #shared, #smem, mutable>
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<64x64xf16, #shared1, #smem, mutable>
     tt.return
   }
 }
