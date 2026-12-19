@@ -378,19 +378,12 @@ LogicalResult lowerLdStMatrix(
   auto [nAdditive, permStrides] = actionAdditiveStrides(
       reps, addrLayout, maskSpanAffineOffset, /*maskSpanBlocks=*/0,
       fullTileVec.getInDimSize(kReg));
+  reps = permStrides.apply(reps);
   if (isStore) {
-    reps = permStrides.apply(reps);
     vals = permStrides.apply(vals);
+  } else {
+    accPermReg = accPermReg.leftCompose(permStrides);
   }
-  // For loads we deliberately keep `reps` in register order and do NOT fold
-  // permStrides into accPermReg. Each ldmatrix packet is then emitted at its
-  // own constant offset (regBase ^ reps[i]) in register order, instead of
-  // being grouped into additive runs. Grouping reorders the issue sequence so
-  // that all packets of one additive run are emitted before the next; the
-  // backend then splits them into separate batches and reuses the first
-  // batch's registers for the second (WAR), serialising the waits. Emitting
-  // every packet as an independent constant offset from the shared base keeps
-  // them all in flight and lets the backend schedule batched waits.
 
   // Validate the complete native packet before emitting even address IR.
   auto elemsPerInstr = fullTileVec.getInDimSize(kReg);
@@ -451,18 +444,11 @@ LogicalResult lowerLdStMatrix(
 
   // Elements per op
   auto vecTy = vec_ty(llvmElemTy, elemsPerVec);
-  // Loads: fold the accumulated register permutation into reps so packets are
-  // emitted directly in target register order, each at an independent constant
-  // offset from the shared base (no WAR register reuse, no post-emission value
-  // shuffle). Stores keep the additive-run grouping (nAdditive).
-  if (!isStore)
-    reps = accPermReg.apply(reps);
-  const int groupElems = isStore ? nAdditive : elemsPerInstr;
-  for (int i = 0; i < cvt.getInDimSize(kReg); i += groupElems) {
+  for (int i = 0; i < cvt.getInDimSize(kReg); i += nAdditive) {
     auto regIdx = reps.apply({{kReg, i}, {kLane, 0}, {kWarp, 0}})[0].second;
     auto regIdxI8 = regIdx * (bitwidth / 8);
     Value offset = b.xor_(regBase, b.i32_val(regIdxI8));
-    for (int i2 = 0; i2 < groupElems; i2 += elemsPerInstr) {
+    for (int i2 = 0; i2 < nAdditive; i2 += elemsPerInstr) {
       // all these constants will go as immediate values to LDSM/STSM
       auto regIdxAdd =
           reps.apply({{kReg, i2}, {kLane, 0}, {kWarp, 0}})[0].second;
@@ -525,9 +511,9 @@ LogicalResult lowerLdStMatrix(
     }
   }
   if (!isStore) {
-    // reps was pre-permuted by accPermReg, so vals already land in target
-    // register order; no inverse shuffle is needed.
+    // apply all the inverse permutations in the reverse order
     assert(vals.size() == cvt.getInDimSize(kReg));
+    vals = accPermReg.inverse().apply(vals);
   }
   return success();
 }
