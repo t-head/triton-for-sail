@@ -283,18 +283,8 @@ private:
 
     if (auto aiuEnc = dyn_cast<triton::gpu::PPUAIUSharedEncodingAttr>(
             allocType.getEncoding())) {
-      if (aiuEnc.isPPU0015()) {
-        auto aiuLoad = aiuEnc.getAIUStrategy();
-        unsigned cubeC = aiuLoad[0];
-        unsigned swizzledBytes = aiuLoad[4];
-        unsigned elemBytes = allocType.getElementTypeBitWidth() / 8;
-        if ((elemBytes == 2 && cubeC == 16) ||
-            (elemBytes == 1 && cubeC == 32)) {
-          unsigned swizzledElems = swizzledBytes / elemBytes;
-          bytes *= swizzledElems / cubeC;
-        }
-      }
-      alignment = std::max<int32_t>(alignment, 128);
+      if (aiuEnc.isPPU0010())
+        alignment = std::max<int32_t>(alignment, 128);
     }
 
     Value allocResult = op->getResult(0);

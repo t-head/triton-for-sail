@@ -184,7 +184,8 @@ Value Prefetcher::generatePrefetch(Value v, unsigned opIdx, bool isPrologue,
     offset[kIdx] = *offsetK;
 
   auto memEnc = type.getEncoding();
-  if (auto aiuEnc = dyn_cast<PPUAIUSharedEncodingAttr>(memEnc)) {
+  if (auto aiuEnc = dyn_cast<PPUAIUSharedEncodingAttr>(memEnc);
+      aiuEnc && aiuEnc.isPPU0010()) {
     memEnc = PPUAIUSharedEncodingAttr::get(
         type.getContext(), aiuEnc.getVersionMajor(), aiuEnc.getAIUStrategy(),
         aiuEnc.getOrder(), aiuEnc.getCGALayout(), offsetK.value_or(0));

@@ -171,10 +171,12 @@ LogicalResult lowerLdStMatrix(
     SmallVector<Value> &vals, // Input for stmatrix, output for ldmatrix
     Value smemBase, Value affineOffset, uint64_t maskSpanAffineOffset,
     Type llvmElemTy, ConversionPatternRewriter &rewriter,
-    const ::triton::ppu::TargetInfo &targetInfo) {
+    const ::triton::ppu::TargetInfo &targetInfo, bool nativePPU) {
   // Lower load via ldmatrix, store via stmatrix
 
   bool isStore = !vals.empty();
+  if (nativePPU && (isStore || targetInfo.getComputeCapability() != 89))
+    return failure();
   if (isStore && !targetInfo.supportStMatrix())
     return failure();
   if (!isStore && !targetInfo.supportLdMatrix())
@@ -201,6 +203,26 @@ LogicalResult lowerLdStMatrix(
   // Inter block stmatrix is not supported
   if (cvt.hasInDim(kBlock))
     return failure();
+
+  // Native PPU0015 only has m8n8.b16 primitives. Non-transposed loads
+  // may reinterpret a word of 8/16/32-bit elements; transposed loads
+  // require actual 16-bit elements. Check the planner's dimensions before
+  // constructing permutations, without excluding broadcast lane bases.
+  if (nativePPU) {
+    auto baseTy = dyn_cast<LLVM::LLVMPointerType>(smemBase.getType());
+    if (!isa<IntegerType, FloatType>(llvmElemTy) ||
+        (bitwidth != 8 && bitwidth != 16 && bitwidth != 32) ||
+        (transpose && bitwidth != 16) || !baseTy ||
+        baseTy.getAddressSpace() != 3 ||
+        !affineOffset.getType().isInteger(32) || cvt.getNumInDims() != 3 ||
+        !cvt.hasInDim(kReg) || !cvt.hasInDim(kLane) || !cvt.hasInDim(kWarp) ||
+        *cvt.getInDimNames().begin() != kReg || cvt.getInDimSize(kLane) != 32 ||
+        cvt.getNumOutDims() != 1 || !cvt.hasOutDim(kOffset))
+      return failure();
+    if (cvt.getInDimSize(kReg) < 32 / bitwidth ||
+        cvt.getOutDimSize(kOffset) < (transpose ? 8 : 128 / bitwidth))
+      return failure();
+  }
 
   // Map onto offsets (contiguous part) and addr (non-contiguous part)
   LinearLayout fullTile;
@@ -310,7 +332,11 @@ LogicalResult lowerLdStMatrix(
 
   // If we are lowering a subslice, the subslice offsets shall not touch the
   // contiguous part of the tile
-  if (maskSpanAffineOffset & (tile.getOutDimSizeLog2(kOffset) - 1)) {
+  // Native row alignment needs the mask of offset bits, not log2(size).
+  // Preserve the existing NVVM/store check for callers that do not opt in.
+  auto tileOffsetMask = nativePPU ? tile.getOutDimSize(kOffset) - 1
+                                  : tile.getOutDimSizeLog2(kOffset) - 1;
+  if (maskSpanAffineOffset & tileOffsetMask) {
     return failure();
   }
 
@@ -319,6 +345,8 @@ LogicalResult lowerLdStMatrix(
   // vectorisation for all the instructions (even the weird ldmatrix.b8)
   auto vec = std::min<int32_t>(128 / bitwidth, reps.getInDimSize(kReg)) /
              regsPerCoreTile;
+  if (nativePPU && (vec != 1 && vec != 2 && vec != 4))
+    return failure();
   assert(vec == 1 || vec == 2 || vec == 4);
   auto fullTileVec = fullTile * LinearLayout::identity1D(vec, kReg, kAddr);
   // just add warps as compose belowe requires the dimensions of both layouts to
@@ -328,6 +356,9 @@ LogicalResult lowerLdStMatrix(
   // addrToOffset gives us a map from kAddr into kOffset, which is the map of
   // the addresses each lane should hold
   auto addrToOffset = fullTileVec.invert().compose(reps);
+  if (nativePPU &&
+      addrToOffset.getInDimSizeLog2(kAddr) != 3 + llvm::Log2_32(vec))
+    return failure();
   // sanity check
   assert(addrToOffset.getInDimSizeLog2(kAddr) >= 3 &&
          addrToOffset.getInDimSizeLog2(kAddr) <= 5);
@@ -352,6 +383,27 @@ LogicalResult lowerLdStMatrix(
     vals = permStrides.apply(vals);
   } else {
     accPermReg = accPermReg.leftCompose(permStrides);
+  }
+
+  // Validate the complete native packet before emitting even address IR.
+  auto elemsPerInstr = fullTileVec.getInDimSize(kReg);
+  auto elemsPerVec = 32 / bitwidth;
+  if (nativePPU) {
+    unsigned nVecs = elemsPerInstr / elemsPerVec;
+    if (regsPerCoreTile * bitwidth != 32 ||
+        fullTile.getOutDimSize(kAddr) != 8 ||
+        fullTile.getOutDimSize(kOffset) * bitwidth != 128 ||
+        elemsPerInstr % elemsPerVec != 0 || nVecs != vec ||
+        (nVecs != 1 && nVecs != 2 && nVecs != 4) || nAdditive < elemsPerInstr ||
+        nAdditive % elemsPerInstr != 0 ||
+        cvt.getInDimSize(kReg) % nAdditive != 0)
+      return failure();
+    // The caller supplies the same aligned base as for NVVM. Every planned
+    // relative row address must preserve its 16-byte alignment.
+    if ((getOutputBasisMask(addrLayout, {kLane, kWarp}, kOffset) &
+         tileOffsetMask) ||
+        (getOutputBasisMask(reps, {kReg}, kOffset) & tileOffsetMask))
+      return failure();
   }
 
   // TIX expects the address increments to be done in bytes
@@ -391,8 +443,6 @@ LogicalResult lowerLdStMatrix(
   auto shape = NVVM::LdStMatrixShapeAttr::get(ctx, m, n);
 
   // Elements per op
-  auto elemsPerInstr = fullTileVec.getInDimSize(kReg);
-  auto elemsPerVec = 32 / bitwidth;
   auto vecTy = vec_ty(llvmElemTy, elemsPerVec);
   for (int i = 0; i < cvt.getInDimSize(kReg); i += nAdditive) {
     auto regIdx = reps.apply({{kReg, i}, {kLane, 0}, {kWarp, 0}})[0].second;
@@ -428,10 +478,26 @@ LogicalResult lowerLdStMatrix(
                 ? i32_ty
                 : static_cast<Type>(LLVM::LLVMStructType::getLiteral(
                       ctx, SmallVector<Type>(numLdMatrix, i32_ty)));
-        auto res = NVVM::LdMatrixOp::create(rewriter, loc, ldResultTy, vecAddr,
-                                            vec, layout, shape, eltType)
-                       .getResult();
-        // Extract result into srcVals
+        Value res;
+        if (nativePPU) {
+          ::triton::ppu::TIXBuilder builder;
+          auto outputs = builder.newListOperand(numLdMatrix, "=r");
+          auto address =
+              builder.newAddrOperand(b.ptrtoint(i32_ty, vecAddr), "r");
+          auto &ldmatrix = builder.create("ppu.ldmatrix.sync.aligned.m8n8")
+                               ->o("x" + std::to_string(numLdMatrix))
+                               .o("shared")
+                               .o("trans", transpose)
+                               .o("b16");
+          ldmatrix(outputs, address);
+          res = builder.launch(rewriter, loc, ldResultTy);
+        } else {
+          res = NVVM::LdMatrixOp::create(rewriter, loc, ldResultTy, vecAddr,
+                                         vec, layout, shape, eltType)
+                    .getResult();
+        }
+        // Extract native words in natural order before undoing register
+        // permutations; the NVVM path retains its existing extraction.
         for (int j = 0; j < elemsPerInstr / elemsPerVec; j++) {
           Value output = elemsPerInstr == elemsPerVec
                              ? res

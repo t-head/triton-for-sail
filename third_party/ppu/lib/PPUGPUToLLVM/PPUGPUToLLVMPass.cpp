@@ -439,8 +439,18 @@ ppugpu::rewriteAsTixAsm(Operation *op, PatternRewriter &rewriter,
   tixInstr(outputsAndOperands, /*onlyAttachMLIRArgs=*/true);
   auto retTy =
       op->getNumResults() == 0 ? void_ty(ctx) : op->getResult(0).getType();
-  auto res = tixBuilder.launch(rewriter, loc, retTy,
+  auto resultStruct = dyn_cast<LLVM::LLVMStructType>(retTy);
+  bool scalarResult = resultStruct && resultStruct.getBody().size() == 1 &&
+                      outputConstraints.size() == 1;
+  // LLVM inline asm requires a scalar type for a single output constraint.
+  auto asmTy = scalarResult ? resultStruct.getBody().front() : retTy;
+  auto res = tixBuilder.launch(rewriter, loc, asmTy,
                                /*hasSideEffects*/ hasSideEffects);
+  if (scalarResult) {
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    auto packed = LLVM::UndefOp::create(rewriter, loc, retTy);
+    res = b.insert_val(retTy, packed, res, 0);
+  }
   if (op->getNumResults() == 0) {
     rewriter.eraseOp(op);
   } else {

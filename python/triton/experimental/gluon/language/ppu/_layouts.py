@@ -86,7 +86,7 @@ class PPUAIUSharedLayout(SharedLayout):
     Represents a shared memory layout suitable for PPU AIU operations.
 
     Args:
-        version_major (int): AIU generation, 1 = PPU0010, 2 = PPU0015.
+        version_major (int): AIU generation, must be 1 (PPU0010).
         aiu_strategy (List[int]): AIU load strategy vector computed from the
             tile shape / element width (see ``AIUUtility.h`` for more).
         order (List[int]): Memory order, fastest-varying dim first.
@@ -96,7 +96,6 @@ class PPUAIUSharedLayout(SharedLayout):
     Current supported versions:
 
     - 1: PPU0010
-    - 2: PPU0015
 
     """
     version_major: int
@@ -112,18 +111,26 @@ class PPUAIUSharedLayout(SharedLayout):
         super().__setattr__("cga_layout", _unwrap_if_constexpr(self.cga_layout))
         super().__setattr__("k_offset", _unwrap_if_constexpr(self.k_offset))
 
-
-        assert self.version_major in (1, 2), \
-            f"PPUAIUSharedLayout version_major must be 1 or 2, got {self.version_major}"
+        if self.version_major != 1:
+            raise ValueError("PPUAIUSharedLayout only supports version_major=1; "
+                             "for version 2 use PPUAIUSharedLayout.get_default_for(version_major=2)")
 
     @staticmethod
     @constexpr_function
     def get_default_for(num_warps, shape, element_bitwidth, version_major, order=None, cga_layout=None, k_offset=0):
         """
-        Build a PPUAIUSharedLayout with the AIU load strategy computed by the
-        backend (host-side ``AIULoadStrategy``).
+        Build a shared layout for PPU AIU operations.
+
+        For version_major=1 this returns a PPUAIUSharedLayout (strategy-vector
+        encoding); for version_major=2 it returns a SharedLinearLayout whose
+        ``.shape`` gives the allocation shape.
         """
 
+        if version_major == 2:
+            from .ppu0015.aiu import _get_default_layout
+            return _get_default_layout(num_warps, shape, element_bitwidth, order=order, cga_layout=cga_layout)
+        if version_major != 1:
+            raise ValueError(f"PPUAIUSharedLayout supports version_major=1 or 2, got {version_major}")
         rank = len(shape)
         assert rank >= 2, f"AIU load requires a tile of rank >= 2, got {rank}"
         if order is None:

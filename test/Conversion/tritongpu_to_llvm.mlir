@@ -765,15 +765,12 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32} {
   // CHECK-LABEL: rank_reducing_subview
   tt.func @rank_reducing_subview() {
     // CHECK: llvm.mlir.addressof @global_smem
-    // CHECK: llvm.mlir.constant(1536 : i32) : i32
-    // CHECK-NEXT: llvm.getelementptr
-    // CHECK: llvm.mlir.constant(512 : i32) : i32
-    // CHECK-NEXT: llvm.mul
-    // CHECK-NEXT: llvm.extractvalue
-    // CHECK-NEXT: llvm.extractvalue
-    // CHECK-NEXT: llvm.extractvalue
-    // CHECK-NEXT: llvm.extractvalue
-    // CHECK-NEXT: llvm.getelementptr
+    // CHECK: %[[ROOT:.*]] = llvm.getelementptr
+    // CHECK: %[[SLICE_OFFSET:.*]] = llvm.mlir.constant(1536 : i32) : i32
+    // CHECK-NEXT: %[[SLICE:.*]] = llvm.getelementptr %[[ROOT]][%[[SLICE_OFFSET]]]
+    // CHECK: %[[STRIDE:.*]] = llvm.mlir.constant(512 : i32) : i32
+    // CHECK-NEXT: %[[INDEX_OFFSET:.*]] = llvm.mul %{{.*}}, %[[STRIDE]] : i32
+    // CHECK-NEXT: llvm.getelementptr %[[SLICE]][%[[INDEX_OFFSET]]]
     %index = arith.constant 1 : i32
     %0 = ttg.local_alloc : () -> !ttg.memdesc<128x16x32xf32, #shared0, #smem, mutable>
     %sub = ttg.memdesc_subslice %0 [3, 0, 0] : !ttg.memdesc<128x16x32xf32, #shared0, #smem, mutable> -> !ttg.memdesc<3x16x32xf32, #shared0, #smem, mutable, 128x16x32>

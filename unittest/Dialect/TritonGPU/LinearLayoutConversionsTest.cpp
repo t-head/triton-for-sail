@@ -116,6 +116,21 @@ public:
         CGAEncodingAttr::fromSplitParams(&ctx, cpg, cSplit, cOrd));
   }
 
+  int32_t ppu0015PanelByteOffset(int32_t swizzleBytes, int32_t row,
+                                 int32_t columnByte) {
+    constexpr int32_t groups128[8][8] = {
+        {0, 1, 2, 3, 4, 5, 6, 7}, {1, 0, 3, 2, 5, 4, 7, 6},
+        {2, 3, 0, 1, 6, 7, 4, 5}, {3, 2, 1, 0, 7, 6, 5, 4},
+        {4, 5, 6, 7, 0, 1, 2, 3}, {5, 4, 7, 6, 1, 0, 3, 2},
+        {6, 7, 4, 5, 2, 3, 0, 1}, {7, 6, 5, 4, 3, 2, 1, 0}};
+    constexpr int32_t groups64[4][4] = {
+        {0, 1, 2, 3}, {1, 0, 3, 2}, {2, 3, 0, 1}, {3, 2, 1, 0}};
+    int32_t group = swizzleBytes == 128
+                        ? groups128[row % 8][columnByte / 16]
+                        : groups64[(row / 2) % 4][columnByte / 16];
+    return row * swizzleBytes + group * 16 + columnByte % 16;
+  }
+
   NVMMASharedEncodingAttr
   nvmmaShared(unsigned swizzleSizeInBytes, bool transposed,
               unsigned elementBitWidth, ArrayRef<unsigned> cpg,
@@ -2753,6 +2768,592 @@ TEST_F(LinearLayoutConversionsTest, SharedSimple2D_Order01) {
             LinearLayout::identity1D(128, S("offset"), S("dim0")) *
                 LinearLayout::identity1D(128, S("offset"), S("dim1")) *
                 LinearLayout::identity1D(1, S("block"), S("dim0")));
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015SharedLinearPowerOfTwoPanels) {
+  for (int32_t swizzleBytes : {64, 128}) {
+    for (int32_t elemBytes : {1, 2, 4}) {
+      for (bool transpose : {false, true}) {
+        for (int32_t panelRows : {8, 16}) {
+          for (int32_t copiesC : {1, 2}) {
+            for (int32_t copiesW : {1, 2}) {
+              SCOPED_TRACE(::testing::Message()
+                           << "swizzle=" << swizzleBytes << " elemBytes="
+                           << elemBytes << " transpose=" << transpose
+                           << " panelRows=" << panelRows
+                           << " copiesC=" << copiesC << " copiesW=" << copiesW);
+              unsigned cDim = transpose ? 0 : 1;
+              unsigned wDim = 1 - cDim;
+              int32_t panelCols = swizzleBytes / elemBytes;
+              SmallVector<int64_t> shape(2);
+              shape[cDim] = panelCols;
+              shape[wDim] = panelRows;
+              auto swizzled = shared(
+                  16 / elemBytes, swizzleBytes == 128 ? 1 : 2,
+                  swizzleBytes / 16, {1, 1}, {1, 1}, {cDim, wDim}, {1, 0});
+              auto layout = toLinearLayout(shape, swizzled);
+              auto cName = S(transpose ? "dim0" : "dim1");
+              auto wName = S(transpose ? "dim1" : "dim0");
+              layout *= LinearLayout::identity1D(copiesC, S("offset"), cName);
+              layout *= LinearLayout::identity1D(copiesW, S("offset"), wName);
+              shape[cDim] *= copiesC;
+              shape[wDim] *= copiesW;
+              auto linear = SharedLinearEncodingAttr::get(&ctx, layout, 128);
+              auto memDesc =
+                  MemDescType::get(shape, IntegerType::get(&ctx, elemBytes * 8),
+                                   linear, SharedMemorySpaceAttr::get(&ctx));
+              EXPECT_EQ(toLinearLayout(memDesc), layout);
+              EXPECT_EQ(getAllocationElems(linear, shape),
+                        panelRows * panelCols * copiesC * copiesW);
+              auto inverse = toLinearLayout(memDesc).invert();
+              for (int32_t w = 0; w < shape[wDim]; ++w) {
+                for (int32_t c = 0; c < shape[cDim]; ++c) {
+                  int32_t panel = (w / panelRows) * copiesC + c / panelCols;
+                  int32_t expected =
+                      panel * panelRows * panelCols +
+                      ppu0015PanelByteOffset(swizzleBytes, w % panelRows,
+                                             (c % panelCols) * elemBytes) /
+                          elemBytes;
+                  auto offset = inverse.apply({{wName, w}, {cName, c}});
+                  ASSERT_EQ(offset[0].first, S("offset"));
+                  EXPECT_EQ(offset[0].second, expected)
+                      << "w=" << w << " c=" << c;
+                  EXPECT_EQ(offset[1].second, 0);
+                  auto logical =
+                      layout.apply({{S("offset"), expected}, {S("block"), 0}});
+                  EXPECT_EQ(logical[cDim].second, c);
+                  EXPECT_EQ(logical[wDim].second, w);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest,
+       PPU0015NarrowSubviewRetainsAllocationLayout) {
+  for (int32_t swizzleBytes : {64, 128}) {
+    for (int32_t elemBytes : {1, 2, 4}) {
+      for (int32_t divisor : {2, 4}) {
+        SCOPED_TRACE(::testing::Message()
+                     << "swizzle=" << swizzleBytes << " elemBytes=" << elemBytes
+                     << " divisor=" << divisor);
+        int32_t rows = 16;
+        int32_t panelCols = swizzleBytes / elemBytes;
+        int32_t cols = panelCols / divisor;
+        auto swizzled =
+            shared(16 / elemBytes, swizzleBytes == 128 ? 1 : 2,
+                   swizzleBytes / 16, {1, 1}, {1, 1}, {1, 0}, {1, 0});
+        auto allocationLayout = toLinearLayout({rows, panelCols}, swizzled);
+        auto linear =
+            SharedLinearEncodingAttr::get(&ctx, allocationLayout, 128);
+        auto elemTy = IntegerType::get(&ctx, elemBytes * 8);
+        auto space = SharedMemorySpaceAttr::get(&ctx);
+        auto view = MemDescType::get({rows, cols}, elemTy, linear, space,
+                                     /*mutableMemory=*/true, {rows, panelCols});
+        EXPECT_EQ(toLinearLayout(view), allocationLayout);
+        auto logical = LinearLayout::identity1D(rows, S("dim0"), S("dim0")) *
+                       LinearLayout::identity1D(cols, S("dim1"), S("dim1"));
+        auto addresses = logical.invertAndCompose(toLinearLayout(view));
+        auto cropped = allocationLayout.resizeOutDim(S("dim1"), cols);
+        auto croppedAddresses = logical.invertAndCompose(cropped);
+        std::vector<bool> written(rows * panelCols, false);
+        for (int32_t w = 0; w < rows; ++w) {
+          for (int32_t c = 0; c < cols; ++c) {
+            int32_t offset =
+                ppu0015PanelByteOffset(swizzleBytes, w, c * elemBytes) /
+                elemBytes;
+            ASSERT_FALSE(written[offset]);
+            written[offset] = true;
+          }
+        }
+        int32_t croppedReadsIntoHoles = 0;
+        int32_t maxOffset = 0;
+        for (int32_t w = 0; w < rows; ++w) {
+          for (int32_t c = 0; c < cols; ++c) {
+            auto point = SmallVector<std::pair<StringAttr, int32_t>>{
+                {S("dim0"), w}, {S("dim1"), c}};
+            int32_t offset = addresses.apply(point)[0].second;
+            int32_t expected =
+                ppu0015PanelByteOffset(swizzleBytes, w, c * elemBytes) /
+                elemBytes;
+            ASSERT_EQ(offset, expected) << "w=" << w << " c=" << c;
+            EXPECT_TRUE(written[offset]);
+            maxOffset = std::max(maxOffset, offset);
+            int32_t croppedOffset = croppedAddresses.apply(point)[0].second;
+            croppedReadsIntoHoles += !written[croppedOffset];
+          }
+        }
+        EXPECT_GT(croppedReadsIntoHoles, 0);
+        EXPECT_EQ(getAllocationElems(linear, {rows, panelCols}),
+                  rows * panelCols);
+        auto staged = MemDescType::get({3, rows, panelCols}, elemTy, linear,
+                                       space, /*mutableMemory=*/true);
+        EXPECT_EQ(toLinearLayout(staged), allocationLayout);
+        EXPECT_EQ(getAllocationElems(linear, staged.getAllocShape()),
+                  3 * rows * panelCols);
+        EXPECT_GE(
+            getAllocationElems(linear, {3, rows, cols}, {3, rows, panelCols}),
+            2 * rows * panelCols + maxOffset + 1);
+      }
+    }
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest,
+       PPU0015SwizzleDoesNotLinearizeThreePanelStride) {
+  for (int32_t swizzleBytes : {64, 128}) {
+    // This is a pitch counterexample, not an AIU multi-panel model.
+    auto byteOffset = [&](int32_t row) {
+      return ppu0015PanelByteOffset(swizzleBytes, row * 3, 0);
+    };
+    LinearLayout candidate({{S("row"), {{byteOffset(1)}, {byteOffset(2)}}}},
+                           {{S("offset"), 16 * swizzleBytes}},
+                           /*requireSurjective=*/false);
+    EXPECT_EQ(candidate.apply({{S("row"), 0}})[0].second, byteOffset(0));
+    EXPECT_EQ(candidate.apply({{S("row"), 1}})[0].second, byteOffset(1));
+    EXPECT_EQ(candidate.apply({{S("row"), 2}})[0].second, byteOffset(2));
+    EXPECT_NE(candidate.apply({{S("row"), 3}})[0].second, byteOffset(3));
+    EXPECT_NE(byteOffset(1) ^ byteOffset(2), byteOffset(3));
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015ArbitraryPartialPanelValidDomain) {
+  for (int32_t swizzleBytes : {64, 128}) {
+    for (int32_t elemBytes : {1, 2, 4}) {
+      constexpr int32_t rows = 8;
+      int32_t panelCols = swizzleBytes / elemBytes;
+      auto swizzled = shared(16 / elemBytes, swizzleBytes == 128 ? 1 : 2,
+                             swizzleBytes / 16, {1, 1}, {1, 1}, {1, 0}, {1, 0});
+      auto panelLayout = toLinearLayout({rows, panelCols}, swizzled);
+      auto linear = SharedLinearEncodingAttr::get(&ctx, panelLayout, 128);
+      auto root = MemDescType::get({rows, panelCols},
+                                   IntegerType::get(&ctx, elemBytes * 8),
+                                   linear, SharedMemorySpaceAttr::get(&ctx));
+      EXPECT_EQ(toLinearLayout(root), panelLayout);
+      EXPECT_EQ(getAllocationElems(linear, root.getAllocShape()),
+                rows * panelCols);
+      auto inverse = toLinearLayout(root).invert();
+      // Restrict the valid points, not the allocation or MemDesc shape.
+      for (int32_t cubeC = 1; cubeC <= panelCols; ++cubeC) {
+        SCOPED_TRACE(::testing::Message()
+                     << "swizzle=" << swizzleBytes << " elemBytes=" << elemBytes
+                     << " cubeC=" << cubeC);
+        for (int32_t w = 0; w < rows; ++w) {
+          for (int32_t c = 0; c < cubeC; ++c) {
+            auto offset = inverse.apply({{S("dim0"), w}, {S("dim1"), c}});
+            int32_t expected =
+                ppu0015PanelByteOffset(swizzleBytes, w, c * elemBytes) /
+                elemBytes;
+            EXPECT_EQ(offset[0].second, expected) << "w=" << w << " c=" << c;
+            EXPECT_EQ(offset[1].second, 0);
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015NonzeroPhysicalBaseIsExternal) {
+  for (int32_t swizzleBytes : {64, 128}) {
+    for (int32_t elemBytes : {1, 2, 4}) {
+      constexpr int32_t rows = 8;
+      int32_t panelCols = swizzleBytes / elemBytes;
+      auto swizzled = shared(16 / elemBytes, swizzleBytes == 128 ? 1 : 2,
+                             swizzleBytes / 16, {1, 1}, {1, 1}, {1, 0}, {1, 0});
+      auto panelLayout = toLinearLayout({rows, panelCols}, swizzled);
+      auto inverse = panelLayout.invert();
+      // Physical bases use integer pointer addition, outside the linear map.
+      for (int32_t base : {0, 128, 256, 384, 512, 896, 1024, 1152}) {
+        SCOPED_TRACE(::testing::Message()
+                     << "swizzle=" << swizzleBytes << " elemBytes=" << elemBytes
+                     << " base=" << base);
+        for (int32_t w = 0; w < rows; ++w) {
+          for (int32_t c = 0; c < panelCols; ++c) {
+            int32_t offsetBytes =
+                inverse.apply({{S("dim0"), w}, {S("dim1"), c}})[0].second *
+                elemBytes;
+            EXPECT_EQ(
+                base + offsetBytes,
+                base + ppu0015PanelByteOffset(swizzleBytes, w, c * elemBytes))
+                << "w=" << w << " c=" << c;
+          }
+        }
+      }
+      if (swizzleBytes == 128 && elemBytes == 2) {
+        int32_t offsetBytes =
+            inverse.apply({{S("dim0"), 1}, {S("dim1"), 0}})[0].second *
+            elemBytes;
+        ASSERT_EQ(offsetBytes, 144);
+        EXPECT_EQ(128 + offsetBytes, 272);
+        EXPECT_EQ(128 ^ offsetBytes, 16);
+        EXPECT_NE(128 + offsetBytes, 128 ^ offsetBytes);
+      }
+    }
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015ThreeChannelTilesNotLinear) {
+  for (int32_t swizzleBytes : {64, 128}) {
+    SCOPED_TRACE(::testing::Message() << "swizzle=" << swizzleBytes);
+    int32_t panelBytes = 8 * swizzleBytes;
+    // Observed first-row bytes of two consecutive cubeC=3, W=8, b16 tiles.
+    int32_t observed[] = {0, 2, 4, panelBytes, panelBytes + 2, panelBytes + 4};
+    LinearLayout candidate(
+        {{S("col"), {{observed[1]}, {observed[2]}, {observed[4]}}}},
+        {{S("byteOffset"), 2 * panelBytes}}, /*requireSurjective=*/false);
+    for (int32_t c : {0, 1, 2, 4})
+      EXPECT_EQ(candidate.apply({{S("col"), c}})[0].second, observed[c]);
+    EXPECT_EQ(candidate.apply({{S("col"), 3}})[0].second, 6);
+    EXPECT_NE(candidate.apply({{S("col"), 3}})[0].second, observed[3]);
+    EXPECT_NE(candidate.apply({{S("col"), 5}})[0].second, observed[5]);
+    EXPECT_EQ(1 ^ 2 ^ 3, 0);
+    EXPECT_NE(observed[1] ^ observed[2] ^ observed[3], 0);
+    EXPECT_EQ(observed[1] ^ observed[3] ^ observed[4], 0);
+    EXPECT_NE(1 ^ 3 ^ 4, 0);
+    // Zero origin also excludes an affine map in these global C coordinates.
+    EXPECT_EQ(observed[0], 0);
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest,
+       PPU0015GappedPanelAddressSelectionNotLinear) {
+  for (int32_t swizzleBytes : {64, 128}) {
+    constexpr int32_t rows = 8;
+    constexpr int32_t elemBytes = 2;
+    int32_t panelCols = swizzleBytes / elemBytes;
+    int32_t panelBytes = rows * swizzleBytes;
+    int32_t tileStride = 3 * panelBytes;
+    // Observed physical panel concatenation, not one oversized AIU instruction.
+    int32_t observed[] = {0, tileStride, 2 * tileStride, 3 * tileStride};
+    LinearLayout candidate({{S("tile"), {{observed[1]}, {observed[2]}}}},
+                           {{S("byteOffset"), 16 * panelBytes}},
+                           /*requireSurjective=*/false);
+    for (bool concatC : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << "swizzle=" << swizzleBytes
+                                        << " axis=" << (concatC ? "C" : "W"));
+      int32_t tileExtent = concatC ? panelCols : rows;
+      int32_t coordinates[] = {0, tileExtent, 2 * tileExtent, 3 * tileExtent};
+      auto predictedByteOffset = [&](int32_t coordinate) {
+        return candidate.apply({{S("tile"), coordinate / tileExtent}})[0]
+            .second;
+      };
+      for (int32_t tile : {0, 1, 2})
+        EXPECT_EQ(predictedByteOffset(coordinates[tile]), observed[tile]);
+      EXPECT_NE(predictedByteOffset(coordinates[3]), observed[3]);
+      EXPECT_EQ(coordinates[1] ^ coordinates[2] ^ coordinates[3], 0);
+      EXPECT_NE(observed[1] ^ observed[2] ^ observed[3], 0);
+    }
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest,
+       PPU0015GappedPanelReverseFitDoesNotSelectWrittenAddresses) {
+  // One offset unit is an entire panel; only panels 0, 3, 6, 9 were written.
+  LinearLayout reverse({{S("offset"), {{0}, {1}, {3}, {3}}}, {S("block"), {}}},
+                       {S("dim0")});
+  for (int32_t tile = 0; tile < 4; ++tile) {
+    EXPECT_EQ(
+        reverse.apply({{S("offset"), 3 * tile}, {S("block"), 0}})[0].second,
+        tile);
+  }
+  EXPECT_TRUE(reverse.isSurjective());
+  EXPECT_FALSE(reverse.removeZeroBasesAlongDim(S("offset")).isInvertible());
+  auto addresses = LinearLayout::identity1D(4, S("dim0"), S("dim0"))
+                       .invertAndCompose(reverse);
+  bool selectsHole = false;
+  for (int32_t tile = 0; tile < 4; ++tile) {
+    int32_t offset = addresses.apply({{S("dim0"), tile}})[0].second;
+    selectsHole |= offset != 3 * tile;
+  }
+  EXPECT_TRUE(selectsHole);
+  ScopedDiagnosticHandler handler(&ctx, [](Diagnostic &) { return success(); });
+  EXPECT_TRUE(failed(SharedLinearEncodingAttr::verify(
+      [&]() { return emitError(UnknownLoc::get(&ctx)); }, reverse, 128)));
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015ThreeValidPanelsInFourPanelRoot) {
+  for (int32_t swizzleBytes : {64, 128}) {
+    for (int32_t elemBytes : {1, 2, 4}) {
+      constexpr int32_t rows = 8;
+      int32_t panelCols = swizzleBytes / elemBytes;
+      auto swizzled = shared(16 / elemBytes, swizzleBytes == 128 ? 1 : 2,
+                             swizzleBytes / 16, {1, 1}, {1, 1}, {1, 0}, {1, 0});
+      auto panelLayout = toLinearLayout({rows, panelCols}, swizzled);
+      for (unsigned axis : {0u, 1u}) {
+        SCOPED_TRACE(::testing::Message()
+                     << "swizzle=" << swizzleBytes << " elemBytes=" << elemBytes
+                     << " axis=" << axis);
+        auto layout =
+            panelLayout *
+            LinearLayout::identity1D(4, S("offset"), S(axis ? "dim1" : "dim0"));
+        SmallVector<int64_t> shape = {rows, panelCols};
+        shape[axis] *= 4;
+        auto linear = SharedLinearEncodingAttr::get(&ctx, layout, 128);
+        auto root =
+            MemDescType::get(shape, IntegerType::get(&ctx, elemBytes * 8),
+                             linear, SharedMemorySpaceAttr::get(&ctx));
+        EXPECT_EQ(toLinearLayout(root), layout);
+        EXPECT_EQ(getAllocationElems(linear, root.getAllocShape()),
+                  4 * rows * panelCols);
+        auto inverse = toLinearLayout(root).invert();
+        // A non-power-of-two valid tile count need not make the map nonlinear.
+        for (int32_t tile = 0; tile < 3; ++tile) {
+          for (int32_t w = 0; w < rows; ++w) {
+            for (int32_t c = 0; c < panelCols; ++c) {
+              auto offset = inverse.apply(
+                  {{S("dim0"), w + (axis == 0 ? tile * rows : 0)},
+                   {S("dim1"), c + (axis == 1 ? tile * panelCols : 0)}});
+              int32_t expected =
+                  tile * rows * panelCols +
+                  ppu0015PanelByteOffset(swizzleBytes, w, c * elemBytes) /
+                      elemBytes;
+              EXPECT_EQ(offset[0].second, expected)
+                  << "tile=" << tile << " w=" << w << " c=" << c;
+              EXPECT_EQ(offset[1].second, 0);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015PhysicalBuilderWriterOrder) {
+  auto cga = CGAEncodingAttr::get1CTALayout(&ctx, 2);
+  unsigned checkedPoints = 0, narrowCases = 0, fullCases = 0,
+           factorFourCases = 0;
+  auto check = [&](unsigned wSize, unsigned cSize, unsigned bits,
+                   ArrayRef<unsigned> order, ArrayRef<unsigned> strategy) {
+    SCOPED_TRACE(::testing::Message()
+                 << "W=" << wSize << " C=" << cSize << " bits=" << bits
+                 << " cDim=" << order[0] << " cubeW=" << strategy[1]
+                 << " warpC=" << strategy[2] << " warpW=" << strategy[3]
+                 << " swizzle=" << strategy[4]);
+    SmallVector<int64_t> shape(2);
+    shape[order[0]] = cSize;
+    shape[order[1]] = wSize;
+    auto layout = ppuAIUSharedToLinearLayout(shape, bits, order, cga, strategy);
+    unsigned elemBytes = bits / 8;
+    unsigned q = strategy[4] / elemBytes;
+    if (q / strategy[0] == 4) {
+      // The legacy writer rejects factor four even though the policy emits it.
+      EXPECT_TRUE(failed(layout));
+      ++factorFourCases;
+      return;
+    }
+    ASSERT_TRUE(succeeded(layout));
+    ASSERT_TRUE(layout->isInvertible());
+    EXPECT_THAT(llvm::to_vector(layout->getOutDimNames()),
+                ::testing::ElementsAre(S("dim0"), S("dim1")));
+    auto rootShape = llvm::to_vector_of<int64_t>(layout->getOutDimSizes());
+    EXPECT_EQ(rootShape[order[0]], std::max(cSize, q));
+    EXPECT_EQ(rootShape[order[1]], wSize);
+    ASSERT_TRUE(succeeded(SharedLinearEncodingAttr::verify(
+        [&]() { return emitError(UnknownLoc::get(&ctx)); }, *layout, 128)));
+    auto linear = SharedLinearEncodingAttr::get(&ctx, *layout, 128);
+    auto view = MemDescType::get(shape, IntegerType::get(&ctx, bits), linear,
+                                 SharedMemorySpaceAttr::get(&ctx),
+                                 /*mutableMemory=*/true, rootShape);
+    EXPECT_EQ(toLinearLayout(view), *layout);
+    EXPECT_EQ(getAllocationElems(linear, rootShape),
+              wSize * std::max(cSize, q));
+    EXPECT_EQ(getAllocationElems(linear, shape, rootShape),
+              wSize * std::max(cSize, q));
+    auto inverse = layout->invert();
+    auto cName = S(order[0] == 0 ? "dim0" : "dim1");
+    auto wName = S(order[1] == 0 ? "dim0" : "dim1");
+    unsigned cubeW = strategy[1], warpC = strategy[2], warpW = strategy[3];
+    for (unsigned w = 0; w < wSize; ++w) {
+      for (unsigned c = 0; c < cSize; ++c) {
+        unsigned colTile = c / q, rowTile = w / cubeW;
+        unsigned copy = colTile / warpC;
+        unsigned warp = rowTile * warpC + colTile % warpC;
+        unsigned panelStart = (copy * warpC * warpW + warp) * (cubeW * q);
+        int32_t expected =
+            panelStart + ppu0015PanelByteOffset(strategy[4], w % cubeW,
+                                                (c % q) * elemBytes) /
+                             elemBytes;
+        auto offset = inverse.apply({{wName, static_cast<int32_t>(w)},
+                                     {cName, static_cast<int32_t>(c)}});
+        ASSERT_EQ(offset[0].first, S("offset"));
+        ASSERT_EQ(offset[0].second, expected) << "w=" << w << " c=" << c;
+        ASSERT_EQ(offset[1].first, S("block"));
+        ASSERT_EQ(offset[1].second, 0);
+      }
+    }
+    checkedPoints += wSize * cSize;
+    narrowCases += cSize < q;
+    fullCases += cSize >= q;
+  };
+
+  for (auto [wSize, cSize] : {std::pair{16u, 16u},
+                              {32u, 32u},
+                              {64u, 16u},
+                              {128u, 16u},
+                              {16u, 64u},
+                              {16u, 128u},
+                              {16u, 256u},
+                              {32u, 128u}}) {
+    for (unsigned numWarps : {1u, 2u, 4u, 8u}) {
+      for (unsigned bits : {8u, 16u, 32u}) {
+        unsigned elemBytes = bits / 8;
+        unsigned swizzledBytes = cSize * elemBytes <= 64 ? 64 : 128;
+        unsigned cubeC = std::min(cSize, swizzledBytes / elemBytes);
+        unsigned warpC = std::min(numWarps, cSize / cubeC);
+        unsigned warpW = std::min(numWarps / warpC, wSize / 16);
+        for (unsigned cDim : {0u, 1u})
+          check(wSize, cSize, bits, {cDim, 1 - cDim},
+                {cubeC, wSize / warpW, warpC, warpW, swizzledBytes});
+      }
+    }
+  }
+  for (unsigned swizzledBytes : {64u, 128u}) {
+    for (unsigned bits : {8u, 16u, 32u}) {
+      unsigned q = swizzledBytes / (bits / 8);
+      for (unsigned cDim : {0u, 1u})
+        check(32, 4 * q, bits, {cDim, 1 - cDim}, {q, 16, 2, 2, swizzledBytes});
+    }
+  }
+  EXPECT_GT(narrowCases, 0u);
+  EXPECT_GT(fullCases, 0u);
+  EXPECT_GT(factorFourCases, 0u);
+  EXPECT_LE(checkedPoints, 450000u);
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015PhysicalBuilderPreservesCGA) {
+  for (unsigned cDim : {0u, 1u}) {
+    unsigned wDim = 1 - cDim;
+    auto cName = S(cDim == 0 ? "dim0" : "dim1");
+    auto wName = S(wDim == 0 ? "dim0" : "dim1");
+    SmallVector<int64_t> shape(2);
+    shape[cDim] = 256;
+    shape[wDim] = 64;
+    auto split =
+        CGAEncodingAttr::fromSplitParams(&ctx, {2, 2}, {2, 2}, {cDim, wDim});
+    auto layout = ppuAIUSharedToLinearLayout(shape, 16, {cDim, wDim}, split,
+                                             {64, 16, 2, 4, 128});
+    ASSERT_TRUE(succeeded(layout));
+    EXPECT_EQ(layout->getInDimSize(S("block")), 4);
+    EXPECT_EQ(layout->getBasis(S("block"), 0, cName), 128);
+    EXPECT_EQ(layout->getBasis(S("block"), 0, wName), 0);
+    EXPECT_EQ(layout->getBasis(S("block"), 1, cName), 0);
+    EXPECT_EQ(layout->getBasis(S("block"), 1, wName), 32);
+    ASSERT_TRUE(succeeded(SharedLinearEncodingAttr::verify(
+        [&]() { return emitError(UnknownLoc::get(&ctx)); }, *layout, 128)));
+    auto linear = SharedLinearEncodingAttr::get(&ctx, *layout, 128);
+    EXPECT_EQ(linear.getCGALayout(), split);
+
+    auto broadcast =
+        CGAEncodingAttr::fromSplitParams(&ctx, {2, 2}, {1, 1}, {cDim, wDim});
+    auto replicated = ppuAIUSharedToLinearLayout(
+        shape, 16, {cDim, wDim}, broadcast, {64, 16, 2, 4, 128});
+    ASSERT_TRUE(succeeded(replicated));
+    EXPECT_EQ(replicated->getInDimSize(S("block")), 4);
+    for (unsigned bit : {0u, 1u}) {
+      EXPECT_EQ(replicated->getBasis(S("block"), bit, cName), 0);
+      EXPECT_EQ(replicated->getBasis(S("block"), bit, wName), 0);
+    }
+  }
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015PhysicalBuilderRejectsInvalidPlans) {
+  auto cga = CGAEncodingAttr::get1CTALayout(&ctx, 2);
+  SmallVector<unsigned> strategy = {64, 16, 1, 2, 128};
+  for (SmallVector<int64_t> shape : {SmallVector<int64_t>{},
+                                     {32},
+                                     {32, 128, 1},
+                                     {0, 128},
+                                     {32, 0},
+                                     {-32, 128},
+                                     {24, 128},
+                                     {32, 96},
+                                     {int64_t{1} << 32, 128}})
+    EXPECT_TRUE(
+        failed(ppuAIUSharedToLinearLayout(shape, 16, {1, 0}, cga, strategy)));
+  for (unsigned bits : {0u, 1u, 4u, 7u, 24u, 64u})
+    EXPECT_TRUE(failed(
+        ppuAIUSharedToLinearLayout({32, 128}, bits, {1, 0}, cga, strategy)));
+  for (SmallVector<unsigned> order : {SmallVector<unsigned>{},
+                                      {1},
+                                      {1, 0, 2},
+                                      {0, 0},
+                                      {1, 1},
+                                      {2, 0},
+                                      {0, 2},
+                                      {~0u, 0}})
+    EXPECT_TRUE(failed(
+        ppuAIUSharedToLinearLayout({32, 128}, 16, order, cga, strategy)));
+  for (unsigned i = 0; i < strategy.size(); ++i) {
+    for (unsigned bad : {0u, 3u, 1u << 31}) {
+      auto invalid = strategy;
+      invalid[i] = bad;
+      EXPECT_TRUE(failed(
+          ppuAIUSharedToLinearLayout({32, 128}, 16, {1, 0}, cga, invalid)));
+    }
+  }
+  for (SmallVector<unsigned> invalid : {SmallVector<unsigned>{},
+                                        {64, 16, 1, 2},
+                                        {64, 16, 1, 2, 128, 1},
+                                        {32, 16, 1, 2, 128},
+                                        {128, 16, 1, 2, 128},
+                                        {64, 8, 1, 2, 128},
+                                        {64, 32, 1, 2, 128},
+                                        {64, 16, 4, 2, 128},
+                                        {64, 16, 1, 2, 32},
+                                        {64, 16, 1, 2, 256}})
+    EXPECT_TRUE(failed(
+        ppuAIUSharedToLinearLayout({32, 128}, 16, {1, 0}, cga, invalid)));
+  for (SmallVector<unsigned> invalid : {SmallVector<unsigned>{8, 16, 1, 2, 64},
+                                        {16, 16, 2, 2, 64},
+                                        {16, 16, 1, 2, 128}})
+    EXPECT_TRUE(
+        failed(ppuAIUSharedToLinearLayout({32, 16}, 16, {1, 0}, cga, invalid)));
+  EXPECT_TRUE(failed(ppuAIUSharedToLinearLayout({32, 64}, 16, {1, 0}, cga,
+                                                {16, 16, 1, 2, 64})));
+  EXPECT_TRUE(failed(ppuAIUSharedToLinearLayout(
+      {int64_t{1} << 29, 128}, 16, {1, 0}, cga, {64, 1u << 29, 1, 1, 128})));
+  for (auto invalid :
+       {CGAEncodingAttr{}, CGAEncodingAttr::get1CTALayout(&ctx, 1),
+        CGAEncodingAttr::get1CTALayout(&ctx, 3),
+        CGAEncodingAttr::fromSplitParams(&ctx, {4, 1}, {4, 1}, {1, 0}),
+        CGAEncodingAttr::fromSplitParams(&ctx, {1, 4}, {1, 4}, {1, 0})})
+    EXPECT_TRUE(failed(
+        ppuAIUSharedToLinearLayout({32, 128}, 16, {1, 0}, invalid, strategy)));
+}
+
+TEST_F(LinearLayoutConversionsTest, PPU0015PartialMatrixAddressLanes) {
+  auto mma = PPUMmaEncodingAttr::get(
+      &ctx, 2, 0, {1, 1}, CGAEncodingAttr::get1CTALayout(&ctx, 2), {16, 16});
+  for (unsigned operand : {0u, 1u}) {
+    auto dot = DotOperandEncodingAttr::get(&ctx, operand, mma, 2);
+    for (bool transpose : {false, true}) {
+      for (int64_t rows : {8, 16}) {
+        for (int64_t cols : {8, 16}) {
+          auto layout =
+              choosePPULdMatrixLayout(dot, {rows, cols}, transpose, 16, false);
+          SmallVector<std::pair<int32_t, int32_t>> heads;
+          for (unsigned matrix = 0; matrix < rows * cols / 64; ++matrix) {
+            auto point = layout.apply({{S("register"), 0},
+                                       {S("lane"), int32_t(8 * matrix)},
+                                       {S("warp"), 0},
+                                       {S("block"), 0}});
+            heads.push_back({point[0].second, point[1].second});
+          }
+          llvm::sort(heads);
+          SmallVector<std::pair<int32_t, int32_t>> expected;
+          for (int32_t row = 0; row < rows; row += 8)
+            for (int32_t col = 0; col < cols; col += 8)
+              expected.push_back({row, col});
+          EXPECT_EQ(heads, expected)
+              << "operand=" << operand << " transpose=" << transpose;
+        }
+      }
+    }
+  }
 }
 
 TEST_F(LinearLayoutConversionsTest, SharedSwizzled2D_MaxPhaseOnly) {
