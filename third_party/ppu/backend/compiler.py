@@ -555,9 +555,7 @@ please share the reproducer above with Triton project.
 
             arch = ppu_arch_from_capability(capability)
 
-            fsrc.name = fsrcformatted
-
-            fbin = fsrc.name + ".o"
+            fbin = fsrcformatted + ".o"
 
             ppullc_cmd = [
                 ppullc,
@@ -568,7 +566,7 @@ please share the reproducer above with Triton project.
                 *disable_opt,
                 *ppu_llc_extra_options,
                 f"--ppu-arch={arch}",
-                fsrc.name,
+                fsrcformatted,
                 "-o",
                 fbin,
             ]
@@ -595,8 +593,9 @@ please share the reproducer above with Triton project.
 """)
                 raise RuntimeError(error_msg) from e
 
-            if os.path.exists(fsrc.name):
-                os.remove(fsrc.name)
+            for path in (fsrc.name, fsrcformatted):
+                if os.path.exists(path):
+                    os.remove(path)
 
             with open(fbin, "rb") as f:
                 hgbin = f.read()
