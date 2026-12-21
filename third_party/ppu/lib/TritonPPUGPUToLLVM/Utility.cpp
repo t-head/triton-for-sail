@@ -444,16 +444,11 @@ LogicalResult lowerLdStMatrix(
 
   // Elements per op
   auto vecTy = vec_ty(llvmElemTy, elemsPerVec);
-  // Stores keep additive-run grouping. Loads emit one independent packet per
-  // outer iteration (no additive inner addressing) so result registers are not
-  // reused (no WAR serialisation), while keeping the permStrides register
-  // order.
-  const int groupElems = isStore ? nAdditive : elemsPerInstr;
-  for (int i = 0; i < cvt.getInDimSize(kReg); i += groupElems) {
+  for (int i = 0; i < cvt.getInDimSize(kReg); i += nAdditive) {
     auto regIdx = reps.apply({{kReg, i}, {kLane, 0}, {kWarp, 0}})[0].second;
     auto regIdxI8 = regIdx * (bitwidth / 8);
     Value offset = b.xor_(regBase, b.i32_val(regIdxI8));
-    for (int i2 = 0; i2 < groupElems; i2 += elemsPerInstr) {
+    for (int i2 = 0; i2 < nAdditive; i2 += elemsPerInstr) {
       // all these constants will go as immediate values to LDSM/STSM
       auto regIdxAdd =
           reps.apply({{kReg, i2}, {kLane, 0}, {kWarp, 0}})[0].second;
