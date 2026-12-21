@@ -37,7 +37,10 @@ def PPUGPUWarpSpecialization : Pass<"ppugpu-warp-specialization", "mlir::ModuleO
     regular pointer loads are left to the standard software pipeline.
   }];
 
-  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect"];
+  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::TritonDialect",
+                           "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
+                           "mlir::triton::ppuws::PPUWSDialect"];
   let options = [
     Option<"numStages", "num-stages",
            "int32_t", /*default*/"0",
