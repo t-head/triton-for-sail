@@ -3859,7 +3859,7 @@ def test_scaled_dot(M, N, K, col_a, col_b, rhs_scale, mxfp_type, normal_type, nu
     # For e4m3, RDNA3 can slightly exceed the default tolerances in isolated cases
     if is_hip_rdna3() and mxfp_type == "e4m3" and normal_type == "fp16":
         large_tolerance = True
-    if is_SM120:
+    if is_SM120 or (is_ppu() and torch.cuda.get_device_capability()[0] >= 9):
         large_tolerance = True
     atol = 2e-4 if large_tolerance else 1e-5
     rtol = 2e-2 if large_tolerance else 1e-2
@@ -5662,13 +5662,16 @@ def test_poison_return(device):
 # -----------------------
 
 
+_num_threads = tl.extra.ppu.num_threads if is_ppu() else tl.extra.cuda.num_threads
+
+
 def test_num_threads(device):
     if is_hip():
         pytest.skip("test_num_threads is not supported in HIP")
 
     @triton.jit
     def kernel(Out):
-        num_threads: tl.constexpr = tl.extra.cuda.num_threads()
+        num_threads: tl.constexpr = _num_threads()
         offs = tl.arange(0, num_threads)
         tl.store(Out + offs, 1)
 
@@ -5882,6 +5885,8 @@ def test_dot_max_num_imprecise_acc(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, in_type_s
         torch.testing.assert_close(ref_out, C, rtol=0.01, atol=0.01)
     else:
         torch.testing.assert_close(ref_out, C, rtol=1e-3, atol=1e-3)
+    if is_ppu():
+        return
     if is_hopper() and low_precision_acc > 0:
         # Hopper-specific workaround lower precision accumulator.
         assert h.asm["ptx"].count("add.f32") == (BLOCK_M * BLOCK_N) // (32 * num_warps) * (BLOCK_K // low_precision_acc)

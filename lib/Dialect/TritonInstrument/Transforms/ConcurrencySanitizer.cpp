@@ -7,6 +7,7 @@
 #include "triton/Dialect/TritonInstrument/IR/FunctionBuilder.h"
 #include "triton/Dialect/TritonInstrument/IR/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 
 // clang-format off
 // Concurrency Sanitizer data structures:
@@ -34,6 +35,7 @@ namespace instrument {
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 namespace tti = mlir::triton::instrument;
 
 #define GEN_PASS_DEF_TRITONINSTRUMENTCONCURRENCYSANITIZER
@@ -75,7 +77,9 @@ private:
 bool isTMAOp(Operation *op) {
   return isa<ttng::AsyncTMACopyGlobalToLocalOp,
              ttng::AsyncTMACopyLocalToGlobalOp, ttng::AsyncTMAGatherOp,
-             ttng::AsyncTMAScatterOp>(op);
+             ttng::AsyncTMAScatterOp, ttpg::AsyncTMACopyGlobalToLocalOp,
+             ttpg::AsyncTMACopyLocalToGlobalOp, ttpg::AsyncTMAGatherOp,
+             ttpg::AsyncTMAScatterOp, ttpg::AsyncTMAReduceOp>(op);
 }
 
 bool isTensorCoreOp(Operation *op) {
@@ -178,7 +182,8 @@ private:
       int baseThread = getBaseThread(thread);
       b.setLoc(op->getLoc());
       b.setInsertionPoint(op);
-      if (isa<ttg::LocalAllocOp, ttng::TMEMAllocOp, ttng::WaitBarrierOp>(op)) {
+      if (isa<ttg::LocalAllocOp, ttng::TMEMAllocOp, ttng::WaitBarrierOp,
+              ttpg::WaitBarrierOp>(op)) {
         // Place insert point after specific ops:
         // allocs - we want to
         //   check if it is not overwriting any earlier allocation, but the
@@ -210,7 +215,45 @@ private:
         funcBuilder.createInitBarrierStateCall(b, initOp.getAlloc(),
                                                initOp.getCount(), initOp);
       }
+      if (auto initOp = dyn_cast<ttpg::InitBarrierOp>(op)) {
+        funcBuilder.createInitBarrierStateCall(b, initOp.getAlloc(),
+                                               initOp.getCount(), initOp);
+      }
       if (auto waitOp = dyn_cast<ttng::WaitBarrierOp>(op)) {
+        // Pre-wait: mark waiting threads and check for deadlock.
+        {
+          CriticalSectionListener preListener;
+          b.setListener(&preListener);
+          b.setInsertionPoint(waitOp);
+          auto pred = waitOp.getPred();
+          auto barrier = waitOp.getAlloc();
+          funcBuilder.createSetWaitingCall(b, barrier, baseThread,
+                                           waitOp.getPhase(), pred, waitOp);
+          funcBuilder.createCheckAllActiveWaitingCall(b, getActiveMask(op),
+                                                      pred, waitOp);
+
+          preListener.maybeWrapWithCriticalSection(b, auxData, pred);
+          b.setListener(&listener);
+          b.setInsertionPointAfter(waitOp);
+        }
+        // Post-wait: transfer visible writes and reads to all peer threads,
+        // and clear waiting for this barrier
+        auto _barriers = auxData.barriers.at(op).value;
+        assert(!auxData.barriers.empty());
+        auto pred = waitOp.getPred();
+        auto barrier = waitOp.getAlloc();
+
+        for (MemType memType : {MemType::SHARED_MEM, MemType::TENSOR_MEM}) {
+          // Transfer visible writes and reads to all peer threads
+          funcBuilder.createTransferVisibleWritesCall(
+              b, barrier, getThreadPeersMask(thread), pred, memType, op);
+          funcBuilder.createTransferVisibleReadsCall(
+              b, barrier, getThreadPeersMask(thread), pred, memType, op);
+        }
+        funcBuilder.createClearWaitingCall(b, barrier, baseThread, pred,
+                                           waitOp);
+      }
+      if (auto waitOp = dyn_cast<ttpg::WaitBarrierOp>(op)) {
         // Pre-wait: mark waiting threads and check for deadlock.
         {
           CriticalSectionListener preListener;
@@ -260,7 +303,19 @@ private:
             wgmmaWaitOp.getPendings(), nullptr, CommitKind::Wgmma,
             MemType::SHARED_MEM, op);
       }
+      if (auto wgmmaWaitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(op)) {
+        funcBuilder.createClearOutstandingCommitsTransferReadsCall(
+            b, baseThread, getThreadPeersMask(thread),
+            wgmmaWaitOp.getPendings(), nullptr, CommitKind::Wgmma,
+            MemType::SHARED_MEM, op);
+      }
       if (auto tmaStoreWaitOp = dyn_cast<ttng::TMAStoreWaitOp>(op)) {
+        funcBuilder.createClearOutstandingCommitsTransferReadsCall(
+            b, baseThread, getThreadPeersMask(thread),
+            tmaStoreWaitOp.getPendings(), nullptr, CommitKind::TmaStore,
+            MemType::SHARED_MEM, op);
+      }
+      if (auto tmaStoreWaitOp = dyn_cast<ttpg::TMAStoreWaitOp>(op)) {
         funcBuilder.createClearOutstandingCommitsTransferReadsCall(
             b, baseThread, getThreadPeersMask(thread),
             tmaStoreWaitOp.getPendings(), nullptr, CommitKind::TmaStore,
@@ -440,7 +495,23 @@ private:
       info->pred = expectOp.getPred();
       info->barriers.push_back({expectOp.getAlloc(), nullptr, /*count=*/1});
     }
+    if (auto expectOp = dyn_cast<ttpg::BarrierExpectOp>(op)) {
+      info.emplace();
+      info->trackingKind = MemEffectsOpInfo::TrackingKind::Barrier;
+      info->pred = expectOp.getPred();
+      info->barriers.push_back({expectOp.getAlloc(), nullptr, /*count=*/1});
+    }
     if (auto copyOp = dyn_cast<ttng::AsyncTMACopyGlobalToLocalOp>(op)) {
+      info.emplace();
+      info->trackingKind = MemEffectsOpInfo::TrackingKind::Barrier;
+      info->pred = copyOp.getPred();
+      // Only track visible accesses against the barrier; do not update the
+      // barrier state here (see BarrierExpectOp handling above).
+      info->barriers.push_back({copyOp.getBarrier(), nullptr, /*count=*/0});
+      info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Write,
+                                        copyOp.getResult());
+    }
+    if (auto copyOp = dyn_cast<ttpg::AsyncTMACopyGlobalToLocalOp>(op)) {
       info.emplace();
       info->trackingKind = MemEffectsOpInfo::TrackingKind::Barrier;
       info->pred = copyOp.getPred();
@@ -458,6 +529,22 @@ private:
       info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Read,
                                         storeOp.getSrc());
     }
+    if (auto storeOp = dyn_cast<ttpg::AsyncTMACopyLocalToGlobalOp>(op)) {
+      info.emplace();
+      info->trackingKind = MemEffectsOpInfo::TrackingKind::CommitCount;
+      info->commitKind = CommitKind::TmaStore;
+      info->implicitCommit = true;
+      info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Read,
+                                        storeOp.getSrc());
+    }
+    if (auto storeOp = dyn_cast<ttpg::AsyncTMAReduceOp>(op)) {
+      info.emplace();
+      info->trackingKind = MemEffectsOpInfo::TrackingKind::CommitCount;
+      info->commitKind = CommitKind::TmaStore;
+      info->implicitCommit = true;
+      info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Read,
+                                        storeOp.getSrc());
+    }
     if (auto gatherOp = dyn_cast<ttng::AsyncTMAGatherOp>(op)) {
       info.emplace();
       info->trackingKind = MemEffectsOpInfo::TrackingKind::Barrier;
@@ -468,7 +555,23 @@ private:
       info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Write,
                                         gatherOp.getResult());
     }
+    if (auto gatherOp = dyn_cast<ttpg::AsyncTMAGatherOp>(op)) {
+      info.emplace();
+      info->trackingKind = MemEffectsOpInfo::TrackingKind::Barrier;
+      info->pred = gatherOp.getPred();
+      // Only track visible accesses against the barrier; do not update the
+      // barrier state here (see BarrierExpectOp handling above).
+      info->barriers.push_back({gatherOp.getBarrier(), nullptr, /*count=*/0});
+      info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Write,
+                                        gatherOp.getResult());
+    }
     if (auto scatterOp = dyn_cast<ttng::AsyncTMAScatterOp>(op)) {
+      info.emplace();
+      info->trackingKind = MemEffectsOpInfo::TrackingKind::None;
+      info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Read,
+                                        scatterOp.getSrc());
+    }
+    if (auto scatterOp = dyn_cast<ttpg::AsyncTMAScatterOp>(op)) {
       info.emplace();
       info->trackingKind = MemEffectsOpInfo::TrackingKind::None;
       info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Read,
@@ -550,6 +653,13 @@ private:
       info->barriers.push_back(
           {arriveOp.getAlloc(), nullptr, (int)arriveOp.getCount()});
     }
+    if (auto arriveOp = dyn_cast<ttpg::ArriveBarrierOp>(op)) {
+      info.emplace();
+      info->trackingKind = MemEffectsOpInfo::TrackingKind::Barrier;
+      info->pred = arriveOp.getPred();
+      info->barriers.push_back(
+          {arriveOp.getAlloc(), nullptr, (int)arriveOp.getCount()});
+    }
     if (auto wgmmaOp = dyn_cast<ttng::WarpGroupDotOp>(op)) {
       if (wgmmaOp.getIsAsync() == true) {
         info.emplace();
@@ -567,6 +677,46 @@ private:
           info->operandEffects.emplace_back(MemEffectsOpInfo::Effects::Read,
                                             wgmmaOp.getB(), "B");
         }
+      }
+    }
+    if (auto wgmmaOp = dyn_cast<ttpg::WarpGroupDotOp>(op)) {
+      if (wgmmaOp.getIsAsync() == true) {
+        info.emplace();
+        info->trackingKind = MemEffectsOpInfo::TrackingKind::CommitCount;
+        info->commitKind = CommitKind::Wgmma;
+        info->implicitCommit = true;
+        info->barriers = {};
+        if (isa<ttg::SharedEncodingTrait>(
+                wgmmaOp.getA().getType().getEncoding())) {
+          info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+              /*.rw =*/MemEffectsOpInfo::Effects::Read,
+              /*.buf =*/wgmmaOp.getA(),
+              /*.operandName =*/"A"});
+        }
+        if (isa<ttg::SharedEncodingTrait>(
+                wgmmaOp.getB().getType().getEncoding())) {
+          info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+              /*.rw =*/MemEffectsOpInfo::Effects::Read,
+              /*.buf =*/wgmmaOp.getB(),
+              /*.operandName =*/"B"});
+        }
+      }
+    }
+    if (auto wgmmaScaledOp = dyn_cast<ttpg::WarpGroupDotScaledOp>(op)) {
+      if (wgmmaScaledOp.getIsAsync() == true) {
+        info.emplace();
+        info->trackingKind = MemEffectsOpInfo::TrackingKind::CommitCount;
+        info->commitKind = CommitKind::Wgmma;
+        info->implicitCommit = true;
+        info->barriers = {};
+        info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+            /*.rw =*/MemEffectsOpInfo::Effects::Read,
+            /*.buf =*/wgmmaScaledOp.getA(),
+            /*.operandName =*/"A"});
+        info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
+            /*.rw =*/MemEffectsOpInfo::Effects::Read,
+            /*.buf =*/wgmmaScaledOp.getB(),
+            /*.operandName =*/"B"});
       }
     }
     return info;

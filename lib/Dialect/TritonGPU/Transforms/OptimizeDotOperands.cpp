@@ -12,6 +12,7 @@
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Tools/LayoutUtils.h"
 #include "triton/Tools/LinearLayout.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include <memory>
 
 namespace mlir::triton::gpu {
@@ -97,6 +98,8 @@ public:
                                 PatternRewriter &rewriter) const override {
     if (!allocOp.getSrc() || !allocOp->hasOneUse() ||
         !isa<triton::nvidia_gpu::WarpGroupDotOp,
+             triton::ppu_gpu::WarpGroupDotOp,
+             triton::ppu_gpu::WarpGroupDotScaledOp,
              triton::nvidia_gpu::MMAv5OpInterface>(
             *allocOp->getUsers().begin()))
       return failure();

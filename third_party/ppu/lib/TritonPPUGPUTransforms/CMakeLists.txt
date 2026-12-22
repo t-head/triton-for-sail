@@ -3,9 +3,17 @@ add_triton_library(TritonPPUGPUTransforms
   AIULowering.cpp
   OptimizeNativeFp8DotB.cpp
   PPUReorderInstructions.cpp
+  Utility.cpp
+  PlanCTA.cpp
+  OptimizeDescriptorEncoding.cpp
+  PPUWGMMAPipeline.cpp
+  ProxyFenceInsertion.cpp
+  FenceInsertion.cpp
+  TMALowering.cpp
 
   DEPENDS
   TritonPPUGPUTransformsIncGen
+  TritonPPUGPUTableGen
   TritonGPUIR
 
   LINK_LIBS PUBLIC
