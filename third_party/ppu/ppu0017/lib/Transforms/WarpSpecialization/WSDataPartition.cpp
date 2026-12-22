@@ -25,10 +25,10 @@
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "ppu/ppu0017/include/Transforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 
 using namespace mlir::triton;
 using namespace mlir::triton::gpu;
@@ -302,8 +302,8 @@ static bool getBackwardSliceToPartition(Value v,
         isa<arith::ConstantOp, arith::ExtSIOp, arith::ExtUIOp, arith::ExtFOp,
             BroadcastOp, ExpandDimsOp, MakeRangeOp, SplatOp, ConvertLayoutOp,
             triton::gpu::LocalAllocOp, LoadOp, TransOp, MemDescTransOp,
-            AtomicRMWOp, triton::AddPtrOp, DescriptorLoadOp,
-            FpToFpOp, SplitOp, JoinOp, ReshapeOp>(op)) {
+            AtomicRMWOp, triton::AddPtrOp, DescriptorLoadOp, FpToFpOp, SplitOp,
+            JoinOp, ReshapeOp>(op)) {
       for (Value operand : op->getOperands())
         if (!getBackwardSliceToPartition(operand, partitionScheme, currentDim))
           return false;
@@ -316,7 +316,8 @@ static bool getBackwardSliceToPartition(Value v,
                                        currentDim))
         return false;
       partitionScheme.dotPartitionOperand[dotOp] = currentDim == 0 ? 0 : 1;
-    } else if (isa<mlir::triton::ppu_gpu::ReinterpretTensorDescOp, MakeTensorDescOp>(op)) {
+    } else if (isa<mlir::triton::ppu_gpu::ReinterpretTensorDescOp,
+                   MakeTensorDescOp>(op)) {
       return true;
     } else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
       // track yield value
@@ -815,9 +816,9 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
                                      type.getShape().end()};
           int sliceSize = shape[dim] / numOfPartitions;
           shape[dim] = sliceSize;
-          auto newType = MemDescType::get(
-              shape, type.getElementType(), type.getEncoding(),
-              type.getMemorySpace(), type.getMutableMemory());
+          auto newType =
+              MemDescType::get(shape, type.getElementType(), type.getEncoding(),
+                               type.getMemorySpace(), type.getMutableMemory());
           newV.setType(newType);
         } else if (auto type = dyn_cast<RankedTensorType>(v.getType())) {
           SmallVector<int64_t> shape{type.getShape().begin(),
@@ -929,7 +930,8 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
     }
   } else if (auto tensorDescOp = dyn_cast<MakeTensorDescOp>(op)) {
     newOp = cloneAndSetResultType(op);
-  } else if (auto tensorDescOp = dyn_cast<mlir::triton::ppu_gpu::ReinterpretTensorDescOp>(op)) {
+  } else if (auto tensorDescOp =
+                 dyn_cast<mlir::triton::ppu_gpu::ReinterpretTensorDescOp>(op)) {
     newOp = cloneAndSetResultType(op);
   } else if (isa<TransOp, MemDescTransOp>(op)) {
     sliceOp(op->getOperand(0), offset, mappings, reverseMappings,
@@ -1279,13 +1281,14 @@ bool doDataPartition(triton::FuncOp &funcOp, unsigned numConsumerGroups) {
   return true;
 }
 
-} //namespace ppu
+} // namespace ppu
 
 #define GEN_PASS_DEF_PPUGPUTESTWSDATAPARTITION
 #include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 class PPUGPUTestWSDataPartitionPass
-    : public impl::PPUGPUTestWSDataPartitionBase<PPUGPUTestWSDataPartitionPass> {
+    : public impl::PPUGPUTestWSDataPartitionBase<
+          PPUGPUTestWSDataPartitionPass> {
 public:
   using impl::PPUGPUTestWSDataPartitionBase<
       PPUGPUTestWSDataPartitionPass>::PPUGPUTestWSDataPartitionBase;

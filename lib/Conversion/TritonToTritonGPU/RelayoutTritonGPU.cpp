@@ -1,9 +1,9 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Conversion/TritonToTritonGPU/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/TritonGPUConversion.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 
 namespace mlir::triton {
 #define GEN_PASS_DEF_RELAYOUTTRITONGPU

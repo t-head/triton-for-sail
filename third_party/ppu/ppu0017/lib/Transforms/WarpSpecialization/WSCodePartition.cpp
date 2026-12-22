@@ -21,7 +21,6 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "CodePartitionUtility.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -36,14 +35,15 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
-#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/TritonGPUConversion.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include <unordered_set>
 
 namespace tt = mlir::triton;
@@ -528,7 +528,8 @@ static Value createBarrierAlloc(triton::FuncOp funcOp, unsigned distance) {
     Value idx = arith::ConstantIntOp::create(builder, loc, i, 32);
     Value barrierView = ttg::MemDescIndexOp::create(
         builder, loc, singleBarrierMemDescType, barrierAlloc, idx);
-    mlir::triton::ppu_gpu::InitBarrierOp::create(builder, funcOp->getLoc(), barrierView, 1);
+    mlir::triton::ppu_gpu::InitBarrierOp::create(builder, funcOp->getLoc(),
+                                                 barrierView, 1);
   }
   return barrierAlloc;
 }
@@ -586,10 +587,10 @@ void createToken(
       Value v;
       if (it->second.front()->getSrcOp()->getParentOfType<scf::ForOp>())
         v = ttppuws::CreateTokenOp::create(builder, funcOp.getLoc(),
-                                          channel->numBuffers, tokenLoadType);
+                                           channel->numBuffers, tokenLoadType);
       else
         v = ttppuws::CreateTokenOp::create(builder, funcOp.getLoc(), 1,
-                                          tokenLoadType);
+                                           tokenLoadType);
       commChannel.tokens[consumerAsyncTaskId] = v;
     }
 
@@ -1076,7 +1077,8 @@ void doCodePartition(triton::FuncOp &funcOp, unsigned numBuffers) {
 #include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 class PPUGPUTestWSCodePartitionPass
-    : public impl::PPUGPUTestWSCodePartitionBase<PPUGPUTestWSCodePartitionPass> {
+    : public impl::PPUGPUTestWSCodePartitionBase<
+          PPUGPUTestWSCodePartitionPass> {
 public:
   using impl::PPUGPUTestWSCodePartitionBase<
       PPUGPUTestWSCodePartitionPass>::PPUGPUTestWSCodePartitionBase;

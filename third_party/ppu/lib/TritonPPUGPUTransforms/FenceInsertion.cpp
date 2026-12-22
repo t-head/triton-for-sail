@@ -21,11 +21,11 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "TritonPPUGPUTransforms/Passes.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "TritonPPUGPUTransforms/Passes.h"
 #include "triton/Tools/Sys/GetEnv.hpp"
 #include "llvm/Support/Debug.h"
 
@@ -41,7 +41,7 @@ namespace ttg = mlir::triton::gpu;
 namespace mlir {
 #define GEN_PASS_DEF_TRITONPPUGPUFENCEINSERTION
 #include "TritonPPUGPUTransforms/Passes.h.inc"
-}
+} // namespace mlir
 
 namespace mlir {
 namespace triton {
@@ -161,8 +161,8 @@ private:
 
     // look through `ttg.warp_specialize`.
     if (auto wsOp = dyn_cast<ttg::WarpSpecializePartitionsOp>(argOwner)) {
-      findCopyRegToSharedOps(wsOp.getExplicitCaptures()[argNum],
-                             visited, result);
+      findCopyRegToSharedOps(wsOp.getExplicitCaptures()[argNum], visited,
+                             result);
       return;
     }
 

@@ -501,13 +501,11 @@ def test_signed_remainder_narrowing(factor, divisor, block, device):
         wide_stride = tl.full((), 1 << 32, tl.int64)
         tl.store(Output + tl.arange(0, BLOCK), remainder * wide_stride)
 
-    output = torch.empty((block,), dtype=torch.int64, device=device)
+    output = torch.empty((block, ), dtype=torch.int64, device=device)
     compiled = kernel[(1, )](output, factor, divisor, BLOCK=block, num_warps=4, num_stages=1, debug=False)
     base = (factor * 128 + (1 << 31)) % (1 << 32) - (1 << 31)
-    expected = np.array([
-        _signed_remainder_reference(base + index, divisor) * (1 << 32)
-        for index in range(block)
-    ], dtype=np.int64)
+    expected = np.array([_signed_remainder_reference(base + index, divisor) * (1 << 32) for index in range(block)],
+                        dtype=np.int64)
     np.testing.assert_array_equal(to_numpy(output), expected)
     remainders = [line for line in compiled.asm["ttir"].splitlines() if "arith.remsi" in line]
     assert remainders and all("xi32" in line for line in remainders)
@@ -535,11 +533,9 @@ def test_signed_remainder_narrowing_rejects_unsafe(mode, factor, divisor, base, 
         indices = start + tl.arange(0, 128).to(tl.int64)
         tl.store(Output + tl.arange(0, 128), indices % divisor)
 
-    output = torch.empty((128,), dtype=torch.int64, device=device)
+    output = torch.empty((128, ), dtype=torch.int64, device=device)
     compiled = kernel[(1, )](output, factor, divisor, MODE=mode, num_warps=4, num_stages=1, debug=False)
-    expected = np.array([
-        _signed_remainder_reference(base + index, divisor) for index in range(128)
-    ], dtype=np.int64)
+    expected = np.array([_signed_remainder_reference(base + index, divisor) for index in range(128)], dtype=np.int64)
     np.testing.assert_array_equal(to_numpy(output), expected)
     remainders = [line for line in compiled.asm["ttir"].splitlines() if "arith.remsi" in line]
     assert remainders and all("xi64" in line for line in remainders)
@@ -3084,7 +3080,8 @@ def test_generic_reduction(device):
 @pytest.mark.parametrize("num_ctas", num_ctas_list)
 def test_permute(dtype_str, shape, perm, num_ctas, device):
     check_type_supported(dtype_str, device)  # bfloat16 on cc < 80 will not be tested
-    if dtype_str == "float8e4b15" and (is_hip() or ((is_cuda() or is_ppu()) and torch.cuda.get_device_capability() >= (9, 0))):
+    if dtype_str == "float8e4b15" and (is_hip() or
+                                       ((is_cuda() or is_ppu()) and torch.cuda.get_device_capability() >= (9, 0))):
         pytest.skip("float8e4b15 not supported on ROCm or CUDA >= 9.0")
 
     # triton kernel
@@ -3330,8 +3327,8 @@ def get_test_small_dots_cases():
     get_test_small_dots_cases())
 @pytest.mark.parametrize("num_ctas", num_ctas_list)
 @pytest.mark.parametrize("m8_mma", [0, 1])
-def test_dot(monkeypatch, M, N, K, num_warps, col_a, col_b, epilogue, input_precision, in_dtype, out_dtype, kpack, mma_nonk_size, m8_mma,
-             num_ctas, device):
+def test_dot(monkeypatch, M, N, K, num_warps, col_a, col_b, epilogue, input_precision, in_dtype, out_dtype, kpack,
+             mma_nonk_size, m8_mma, num_ctas, device):
     if is_interpreter():
         if in_dtype == 'bfloat16':
             pytest.skip("bfloat16 is not supported in the interpreter")
@@ -4034,13 +4031,13 @@ def test_dot3d_ppu_batch_offset(monkeypatch, mma, device):
         offs_m = tl.arange(0, BLOCK_M)
         offs_n = tl.arange(0, BLOCK_N)
         offs_k = tl.arange(0, BLOCK_K)
-        lhs_offsets = offs_b[:, None, None] * BLOCK_M * BLOCK_K + offs_m[None, :, None] * BLOCK_K + offs_k[
-            None, None, :]
-        rhs_offsets = offs_b[:, None, None] * BLOCK_K * BLOCK_N + offs_k[None, :, None] * BLOCK_N + offs_n[
-            None, None, :]
+        lhs_offsets = offs_b[:, None, None] * BLOCK_M * BLOCK_K + offs_m[None, :, None] * BLOCK_K + offs_k[None,
+                                                                                                           None, :]
+        rhs_offsets = offs_b[:, None, None] * BLOCK_K * BLOCK_N + offs_k[None, :, None] * BLOCK_N + offs_n[None,
+                                                                                                           None, :]
         result = tl.dot(tl.load(lhs + lhs_offsets), tl.load(rhs + rhs_offsets))
-        output_offsets = offs_b[:, None, None] * BLOCK_M * BLOCK_N + offs_m[None, :, None] * BLOCK_N + offs_n[
-            None, None, :]
+        output_offsets = offs_b[:, None, None] * BLOCK_M * BLOCK_N + offs_m[None, :, None] * BLOCK_N + offs_n[None,
+                                                                                                              None, :]
         tl.store(output + output_offsets, result)
 
     torch.manual_seed(17)
@@ -5661,7 +5658,6 @@ def test_poison_return(device):
 # test extra
 # -----------------------
 
-
 _num_threads = tl.extra.ppu.num_threads if is_ppu() else tl.extra.cuda.num_threads
 
 
@@ -6016,6 +6012,7 @@ def test_num_ctas_pre_sm90(device, fresh_knobs):
     fresh_knobs.runtime.override_arch = str(arch)
     with pytest.raises(ValueError, match=msg):
         _kernel.warmup(src, grid=(1, ), num_ctas=2)
+
 
 # -----------------------
 # test propagate_nan
@@ -6882,8 +6879,8 @@ def test_dot_multidim(rank, trans_a, trans_b, device):
     assert torch.allclose(c, d, rtol=1e-3, atol=1e-2)
 
 
-@pytest.mark.skipif(Version(np.__version__) < Version("2.0.0"),
-                    reason="test uses np.concat which requires numpy >= 2.0.0")
+@pytest.mark.skipif(
+    Version(np.__version__) < Version("2.0.0"), reason="test uses np.concat which requires numpy >= 2.0.0")
 @pytest.mark.parametrize("dtype_str", ["float32", "float64"])
 def test_libdevice_rint(dtype_str, device):
     iinfo32 = np.iinfo(np.int32)

@@ -21,12 +21,12 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TritonPPUGPUToLLVM/TIXAsmFormat.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 
 #include "Utility.h"
@@ -105,8 +105,7 @@ struct InvalBarrierOpConversion
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
   const ppu::TargetInfo *targetInfo;
   InvalBarrierOpConversion(LLVMTypeConverter &typeConverter,
-                           PatternBenefit benefit,
-                           ppu::TargetInfo &targetInfo)
+                           PatternBenefit benefit, ppu::TargetInfo &targetInfo)
       : ConvertOpToLLVMPattern(typeConverter, benefit),
         targetInfo(&targetInfo) {}
 
@@ -172,8 +171,7 @@ struct WaitBarrierOpConversion
     : public ConvertOpToLLVMPattern<triton::ppu_gpu::WaitBarrierOp> {
   const ppu::TargetInfo *targetInfo;
   WaitBarrierOpConversion(LLVMTypeConverter &typeConverter,
-                          PatternBenefit benefit,
-                          ppu::TargetInfo &targetInfo)
+                          PatternBenefit benefit, ppu::TargetInfo &targetInfo)
       : ConvertOpToLLVMPattern(typeConverter, benefit),
         targetInfo(&targetInfo) {}
 

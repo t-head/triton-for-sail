@@ -27,11 +27,11 @@
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
 #include "mlir/IR/PatternMatch.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "ppu/include/TritonPPUGPUToLLVM/TIXAsmFormat.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Tools/GenericSwizzling.h"
 #include "triton/Tools/LayoutUtils.h"
@@ -232,10 +232,10 @@ struct ConvertLayoutOpSwizzlingConversion
       SmallVector<Value> tileOutVals;
       // idxDst 0: ld.shared, idxDst 1: ldmatrix, idxDst 2: ldmatrix.trans
       if (idxDst == 0) {
-        tileOutVals = lowerLdStShared(
-            loc, ctx, loadCvtNoBlock, {}, llvmElemTy, smemBase,
-            /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset, rewriter,
-            targetInfo);
+        tileOutVals =
+            lowerLdStShared(loc, ctx, loadCvtNoBlock, {}, llvmElemTy, smemBase,
+                            /*paddingShifts=*/{}, affineOffset,
+                            maskSpanAffineOffset, rewriter, targetInfo);
       } else {
         assert(idxDst == 1 || idxDst == 2);
         bool transpose = idxDst == 2;

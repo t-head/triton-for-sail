@@ -1,17 +1,16 @@
+#include "TritonPPUGPUTransforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Allocation.h"
 #include "triton/Analysis/Membar.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "TritonPPUGPUTransforms/Passes.h"
 
 //===----------------------------------------------------------------------===//
 //
-// On PPU0017+, async proxy is separate from generic proxy, so when shared memory
-// is the generic proxy to the async proxy we need to insert a fence to ensure
-// memory consistency.
-// This pass analyzes dependencies and will conservatively insert fences to
-// avoid race conditions between proxies.
+// On PPU0017+, async proxy is separate from generic proxy, so when shared
+// memory is the generic proxy to the async proxy we need to insert a fence to
+// ensure memory consistency. This pass analyzes dependencies and will
+// conservatively insert fences to avoid race conditions between proxies.
 //
 // This pass runs after shared memory allocation, to make sure we insert fences
 // between ops accessing aliasing buffers if needed.
@@ -42,19 +41,18 @@ Value getSmemDest(Operation *op) {
           dyn_cast<triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp>(op)) {
     return asyncTMACopyGlobalToLocalOp.getResult();
   }
-  if (auto asyncTMAGatherOp =
-          dyn_cast<triton::ppu_gpu::AsyncTMAGatherOp>(op)) {
+  if (auto asyncTMAGatherOp = dyn_cast<triton::ppu_gpu::AsyncTMAGatherOp>(op)) {
     return asyncTMAGatherOp.getResult();
   }
   return Value();
 }
 
 bool isAsyncProxyRead(Operation *op) {
-  return isa<triton::ppu_gpu::WarpGroupDotOp,
-             triton::ppu_gpu::WarpGroupDotScaledOp,
-             triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp,
-             triton::ppu_gpu::AsyncTMAScatterOp,
-             triton::ppu_gpu::AsyncTMAReduceOp>(op);
+  return isa<
+      triton::ppu_gpu::WarpGroupDotOp, triton::ppu_gpu::WarpGroupDotScaledOp,
+      triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp,
+      triton::ppu_gpu::AsyncTMAScatterOp, triton::ppu_gpu::AsyncTMAReduceOp>(
+      op);
 }
 
 bool isAsyncProxyReadSource(Operation *op, Value value) {
@@ -70,8 +68,7 @@ bool isAsyncProxyReadSource(Operation *op, Value value) {
           dyn_cast<triton::ppu_gpu::AsyncTMAScatterOp>(op)) {
     return value == asyncTMAScatterOp.getSrc();
   }
-  if (auto asyncTMAReduceOp =
-          dyn_cast<triton::ppu_gpu::AsyncTMAReduceOp>(op)) {
+  if (auto asyncTMAReduceOp = dyn_cast<triton::ppu_gpu::AsyncTMAReduceOp>(op)) {
     return value == asyncTMAReduceOp.getSrc();
   }
   if (auto warpGroupDotOp = dyn_cast<triton::ppu_gpu::WarpGroupDotOp>(op)) {
@@ -88,8 +85,8 @@ bool isAsyncProxyReadSource(Operation *op, Value value) {
 bool ignoreOpForProxyFence(Operation *op) {
   return isAsyncProxyRead(op) || isAsyncProxyWrite(op) ||
          isa<triton::ppu_gpu::ArriveBarrierOp, triton::ppu_gpu::WaitBarrierOp,
-             triton::ppu_gpu::InitBarrierOp,
-             triton::ppu_gpu::InvalBarrierOp>(op);
+             triton::ppu_gpu::InitBarrierOp, triton::ppu_gpu::InvalBarrierOp>(
+             op);
 }
 
 bool filterFn(Operation *op, Operation *other, Allocation *allocation) {
@@ -196,7 +193,8 @@ void ProxyFenceAnalysis::update(Operation *op, BlockInfo *blockInfo,
 } // namespace
 
 struct ProxyFenceInsertionPass
-    : public ::mlir::impl::TritonPPUGPUProxyFenceInsertionBase<ProxyFenceInsertionPass> {
+    : public ::mlir::impl::TritonPPUGPUProxyFenceInsertionBase<
+          ProxyFenceInsertionPass> {
 
 public:
   using ::mlir::impl::TritonPPUGPUProxyFenceInsertionBase<

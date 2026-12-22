@@ -76,8 +76,7 @@ def test_ppu_utility_cache_depends_on_linked_driver(monkeypatch):
     monkeypatch.setattr(ppu_driver_module, "compile_module_from_src", fake_compile_module_from_src)
     monkeypatch.setattr(ppu_driver_module, "library_dirs", lambda: [])
     monkeypatch.setattr(ppu_driver_module, "PyHGtensorMap", ppu_driver_module.PyHGtensorMap)
-    driver_c = ppu_driver_module.Path(
-        ppu_driver_module.os.path.join(ppu_driver_module.dirname, "driver.c")).read_text()
+    driver_c = ppu_driver_module.Path(ppu_driver_module.os.path.join(ppu_driver_module.dirname, "driver.c")).read_text()
 
     had_instance = hasattr(ppu_driver_module.HggcUtils, "instance")
     original_instance = getattr(ppu_driver_module.HggcUtils, "instance", None)

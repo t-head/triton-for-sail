@@ -30,9 +30,9 @@
 #include "acblas_instance.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/NVVM/NVVMToLLVMIRTranslation.h"
-#include "ppu/ppu0017/include/Transforms/Passes.h"
-#include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
 #include "passes.h"
+#include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "llvm/IR/Constants.h"
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -42,21 +42,21 @@ namespace py = pybind11;
 
 void init_triton_ppu_passes_ttgpuir(py::module &&m) {
   using namespace mlir::triton;
-  m.def("add_allocate_shared_memory_ppu",
-        [](mlir::PassManager &pm, int32_t capability) {
-          pm.addPass(mlir::triton::createAllocateSharedMemoryPPUPass(
-              capability));
-        });
-  m.def("add_to_llvmir",
-        [](mlir::PassManager &pm, int32_t capability) {
-          pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(
-              capability));
-        });
-  ADD_PASS_WRAPPER_0("add_accelerate_matmul", mlir::createTritonPPUGPUAccelerateMatmul);
+  m.def("add_allocate_shared_memory_ppu", [](mlir::PassManager &pm,
+                                             int32_t capability) {
+    pm.addPass(mlir::triton::createAllocateSharedMemoryPPUPass(capability));
+  });
+  m.def("add_to_llvmir", [](mlir::PassManager &pm, int32_t capability) {
+    pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(capability));
+  });
+  ADD_PASS_WRAPPER_0("add_accelerate_matmul",
+                     mlir::createTritonPPUGPUAccelerateMatmul);
   ADD_PASS_WRAPPER_0("add_convert_libdevice_func_to_ppu",
                      mlir::triton::createConvertLibdeviceFuncToPPUPass);
-  ADD_PASS_WRAPPER_0("add_ppu_reorder_instructions", mlir::createTritonPPUGPUReorderInstructions);
-  ADD_PASS_WRAPPER_0("add_optimize_native_fp8_dot_b", mlir::createTritonPPUGPUOptimizeNativeFp8DotB);
+  ADD_PASS_WRAPPER_0("add_ppu_reorder_instructions",
+                     mlir::createTritonPPUGPUReorderInstructions);
+  ADD_PASS_WRAPPER_0("add_optimize_native_fp8_dot_b",
+                     mlir::createTritonPPUGPUOptimizeNativeFp8DotB);
 }
 
 static std::unique_ptr<mlir::Pass>
@@ -81,15 +81,13 @@ void init_triton_ppu_passes_ttppugpuir(py::module &&m) {
                      createTritonPPUGPUProxyFenceInsertionWrapper, int32_t);
   ADD_PASS_WRAPPER_0("add_tma_lowering",
                      mlir::createTritonPPUGPUTMALoweringPass);
-  ADD_PASS_WRAPPER_0("add_aiu_lowering",
-                     mlir::createTritonPPUAIULoweringPass);
+  ADD_PASS_WRAPPER_0("add_aiu_lowering", mlir::createTritonPPUAIULoweringPass);
   ADD_PASS_WRAPPER_0("add_ppugpu_to_llvm",
                      mlir::triton::createConvertPPUGPUToLLVM);
   ADD_PASS_WRAPPER_0("add_warp_specialize_to_llvm",
                      mlir::triton::createConvertWarpSpecializeToLLVMPPU);
-  ADD_PASS_WRAPPER_0(
-      "add_optimize_descriptor_encoding",
-      mlir::createTritonPPUGPUOptimizeDescriptorEncodingPass);
+  ADD_PASS_WRAPPER_0("add_optimize_descriptor_encoding",
+                     mlir::createTritonPPUGPUOptimizeDescriptorEncodingPass);
 }
 
 void init_triton_ppu_passes_ppuws(py::module &&m) {

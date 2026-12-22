@@ -50,9 +50,8 @@ int getArefDepth(MemDescType bufTy) {
 
 MemDescType getArefViewBufferType(MemDescType bufTy) {
   auto shape = bufTy.getShape();
-  return gpu::MemDescType::get(shape.drop_front(),
-                               bufTy.getElementType(), bufTy.getEncoding(),
-                               bufTy.getMemorySpace(),
+  return gpu::MemDescType::get(shape.drop_front(), bufTy.getElementType(),
+                               bufTy.getEncoding(), bufTy.getMemorySpace(),
                                /*mutableMemory*/ true,
                                /*allocShape=*/bufTy.getAllocShape());
 }

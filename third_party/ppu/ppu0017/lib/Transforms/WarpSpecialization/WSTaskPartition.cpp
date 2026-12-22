@@ -27,9 +27,9 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "ppu/ppu0017/include/Transforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 
 #define DEBUG_TYPE "ppugpu-ws-task-partition"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
@@ -156,7 +156,8 @@ void doTaskPartition(triton::FuncOp &funcOp, unsigned numWarpGroups) {
 #include "ppu/ppu0017/include/Transforms/Passes.h.inc"
 
 class PPUGPUTestWSTaskPartitionPass
-    : public impl::PPUGPUTestWSTaskPartitionBase<PPUGPUTestWSTaskPartitionPass> {
+    : public impl::PPUGPUTestWSTaskPartitionBase<
+          PPUGPUTestWSTaskPartitionPass> {
 public:
   using impl::PPUGPUTestWSTaskPartitionBase<
       PPUGPUTestWSTaskPartitionPass>::PPUGPUTestWSTaskPartitionBase;

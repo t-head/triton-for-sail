@@ -1,5 +1,8 @@
+#include "TritonPPUGPUTransforms/Passes.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/PassManager.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Types.h"
@@ -7,9 +10,6 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/TritonGPUInterfaces.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "TritonPPUGPUTransforms/Passes.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Tools/LayoutUtils.h"
 #include "llvm/ADT/PriorityWorklist.h"
 #include <algorithm>
@@ -227,7 +227,7 @@ Attribute getFallbackSharedEncoding(RankedTensorType tensorType,
     SmallVector<unsigned> ctasPerCGA(tensorType.getRank(), 1);
     ctasPerCGA.back() = numCTAs;
     ctaLayout = ttg::CGAEncodingAttr::fromSplitParams(ctx, ctasPerCGA,
-                                                    ctasPerCGA, order);
+                                                      ctasPerCGA, order);
   } else if (ctaLayout.getRank() != tensorType.getRank())
     ctaLayout = updateCTALayoutForShape(ctaLayout, shape);
 

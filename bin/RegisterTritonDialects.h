@@ -49,11 +49,11 @@
 #include "ppu/include/Dialect/PPUGPU/IR/Dialect.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
 #include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
-#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "ppu/include/PPUGPUToLLVM/Passes.h"
 #include "ppu/include/TritonPPUGPUToLLVM/Passes.h"
 #include "ppu/include/TritonPPUGPUTransforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 
 #include "triton/Tools/PluginUtils.h"
 #include "triton/Tools/Sys/GetEnv.hpp"
@@ -181,8 +181,7 @@ inline void registerTritonDialects(mlir::DialectRegistry &registry) {
       mlir::triton::TritonDialect, mlir::cf::ControlFlowDialect,
       mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect,
       mlir::triton::ppu_gpu::TritonPPUGPUDialect,
-      mlir::triton::ppugpu::PPUGPUDialect,
-      mlir::triton::ppuws::PPUWSDialect,
+      mlir::triton::ppugpu::PPUGPUDialect, mlir::triton::ppuws::PPUWSDialect,
       mlir::triton::gpu::TritonGPUDialect,
       mlir::triton::instrument::TritonInstrumentDialect,
       mlir::math::MathDialect, mlir::arith::ArithDialect, mlir::scf::SCFDialect,

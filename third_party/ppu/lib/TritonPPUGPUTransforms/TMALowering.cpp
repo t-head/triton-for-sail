@@ -21,26 +21,26 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "TritonPPUGPUTransforms/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Attributes.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/TritonGPUInterfaces.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "TritonPPUGPUTransforms/Passes.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "llvm/Support/ErrorHandling.h"
 
 namespace mlir {
 #define GEN_PASS_DEF_TRITONPPUGPUTMALOWERINGPASS
 #include "TritonPPUGPUTransforms/Passes.h.inc"
-}
+} // namespace mlir
 
 namespace mlir {
 namespace triton {
@@ -77,7 +77,7 @@ lowerTMALoad(Operation *op, RankedTensorType tensorType, Value desc,
                     tensorType.getElementType().getIntOrFloatBitWidth() / 8;
   Value pred = arith::ConstantIntOp::create(rewriter, loc, 1, 1);
   triton::ppu_gpu::BarrierExpectOp::create(rewriter, loc, barrierAlloc,
-                                              sizeInBytes, pred);
+                                           sizeInBytes, pred);
   createLoad(desc, barrierAlloc, alloc, pred);
   Value phase = arith::ConstantIntOp::create(rewriter, loc, 0, 32);
   WaitBarrierOp::create(rewriter, loc, barrierAlloc, phase);
@@ -182,9 +182,9 @@ struct TMAScatterLowering : public OpRewritePattern<DescriptorScatterOp> {
   LogicalResult matchAndRewrite(DescriptorScatterOp op,
                                 PatternRewriter &rewriter) const override {
     auto createStore = [&](Value tmaPtr, Value alloc) {
-      triton::ppu_gpu::AsyncTMAScatterOp::create(rewriter, op.getLoc(),
-                                                    tmaPtr, op.getXOffsets(),
-                                                    op.getYOffset(), alloc);
+      triton::ppu_gpu::AsyncTMAScatterOp::create(rewriter, op.getLoc(), tmaPtr,
+                                                 op.getXOffsets(),
+                                                 op.getYOffset(), alloc);
     };
     lowerTMAStore(op, op.getSrc(), op.getDesc(), createStore, rewriter);
     return success();

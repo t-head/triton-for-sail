@@ -1,13 +1,13 @@
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/Transforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonInstrument/IR/Dialect.h"
 #include "triton/Dialect/TritonInstrument/IR/FunctionBuilder.h"
 #include "triton/Dialect/TritonInstrument/IR/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 
 // clang-format off
 // Concurrency Sanitizer data structures:
@@ -709,14 +709,14 @@ private:
         info->commitKind = CommitKind::Wgmma;
         info->implicitCommit = true;
         info->barriers = {};
-        info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
-            /*.rw =*/MemEffectsOpInfo::Effects::Read,
-            /*.buf =*/wgmmaScaledOp.getA(),
-            /*.operandName =*/"A"});
-        info->operandEffects.emplace_back(MemEffectsOpInfo::Effects{
-            /*.rw =*/MemEffectsOpInfo::Effects::Read,
-            /*.buf =*/wgmmaScaledOp.getB(),
-            /*.operandName =*/"B"});
+        info->operandEffects.emplace_back(
+            MemEffectsOpInfo::Effects{/*.rw =*/MemEffectsOpInfo::Effects::Read,
+                                      /*.buf =*/wgmmaScaledOp.getA(),
+                                      /*.operandName =*/"A"});
+        info->operandEffects.emplace_back(
+            MemEffectsOpInfo::Effects{/*.rw =*/MemEffectsOpInfo::Effects::Read,
+                                      /*.buf =*/wgmmaScaledOp.getB(),
+                                      /*.operandName =*/"B"});
       }
     }
     return info;

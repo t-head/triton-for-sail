@@ -178,9 +178,8 @@ class LowerWarpGroup : public OpRewritePattern<WarpGroupOp> {
 
     auto &block = wsOp.getPartitionOpHolder().emplaceBlock();
     rewriter.setInsertionPointToStart(&block);
-    auto wspOp =
-        WarpSpecializePartitionsOp::create(rewriter, loc, inputs,
-                                           partitions.size());
+    auto wspOp = WarpSpecializePartitionsOp::create(rewriter, loc, inputs,
+                                                    partitions.size());
     auto regions = wspOp.getPartitionRegions();
 
     for (auto [in, out, mapping] : zip(partitions, regions, mappings))

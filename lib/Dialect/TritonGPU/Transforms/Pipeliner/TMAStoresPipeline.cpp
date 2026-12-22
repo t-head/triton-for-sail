@@ -1,11 +1,11 @@
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Schedule.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 
 using namespace mlir;
 namespace tt = mlir::triton;
@@ -38,10 +38,11 @@ static SmallVector<TMAStore> getTMAStores(scf::ForOp forOp) {
 static Value createAlloc(scf::ForOp &forOp, const TMAStore &store) {
   OpBuilder builder(forOp);
   RankedTensorType ty = store.src.getType();
-  auto encoding = ttpg::isPPUTarget(store.op)
-                      ? ttpg::getEncodingFromDescriptor(store.op, ty, store.desc)
-                      : triton::nvidia_gpu::getEncodingFromDescriptor(
-                            store.op, ty, store.desc);
+  auto encoding =
+      ttpg::isPPUTarget(store.op)
+          ? ttpg::getEncodingFromDescriptor(store.op, ty, store.desc)
+          : triton::nvidia_gpu::getEncodingFromDescriptor(store.op, ty,
+                                                          store.desc);
   Attribute sharedMemorySpace =
       triton::gpu::SharedMemorySpaceAttr::get(ty.getContext());
   Type memdescType =
@@ -69,18 +70,19 @@ static void createTMAAsyncCopy(scf::ForOp forOp, const TMAStore &store,
           storeOp.getDesc().getType().getBlockType().getEncoding(),
           storeOp.getIndices());
       ttpg::AsyncTMACopyLocalToGlobalOp::create(builder, loc, desc, indices,
-                                              alloc);
+                                                alloc);
     } else if (auto reduceOp = dyn_cast<tt::DescriptorReduceOp>(store.op)) {
       auto indices = ttpg::translateTMAIndices(
           builder, reduceOp.getLoc(),
           reduceOp.getDesc().getType().getBlockType().getEncoding(),
           reduceOp.getIndices());
       ttpg::AsyncTMAReduceOp::create(builder, loc, reduceOp.getKind(), desc,
-                                   indices, alloc);
+                                     indices, alloc);
     } else {
       auto scatterOp = cast<tt::DescriptorScatterOp>(store.op);
-      ttpg::AsyncTMAScatterOp::create(builder, loc, desc, scatterOp.getXOffsets(),
-                                    scatterOp.getYOffset(), alloc);
+      ttpg::AsyncTMAScatterOp::create(builder, loc, desc,
+                                      scatterOp.getXOffsets(),
+                                      scatterOp.getYOffset(), alloc);
     }
     store.op->erase();
     return;

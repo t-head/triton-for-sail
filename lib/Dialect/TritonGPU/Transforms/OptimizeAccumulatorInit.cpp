@@ -1,11 +1,11 @@
 #include "mlir/Transforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/OpInterfaces.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 
 namespace mlir {
 namespace triton {
@@ -70,7 +70,7 @@ bool dotSupportsAccInitFlag(Operation *op) {
     // initialization that would degrade the performance.
     return !wgDotOp.needsPartialAccumulator();
   } else if (auto wgDotScaledOp =
-          dyn_cast<triton::ppu_gpu::WarpGroupDotScaledOp>(op)) {
+                 dyn_cast<triton::ppu_gpu::WarpGroupDotScaledOp>(op)) {
     return !wgDotScaledOp.needsPartialAccumulator();
   }
   if (isa<triton::nvidia_gpu::MMAv5OpInterface>(op)) {

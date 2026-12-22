@@ -18,8 +18,10 @@ elif not is_hip() and torch.cuda.is_available() and torch.cuda.get_device_capabi
     cublas_workspace = torch.empty(32 * 1024 * 1024, device="cuda", dtype=torch.uint8)
     cublas = nvidia.cublas.CublasLt(cublas_workspace)
 
+
 def is_ppu17():
     return is_ppu() and torch.cuda.get_device_capability()[0] == 9
+
 
 def is_hopper_or_blackwell():
     return is_hopper() or is_blackwell()
@@ -335,7 +337,7 @@ def test_warp_specialize_tma_matmul_retry_restores_ir():
 
     triton.set_allocator(lambda size, align, stream: torch.empty(size, dtype=torch.int8, device="cuda"))
     kernel = matmul_tma_ws_kernel[(1, )](A, B, C, *A.stride(), *B.stride(), *C.stride(), M, N, K, 2, 64, 128, 64, 8,
-                                        num_warps=4, USE_FP8=False, A_USE_TMA=True, B_USE_TMA=True)
+                                         num_warps=4, USE_FP8=False, A_USE_TMA=True, B_USE_TMA=True)
     ttgir = kernel.asm["ttgir"]
     assert "ttg.warp_specialize" in ttgir
     assert ttgir.count("partition0(") == 1

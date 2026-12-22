@@ -34,6 +34,7 @@
 #include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "Utility.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -42,7 +43,6 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Tools/LayoutUtils.h"
 
 #include <cassert>
@@ -592,8 +592,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
 
   LogicalResult
   PPUAIUV1Conversion(triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp op,
-                  OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const {
+                     OpAdaptor adaptor,
+                     ConversionPatternRewriter &rewriter) const {
     auto loc = op.getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     Type llvmElemTy =
@@ -612,7 +612,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
 
     int elementSizeInBytes =
         op.getResult().getType().getElementType().getIntOrFloatBitWidth() / 8;
-    assert((elementSizeInBytes == 4 || elementSizeInBytes == 2 || elementSizeInBytes == 1) &&
+    assert((elementSizeInBytes == 4 || elementSizeInBytes == 2 ||
+            elementSizeInBytes == 1) &&
            "AIU load only supports b32, b16 and b8 element type on PPU0010");
 
     int totalNumElements = product(op.getResult().getType().getShape());
@@ -668,8 +669,9 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
 
     unsigned numCopies = tileC / channelElemsPerCTA;
     //@$0
-    std::string dtype = (elementSizeInBytes == 4) ? ".b32" :
-                        (elementSizeInBytes == 2) ? ".b16" : ".b8";
+    std::string dtype = (elementSizeInBytes == 4)   ? ".b32"
+                        : (elementSizeInBytes == 2) ? ".b16"
+                                                    : ".b8";
     std::string aiuInst =
         "ppu.cp.async.aiu.bulk.tensor.shared.global.padz.swzl.zfill." +
         std::to_string(rank) + "d" + dtype +
@@ -718,9 +720,9 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     }
 
     // Drop the result token.
-    Value zero = LLVM::ConstantOp::create(
-        rewriter, op.getLoc(), IntegerType::get(op.getContext(), 32),
-        rewriter.getI32IntegerAttr(0));
+    Value zero = LLVM::ConstantOp::create(rewriter, op.getLoc(),
+                                          IntegerType::get(op.getContext(), 32),
+                                          rewriter.getI32IntegerAttr(0));
     rewriter.replaceOp(op, zero);
     return success();
   }
@@ -763,7 +765,7 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     unsigned swizzledElems = swizzledBytes / elementSizeInBytes;
     unsigned aiuFactor = swizzledElems / cubeCElems;
     assert((cubeCElems == 32 / elementSizeInBytes && aiuFactor == 2) ||
-             (cubeCElems != 32 / elementSizeInBytes && aiuFactor == 1));
+           (cubeCElems != 32 / elementSizeInBytes && aiuFactor == 1));
     unsigned cubeElems = cubeWElems * cubeCElems * aiuFactor;
 
     unsigned warpCopyC = aiuLoad[2];
@@ -816,14 +818,19 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     }
     //@$0
     std::string aiuInst;
-    std::string dtype = (elementSizeInBytes == 4)
-                            ? ".b32"
-                            : (elementSizeInBytes == 2) ? ".b16" : ".b8";
-    aiuInst = "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.swzl" + dtype +
-              "[$0], [$1], {$2, $3, $4}, {$5, $6, $7}, {$8, $9}, {$10, $11, $12}, $13;";
-    if(isNeedPred) {
-      aiuInst = "@$0 ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.swzl" + dtype +
-                "[$1], [$2], {$3, $4, $5}, {$6, $7, $8}, {$9, $10}, {$11, $12, $13}, $14;";
+    std::string dtype = (elementSizeInBytes == 4)   ? ".b32"
+                        : (elementSizeInBytes == 2) ? ".b16"
+                                                    : ".b8";
+    aiuInst = "ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.swzl" +
+              dtype +
+              "[$0], [$1], {$2, $3, $4}, {$5, $6, $7}, {$8, $9}, {$10, $11, "
+              "$12}, $13;";
+    if (isNeedPred) {
+      aiuInst =
+          "@$0 ppu.cp.async.aiu.bulk.tensor.shared.global.2d.tile.padz.swzl" +
+          dtype +
+          "[$1], [$2], {$3, $4, $5}, {$6, $7, $8}, {$9, $10}, {$11, $12, $13}, "
+          "$14;";
     }
     Value predW = b.icmp_ult(warpIdxM, b.i32_val(warpCopyW));
     auto i32Ty = IntegerType::get(op.getContext(), 32);
@@ -833,7 +840,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
       Value predC = b.icmp_ult(b.add(copiesLoc, warpsLoc), b.i32_val(tileC));
       Value pred = b.and_(predC, predW);
 
-      Value tensorStrideW = b.mul(b.trunc(i32Ty, dimC), b.i32_val(elementSizeInBytes));
+      Value tensorStrideW =
+          b.mul(b.trunc(i32Ty, dimC), b.i32_val(elementSizeInBytes));
       Value tensorStrideN = b.mul(b.trunc(i32Ty, dimW), tensorStrideW);
 #if 1
       Value startW = b.add(coordW, b.mul(warpIdxM, b.i32_val(cubeWElems)));
@@ -878,9 +886,9 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     }
 
     // Drop the result token.
-    Value zero = LLVM::ConstantOp::create(
-        rewriter, op.getLoc(), IntegerType::get(op.getContext(), 32),
-        rewriter.getI32IntegerAttr(0));
+    Value zero = LLVM::ConstantOp::create(rewriter, op.getLoc(),
+                                          IntegerType::get(op.getContext(), 32),
+                                          rewriter.getI32IntegerAttr(0));
     rewriter.replaceOp(op, zero);
     return success();
   }
@@ -1614,7 +1622,8 @@ static LinearLayout getMsgToPackedOffsetLayout(ttg::MemDescType ty) {
   auto kBlock = str_attr("block");
   auto shapePerCTA = ttg::getShapePerCTA(ty);
   int rank = shapePerCTA.size();
-  auto blockShape = mlir::triton::ppu_gpu::getTMABlockShape(ty, /*packedSize=*/true);
+  auto blockShape =
+      mlir::triton::ppu_gpu::getTMABlockShape(ty, /*packedSize=*/true);
   auto outDimNames = standardOutDimNames(ctx, rank);
   LinearLayout msgToOffset;
   for (int dim = 0; dim < rank; ++dim) {
@@ -1681,7 +1690,8 @@ struct AsyncTMACopyGlobalToLocalOpConversion
     auto mod = op->getParentOfType<ModuleOp>();
     int numWarps = ttg::lookupNumWarps(op);
     int warpSize = ttg::TritonGPUDialect::getThreadsPerWarp(mod);
-    Value warpID = mlir::triton::gpu::WarpIdOp::create(rewriter, loc, /*omitUniformHint=*/false);
+    Value warpID = mlir::triton::gpu::WarpIdOp::create(
+        rewriter, loc, /*omitUniformHint=*/false);
     Value pred = adaptor.getPred();
     // Select just one thread for the TMA copy. This also helps the compiler to
     // figure out that the op is uniform.
@@ -1778,7 +1788,8 @@ LogicalResult convertTMAStoreLikeOp(Operation *op,
   auto mod = op->getParentOfType<ModuleOp>();
   int numWarps = ttg::lookupNumWarps(op);
   int warpSize = ttg::TritonGPUDialect::getThreadsPerWarp(mod);
-  Value warpID = mlir::triton::gpu::WarpIdOp::create(rewriter, loc, /*omitUniformHint=*/false);
+  Value warpID = mlir::triton::gpu::WarpIdOp::create(rewriter, loc,
+                                                     /*omitUniformHint=*/false);
   auto shapePerCTA = ttg::getShapePerCTA(srcTy);
 
   auto rank = coords.size();
@@ -1954,7 +1965,8 @@ static LogicalResult iterateGatherScatterIndices(
 
   // Each gather4 instructions reads contigDimSize columns, 4 rows at a time.
   auto shapePerCTA = ttg::getShapePerCTA(smemType);
-  auto tmaBlockShape = mlir::triton::ppu_gpu::getTMABlockShape(smemType, /*packedSize=*/true);
+  auto tmaBlockShape =
+      mlir::triton::ppu_gpu::getTMABlockShape(smemType, /*packedSize=*/true);
   unsigned innerBlockSize = shapePerCTA.back();
   unsigned contigDimSize = tmaBlockShape.back();
   unsigned numMessagesPerRow = ceil<unsigned>(innerBlockSize, contigDimSize);
@@ -1983,7 +1995,8 @@ static LogicalResult iterateGatherScatterIndices(
   if (freeVars[kLane] != (threadsPerWarp - 1))
     return op->emitError("x offsets must be broadcasted across each warp");
 
-  Value warpId = mlir::triton::gpu::WarpIdOp::create(rewriter, loc, /*omitUniformHint=*/false);
+  Value warpId = mlir::triton::gpu::WarpIdOp::create(rewriter, loc,
+                                                     /*omitUniformHint=*/false);
   Value blockId = ppugpu::ClusterCTAIdOp::create(rewriter, loc);
 
   // Mask out warps with redundant x offsets.
@@ -2135,12 +2148,14 @@ LogicalResult AsyncTMAScatterOpConversion::matchAndRewrite(
 }
 
 struct AsyncCopyMbarrierArriveOpConversion
-    : public ConvertOpToLLVMPattern<mlir::triton::ppu_gpu::AsyncCopyMbarrierArriveOp> {
+    : public ConvertOpToLLVMPattern<
+          mlir::triton::ppu_gpu::AsyncCopyMbarrierArriveOp> {
   using ConvertOpToLLVMPattern<
       mlir::triton::ppu_gpu::AsyncCopyMbarrierArriveOp>::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(mlir::triton::ppu_gpu::AsyncCopyMbarrierArriveOp op, OpAdaptor adaptor,
+  matchAndRewrite(mlir::triton::ppu_gpu::AsyncCopyMbarrierArriveOp op,
+                  OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
     auto noinc = op.getNoIncrement();
@@ -2150,7 +2165,7 @@ struct AsyncCopyMbarrierArriveOpConversion
         rewriter);
     TritonLLVMOpBuilder b(loc, rewriter);
     NVVM::CpAsyncMBarrierArriveOp::create(rewriter, loc,
-                                                barrierMemObj.getBase(), noinc);
+                                          barrierMemObj.getBase(), noinc);
     op->erase();
     return success();
   }

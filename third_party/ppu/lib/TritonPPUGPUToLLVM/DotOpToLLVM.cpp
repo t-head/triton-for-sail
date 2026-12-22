@@ -61,25 +61,26 @@ LogicalResult convertPPUMmaV3n8(triton::DotOp op,
                                 ConversionPatternRewriter &rewriter);
 
 LogicalResult convertMMADotScaledPPUV17(triton::DotScaledOp op,
-                                  triton::DotScaledOp::Adaptor adaptor,
-                                  const LLVMTypeConverter *typeConverter,
-                                  ConversionPatternRewriter &rewriter);
+                                        triton::DotScaledOp::Adaptor adaptor,
+                                        const LLVMTypeConverter *typeConverter,
+                                        ConversionPatternRewriter &rewriter);
 
-LogicalResult convertMMADotScaledPPUV17n8(
-    triton::DotScaledOp op, triton::DotScaledOp::Adaptor adaptor,
-    const LLVMTypeConverter *typeConverter,
-    ConversionPatternRewriter &rewriter);
+LogicalResult
+convertMMADotScaledPPUV17n8(triton::DotScaledOp op,
+                            triton::DotScaledOp::Adaptor adaptor,
+                            const LLVMTypeConverter *typeConverter,
+                            ConversionPatternRewriter &rewriter);
 
 LogicalResult convertPPUWGMMA(triton::ppu_gpu::WarpGroupDotOp op,
-                           triton::ppu_gpu::WarpGroupDotOp::Adaptor adaptor,
-                           const LLVMTypeConverter *typeConverter,
-                           ConversionPatternRewriter &rewriter, Value thread);
+                              triton::ppu_gpu::WarpGroupDotOp::Adaptor adaptor,
+                              const LLVMTypeConverter *typeConverter,
+                              ConversionPatternRewriter &rewriter,
+                              Value thread);
 LogicalResult
 convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
                    triton::ppu_gpu::WarpGroupDotScaledOp::Adaptor adaptor,
                    const LLVMTypeConverter *typeConverter,
                    ConversionPatternRewriter &rewriter, Value thread);
-
 
 namespace {
 struct ScaledDotOpConversion
@@ -103,8 +104,9 @@ struct ScaledDotOpConversion
       else if (mmaLayout.isPPU0017()) {
         if (mmaLayout.getInstrShape().back() == 8)
           return convertMMADotScaledPPUV17n8(op, adaptor, getTypeConverter(),
-                                            rewriter);
-        return convertMMADotScaledPPUV17(op, adaptor, getTypeConverter(), rewriter);
+                                             rewriter);
+        return convertMMADotScaledPPUV17(op, adaptor, getTypeConverter(),
+                                         rewriter);
       }
       llvm::report_fatal_error(
           "Unsupported MMA kind found when converting DotScaledOp to LLVM.");
@@ -177,7 +179,7 @@ struct WarpGroupDotOpConversion
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
     return convertPPUWGMMA(op, adaptor, getTypeConverter(), rewriter,
-                        getThreadId(rewriter, loc));
+                           getThreadId(rewriter, loc));
   }
 };
 
@@ -187,8 +189,7 @@ struct WarpGroupDotScaledOpConversion
       triton::ppu_gpu::WarpGroupDotScaledOp>::ConvertOpToLLVMPattern;
 
   LogicalResult
-  matchAndRewrite(triton::ppu_gpu::WarpGroupDotScaledOp op,
-                  OpAdaptor adaptor,
+  matchAndRewrite(triton::ppu_gpu::WarpGroupDotScaledOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
     return convertWGMMAScaled(op, adaptor, getTypeConverter(), rewriter,

@@ -23,11 +23,11 @@
 
 #include <queue>
 
+#include "TritonPPUGPUTransforms/Passes.h"
 #include "mlir/Support/LLVM.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "TritonPPUGPUTransforms/Passes.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/ErrorHandling.h"
 
@@ -996,7 +996,8 @@ bool CTAPlanner::processMultiUsersForward(Value castResult, CastOp cast) {
 
 } // anonymous namespace
 
-struct PlanCTAPass : public ::mlir::impl::TritonPPUGPUPlanCTAPassBase<PlanCTAPass> {
+struct PlanCTAPass
+    : public ::mlir::impl::TritonPPUGPUPlanCTAPassBase<PlanCTAPass> {
   void runOnOperation() override {
     ModuleOp mod = getOperation();
 

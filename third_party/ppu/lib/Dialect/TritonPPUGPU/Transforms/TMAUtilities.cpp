@@ -21,8 +21,8 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#include <ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h>
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include <ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h>
 #include <ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h>
 #include <triton/Tools/LayoutUtils.h>
 

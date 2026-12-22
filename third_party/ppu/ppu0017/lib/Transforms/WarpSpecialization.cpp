@@ -24,8 +24,8 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
-#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
@@ -68,10 +68,7 @@ public:
 
     for (scf::ForOp loop : loops) {
       bool hasRegularLoad =
-          loop
-              ->walk([&](triton::LoadOp) {
-                return WalkResult::interrupt();
-              })
+          loop->walk([&](triton::LoadOp) { return WalkResult::interrupt(); })
               .wasInterrupted();
       if (hasRegularLoad)
         return;

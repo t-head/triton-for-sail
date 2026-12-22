@@ -28,6 +28,7 @@
 
 #include <set>
 
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/IR/OperationSupport.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
@@ -37,7 +38,6 @@
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "llvm/ADT/STLExtras.h"
 
 namespace tt = mlir::triton;
@@ -45,7 +45,7 @@ namespace ttg = mlir::triton::gpu;
 namespace ttpg = ::mlir::triton::ppu_gpu;
 namespace ttppuws = ::mlir::triton::ppuws;
 namespace mlir {
-namespace ppu{
+namespace ppu {
 
 #define DEBUG_TYPE "tritongpu-warp-spec-lowering"
 #define DBGS() (llvm::dbgs() << "[" DEBUG_TYPE "]: ")
@@ -59,7 +59,8 @@ static const int THREADS_PER_TASK = 128;
 Value getMBarrierPhaseBit(OpBuilder &builder, Operation *op,
                           bool emptyBarrier) {
   auto loc = op->getLoc();
-  assert(isa<ttppuws::ProducerAcquireOp>(op) || isa<ttppuws::ConsumerWaitOp>(op));
+  assert(isa<ttppuws::ProducerAcquireOp>(op) ||
+         isa<ttppuws::ConsumerWaitOp>(op));
   Value curPhase;
   if (auto acq = dyn_cast<ttppuws::ProducerAcquireOp>(op))
     curPhase = acq.getPhase();

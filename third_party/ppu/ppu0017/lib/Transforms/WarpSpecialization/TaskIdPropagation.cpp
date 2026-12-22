@@ -219,7 +219,6 @@ void TaskIdBackwardPropagation::visitCallOperand(OpOperand &operand) {
 
 void TaskIdBackwardPropagation::setToExitState(TaskIdLattice *lattice) {}
 
-
 void TaskIdBackwardPropagation::visitNonControlFlowArguments(
     RegionSuccessor &successor, ArrayRef<BlockArgument> arguments) {}
 

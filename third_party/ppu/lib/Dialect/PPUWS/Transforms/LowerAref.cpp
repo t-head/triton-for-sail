@@ -21,7 +21,6 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "Utilities.h"
 #include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -38,12 +37,13 @@
 #include "mlir/Transforms/Passes.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
 #include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Partition.h"
 #include "triton/Dialect/TritonGPU/Transforms/PartitionBuilder.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace mlir::triton;
@@ -328,8 +328,8 @@ void lowerTMALoad(ArefPutEnterOp op, Value fullBarrier,
 
 void insertWaitOp(PatternRewriter &rewriter, Operation *op, Value barrier,
                   Value phase, Value stage) {
-  auto waitOp = ppu_gpu::WaitBarrierOp::create(
-      rewriter, op->getLoc(), barrier, phase);
+  auto waitOp =
+      ppu_gpu::WaitBarrierOp::create(rewriter, op->getLoc(), barrier, phase);
   assignStageCluster(waitOp, getPartitionWsTagIds(op), getStageCluster(op),
                      rewriter);
 }
@@ -493,8 +493,8 @@ void rewriteGetExitOp(ArefGetExitOp op, PatternRewriter &rewriter,
   }();
 
   if (needFence) {
-    auto fence = ppu_gpu::FenceAsyncSharedOp::create(
-        rewriter, loc, /*bCluster=*/false);
+    auto fence =
+        ppu_gpu::FenceAsyncSharedOp::create(rewriter, loc, /*bCluster=*/false);
     assignStageCluster(fence, getPartitionWsTagIds(op), stageCluster, rewriter);
   }
 

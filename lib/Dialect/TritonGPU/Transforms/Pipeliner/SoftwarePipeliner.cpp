@@ -6,6 +6,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/WalkResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -15,7 +16,6 @@
 #include "triton/Dialect/TritonGPU/Transforms/PipelineExpander.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Schedule.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "llvm/Support/Debug.h"
@@ -67,8 +67,8 @@ static bool hasMMAv5WaitsInLastStage(scf::ForOp forOp,
   bool hasMMAv5 = false;
   bool hasWaitInLastStage = false;
   for (auto &op : forOp.getBody()->without_terminator()) {
-    if (isa<triton::nvidia_gpu::WaitBarrierOp,
-            triton::ppu_gpu::WaitBarrierOp>(op) &&
+    if (isa<triton::nvidia_gpu::WaitBarrierOp, triton::ppu_gpu::WaitBarrierOp>(
+            op) &&
         schedule[&op].first == maxStage) {
       hasWaitInLastStage = true;
     }

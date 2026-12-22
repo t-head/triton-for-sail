@@ -7,6 +7,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "third_party/ppu/include/TritonPPUGPUToLLVM/AIUUtility.h"
 #include "triton/Analysis/AxisInfo.h"
@@ -17,7 +18,6 @@
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Tools/LayoutUtils.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Casting.h"
@@ -181,8 +181,8 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     return op;
   if (isConstantIntValue(pred, 1))
     return op;
-  if (isa<LLVM::AssumeOp, ttng::FenceAsyncSharedOp,
-          ttpg::FenceAsyncSharedOp>(op))
+  if (isa<LLVM::AssumeOp, ttng::FenceAsyncSharedOp, ttpg::FenceAsyncSharedOp>(
+          op))
     return op;
   if (isa<ttg::AsyncCommitGroupOp, ttg::AsyncWaitOp>(op))
     return op;
@@ -192,7 +192,7 @@ Operation *mlir::triton::predicateOp(RewriterBase &rewriter, Operation *op,
     return op;
   if (isa<ttng::TMEMAllocOp, ttng::TMEMLoadOp>(op))
     return op;
-  if(isa<triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp>(op))
+  if (isa<triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp>(op))
     return op;
   if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
     rewriter.setInsertionPoint(op);
@@ -552,9 +552,7 @@ bool mlir::triton::isTMALoad(Operation *op) {
   return isa<tt::DescriptorLoadOp, tt::DescriptorGatherOp>(op);
 }
 
-bool mlir::triton::isAIULoad(Operation *op) {
-  return isa<tt::AIULoadOp>(op);
-}
+bool mlir::triton::isAIULoad(Operation *op) { return isa<tt::AIULoadOp>(op); }
 
 bool mlir::triton::canBeAsyncLoad(Operation *op) {
   if (mlir::triton::isTMALoad(op)) {
@@ -701,8 +699,8 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
     SmallVector<unsigned> aiuLoad = mlir::LLVM::PPU::AIULoadStrategy(
         numWarps, tileW, tileC, elemBytes, version);
 
-    return ttg::PPUAIUSharedEncodingAttr::get(
-        ty.getContext(), version, aiuLoad, aiuOrder, cgaLayout);
+    return ttg::PPUAIUSharedEncodingAttr::get(ty.getContext(), version, aiuLoad,
+                                              aiuOrder, cgaLayout);
   }
 
   if (localAllocEnc)
@@ -821,9 +819,8 @@ static LogicalResult rewriteTMABufferUpdates(
                                       schedule);
 
     BlockArgument counter = tmaCounters[iOp];
-    int tmaSizeBytes = ttpg::isPPUTarget(makeDescOp)
-                           ? ttpg::TMA_SIZE_BYTES
-                           : ttng::TMA_SIZE_BYTES;
+    int tmaSizeBytes = ttpg::isPPUTarget(makeDescOp) ? ttpg::TMA_SIZE_BYTES
+                                                     : ttng::TMA_SIZE_BYTES;
     Value nextBuf = subviewTMADescriptor(builder, builder.getLoc(), alloc,
                                          counter, tmaSizeBytes);
     Value nextDesc;

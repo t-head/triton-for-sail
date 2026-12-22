@@ -1,5 +1,6 @@
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Dominance.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Analysis/Utility.h"
@@ -14,7 +15,6 @@
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/Transforms/TMAUtilities.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Tools/StrUtil.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -71,14 +71,14 @@ bool mustLoadToRegisters(Operation *op) {
   if (auto descLoad = dyn_cast<DescriptorLoadOp>(op)) {
     if (ttpg::isPPUTarget(op))
       loadEncoding = ttpg::getEncodingFromDescriptor(op, descLoad.getType(),
-                                                    descLoad.getDesc());
+                                                     descLoad.getDesc());
     else
-      loadEncoding = nvidia_gpu::getEncodingFromDescriptor(op, descLoad.getType(),
-                                                           descLoad.getDesc());
+      loadEncoding = nvidia_gpu::getEncodingFromDescriptor(
+          op, descLoad.getType(), descLoad.getDesc());
   } else if (auto descGather = dyn_cast<DescriptorGatherOp>(op)) {
     if (ttpg::isPPUTarget(op))
-      loadEncoding = ttpg::getEncodingFromDescriptor(
-          op, descGather.getType(), descGather.getDesc());
+      loadEncoding = ttpg::getEncodingFromDescriptor(op, descGather.getType(),
+                                                     descGather.getDesc());
     else
       loadEncoding = nvidia_gpu::getEncodingFromDescriptor(
           op, descGather.getType(), descGather.getDesc());
@@ -252,49 +252,45 @@ void createTMAAsyncLoad(scf::ForOp forOp, tt::DescriptorLoadOp loadOp,
                         Value alloc, Value insertIdx, Value extractIdx,
                         Value barrier, Operation *waitOp,
                         CoarseSchedule &schedule) {
-  return createTMAAsyncCopy(forOp, loadOp, loadOp.getDesc(), alloc, insertIdx,
-                            extractIdx, barrier, waitOp, schedule,
-                            [&](OpBuilderForStage &builder, Value desc,
-                                Value barrier, Value view, Value pred) {
-                              if (ttpg::isPPUTarget(loadOp)) {
-                                auto indices = ttpg::translateTMAIndices(
-                                    builder, loadOp.getLoc(),
-                                    loadOp.getDesc()
-                                        .getType()
-                                        .getBlockType()
-                                        .getEncoding(),
-                                    loadOp.getIndices());
-                                ttpg::AsyncTMACopyGlobalToLocalOp::create(
-                                    builder, loadOp.getLoc(), desc, indices,
-                                    barrier, view, pred);
-                                return;
-                              }
-                              ttng::AsyncTMACopyGlobalToLocalOp::create(
-                                  builder, loadOp.getLoc(), desc,
-                                  loadOp.getIndices(), barrier, view, pred);
-                            });
+  return createTMAAsyncCopy(
+      forOp, loadOp, loadOp.getDesc(), alloc, insertIdx, extractIdx, barrier,
+      waitOp, schedule,
+      [&](OpBuilderForStage &builder, Value desc, Value barrier, Value view,
+          Value pred) {
+        if (ttpg::isPPUTarget(loadOp)) {
+          auto indices = ttpg::translateTMAIndices(
+              builder, loadOp.getLoc(),
+              loadOp.getDesc().getType().getBlockType().getEncoding(),
+              loadOp.getIndices());
+          ttpg::AsyncTMACopyGlobalToLocalOp::create(
+              builder, loadOp.getLoc(), desc, indices, barrier, view, pred);
+          return;
+        }
+        ttng::AsyncTMACopyGlobalToLocalOp::create(builder, loadOp.getLoc(),
+                                                  desc, loadOp.getIndices(),
+                                                  barrier, view, pred);
+      });
 }
 
 void createTMAAsyncGather(scf::ForOp forOp, tt::DescriptorGatherOp gatherOp,
                           Value alloc, Value insertIdx, Value extractIdx,
                           Value barrier, Operation *waitOp,
                           CoarseSchedule &schedule) {
-  return createTMAAsyncCopy(forOp, gatherOp, gatherOp.getDesc(), alloc,
-                            insertIdx, extractIdx, barrier, waitOp, schedule,
-                            [&](OpBuilderForStage &builder, Value desc,
-                                Value barrier, Value view, Value pred) {
-                              if (ttpg::isPPUTarget(gatherOp)) {
-                                ttpg::AsyncTMAGatherOp::create(
-                                    builder, gatherOp.getLoc(), desc,
-                                    gatherOp.getXOffsets(), gatherOp.getYOffset(),
-                                    barrier, view, pred);
-                                return;
-                              }
-                              ttng::AsyncTMAGatherOp::create(
-                                  builder, gatherOp.getLoc(), desc,
-                                  gatherOp.getXOffsets(), gatherOp.getYOffset(),
-                                  barrier, view, pred);
-                            });
+  return createTMAAsyncCopy(
+      forOp, gatherOp, gatherOp.getDesc(), alloc, insertIdx, extractIdx,
+      barrier, waitOp, schedule,
+      [&](OpBuilderForStage &builder, Value desc, Value barrier, Value view,
+          Value pred) {
+        if (ttpg::isPPUTarget(gatherOp)) {
+          ttpg::AsyncTMAGatherOp::create(
+              builder, gatherOp.getLoc(), desc, gatherOp.getXOffsets(),
+              gatherOp.getYOffset(), barrier, view, pred);
+          return;
+        }
+        ttng::AsyncTMAGatherOp::create(
+            builder, gatherOp.getLoc(), desc, gatherOp.getXOffsets(),
+            gatherOp.getYOffset(), barrier, view, pred);
+      });
 }
 
 void createAIUAsyncCopy(scf::ForOp forOp, tt::AIULoadOp loadOp, Value alloc,
@@ -490,9 +486,11 @@ void createTMABarrierAndWait(
         builder, barrierAlloc, loadGroup.extractIdx);
     Operation *wait;
     if (ttpg::isPPUTarget(forOp))
-      wait = ttpg::WaitBarrierOp::create(builder, barrierViewWait, loadGroup.phase);
+      wait = ttpg::WaitBarrierOp::create(builder, barrierViewWait,
+                                         loadGroup.phase);
     else
-      wait = ttng::WaitBarrierOp::create(builder, barrierViewWait, loadGroup.phase);
+      wait = ttng::WaitBarrierOp::create(builder, barrierViewWait,
+                                         loadGroup.phase);
 
     // Update the async loads info.
     for (Operation *op : group) {
@@ -522,7 +520,8 @@ bool loadRequiresAdditionalBuffer(Operation *loadOp) {
       SmallVector<Operation *> nonViewUsers;
       collectNonViewUsers(alloc, nonViewUsers);
       return llvm::any_of(nonViewUsers, [&](Operation *op) {
-        return isa<ttng::WarpGroupDotOp, ttpg::WarpGroupDotOp, ttpg::WarpGroupDotScaledOp>(op);
+        return isa<ttng::WarpGroupDotOp, ttpg::WarpGroupDotOp,
+                   ttpg::WarpGroupDotScaledOp>(op);
       });
     }
   }
@@ -537,7 +536,8 @@ scf::ForOp lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
   // Only visit the top level ops, we do not support pipelining conditional
   // loads for now
   for (auto &op : forOp.getBody()->without_terminator()) {
-    if (isa<tt::LoadOp, tt::DescriptorLoadOp, tt::DescriptorGatherOp, tt::AIULoadOp>(op)) {
+    if (isa<tt::LoadOp, tt::DescriptorLoadOp, tt::DescriptorGatherOp,
+            tt::AIULoadOp>(op)) {
       int stageDiff = getDefUseStageDiff(&op, forOp, schedule);
       if (stageDiff == 0) {
         // Don't care about non-pipelined loads. Scalar loads will be converted
@@ -563,8 +563,8 @@ scf::ForOp lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
           }
         } else {
           sharedEncoding = getSharedEncoding(&op);
-          // Do not create async loads for small loads (cp.async requires at least
-          // 4 bytes)
+          // Do not create async loads for small loads (cp.async requires at
+          // least 4 bytes)
           canUseAsyncCp =
               isa<tt::LoadOp>(op) &&
               canBeConvertedToAsyncLoad(cast<tt::LoadOp>(op), axisInfoAnalysis);
@@ -578,7 +578,7 @@ scf::ForOp lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
             unsigned vec = axisInfoAnalysis.getContiguity(ptr);
             if (auto mask = loadOp.getMask())
               vec = std::min<unsigned>(vec,
-                                      axisInfoAnalysis.getMaskAlignment(mask));
+                                       axisInfoAnalysis.getMaskAlignment(mask));
             contiguity = vec;
           }
         }
@@ -699,7 +699,7 @@ scf::ForOp lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
       hasAsyncLoads = true;
     } else if (auto loadOp = dyn_cast<tt::AIULoadOp>(op)) {
       createAIUAsyncCopy(forOp, loadOp, asyncLoad.alloc, insertIdx, extractIdx,
-                      schedule);
+                         schedule);
       hasAsyncLoads = true;
     } else if (auto loadOp = dyn_cast<tt::DescriptorLoadOp>(op)) {
       createTMAAsyncLoad(forOp, loadOp, asyncLoad.alloc, insertIdx, extractIdx,
@@ -917,9 +917,11 @@ void createBarrierAndWaitOps(scf::ForOp forOp, CoarseSchedule &schedule,
         builder.setStageCluster({loadStage, loadCluster});
         builder.setInsertionPoint(load);
         if (ttpg::isPPUTarget(load))
-          ttpg::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+          ttpg::WaitBarrierOp::create(builder, barrierSlice, phase,
+                                      waitBuffers);
         else
-          ttng::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+          ttng::WaitBarrierOp::create(builder, barrierSlice, phase,
+                                      waitBuffers);
       }
     }
   }

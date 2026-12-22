@@ -29,6 +29,8 @@
 #include "mlir/Transforms/Passes.h"
 #include "ppu/include/Dialect/PPUWS/IR/Dialect.h"
 #include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/OpInterfaces.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -38,8 +40,6 @@
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Schedule.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
-#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "llvm/ADT/SmallVector.h"
 
 namespace mlir {
@@ -164,16 +164,17 @@ int getTxCount(Operation *descOp) {
     }
   };
   auto [tensorType, desc] = getTensorTypeAndDesc(descOp);
-  auto encoding = mlir::triton::ppu_gpu::getEncodingFromDescriptor(descOp, tensorType, desc);
+  auto encoding = mlir::triton::ppu_gpu::getEncodingFromDescriptor(
+      descOp, tensorType, desc);
   auto shapePerCTA = getShapePerCTA(encoding, tensorType.getShape());
   return product(shapePerCTA) *
          getIntOrFloatOrPtrBitWidth(tensorType.getElementType()) / 8;
 }
 
 void createPPUWSDescriptorLoadOp(OpBuilder &builder, Operation *ttDescLoadOp,
-                                Value dataBuf,
-                                SetVector<int> const &producerPartitions,
-                                Location loc) {
+                                 Value dataBuf,
+                                 SetVector<int> const &producerPartitions,
+                                 Location loc) {
   auto txCount = getTxCount(ttDescLoadOp);
   if (auto descLoad = dyn_cast<triton::DescriptorLoadOp>(ttDescLoadOp)) {
     auto newDescLoad = triton::ppuws::DescriptorLoadOp::create(
@@ -228,7 +229,7 @@ SmallVector<Operation *> createArefPut(OpBuilder &builder, ArefCreateOp aref,
   if (auto opt = isDescLoadAndAlloc<LocalAllocOp>(result)) {
     auto [alloc, descOp] = *opt;
     createPPUWSDescriptorLoadOp(builder, descOp, dataBuf, producerPartitions,
-                               loc);
+                                loc);
     producerKind = AsyncOp::TMALoad;
     staleOps.push_back(alloc);
     staleOps.push_back(descOp);
@@ -242,7 +243,7 @@ SmallVector<Operation *> createArefPut(OpBuilder &builder, ArefCreateOp aref,
   } else if (auto tensorType = dyn_cast<RankedTensorType>(result.getType())) {
     if (auto descOp = result.getDefiningOp<triton::DescriptorOpInterface>()) {
       createPPUWSDescriptorLoadOp(builder, descOp, dataBuf, producerPartitions,
-                                 loc);
+                                  loc);
       producerKind = AsyncOp::TMALoad;
       staleOps.push_back(descOp);
     } else if (auto loadOp = result.getDefiningOp<triton::LoadOp>()) {
@@ -319,7 +320,8 @@ SmallVector<Attribute> getConsumerAsyncOpKinds(ArrayRef<Operation *> consumers,
                                                MLIRContext *ctx) {
   SetVector<AsyncOp> kindSet;
   for (auto consumer : consumers) {
-    if (isa<triton::ppu_gpu::WarpGroupDotOp, triton::ppu_gpu::WarpGroupDotScaledOp>(consumer)) {
+    if (isa<triton::ppu_gpu::WarpGroupDotOp,
+            triton::ppu_gpu::WarpGroupDotScaledOp>(consumer)) {
       kindSet.insert(AsyncOp::WGMMA);
     } else {
       kindSet.insert(AsyncOp::NONE);

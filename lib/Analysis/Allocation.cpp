@@ -6,13 +6,13 @@
 
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Support/LLVM.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Alias.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Tools/GenericSwizzling.h"
 #include "triton/Tools/LayoutUtils.h"
 #include "llvm/ADT/SmallVector.h"
@@ -185,8 +185,8 @@ private:
     }
 
     // for ppu.ldmatrix.sync.aligned.m8n8.x2.swzl.trans
-    // Use x4 instead of x2, need to increase the size of shared memory allocation
-    // for PPU0010 M8MMA operand B
+    // Use x4 instead of x2, need to increase the size of shared memory
+    // allocation for PPU0010 M8MMA operand B
     {
       // Find the uses of alloc local objects through BFS
       // Some are used directly, some are converted by view,
@@ -213,12 +213,15 @@ private:
               Attribute srcLayout = srcTy.getEncoding();
               auto sharedEnc =
                   dyn_cast<triton::gpu::PPUAIUSharedEncodingAttr>(srcLayout);
-              auto dotEnc = cast<gpu::DotOperandEncodingAttr>(dstTy.getEncoding());
+              auto dotEnc =
+                  cast<gpu::DotOperandEncodingAttr>(dstTy.getEncoding());
               auto mmaEncoding =
                   dyn_cast<triton::gpu::PPUMmaEncodingAttr>(dotEnc.getParent());
               if (sharedEnc && mmaEncoding &&
                   mmaEncoding.getInstrShape().size() >= 2 &&
-                  mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] == 8 &&
+                  mmaEncoding
+                          .getInstrShape()[mmaEncoding.getInstrShape().size() -
+                                           2] == 8 &&
                   dotEnc.getOpIdx() == 1) {
                 // m8n8*2 -> m8n8x4, b16
                 bytes += (16 * 8 * 16 / 8);
