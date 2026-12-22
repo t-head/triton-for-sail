@@ -103,6 +103,7 @@ def test_amd_codegen_download_mirror(artifact, mirror, monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
     import build_helpers
 
+    monkeypatch.delenv("TRITON_DEPENDENCY_BASE_URL", raising=False)
     monkeypatch.setenv("OAIARTIFACTS_BASE_URL", mirror)
     monkeypatch.delenv("TRITON_CACHE_DEPENDENCY_DOWNLOADS", raising=False)
     monkeypatch.setattr(build_helpers, "get_base_dir", lambda: str(tmp_path))
