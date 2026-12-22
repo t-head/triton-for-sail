@@ -81,7 +81,8 @@ jobs:
             # Render tutorial code without executing it (no NVIDIA GPU here)
             export TRITON_DOCS_EXECUTE_EXAMPLES=0
             # conf.py's setup() does the single triton source build (pip install -e ../)
-            make docs-requirements docs-only || { echo "[FATAL] docs build failed"; exit 1; }
+            PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ make docs-requirements &&
+            make docs-only || { echo "[FATAL] docs build failed"; exit 1; }
             NAS_DOC_DIR="/mnt/wl_nas/devops/triton-docs/${{ github.run_id }}/${{ github.run_attempt }}"
             mkdir -p "$NAS_DOC_DIR"
             cp -r docs/_build/html/main "$NAS_DOC_DIR/html" || { echo "[FATAL] failed to copy docs to NAS"; exit 1; }
