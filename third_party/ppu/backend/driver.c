@@ -475,40 +475,42 @@ static PyObject *fillTMADescriptor(PyObject *self, PyObject *args) {
     hgGetErrorString(res, &str);
     char err[4096] = {0};
     size_t off = 0;
-    off += snprintf(
-        err + off, sizeof(err) - off,
+#define ERR_APPEND(...)                                                        \
+  do {                                                                         \
+    int _n = snprintf(err + off, sizeof(err) - off, __VA_ARGS__);              \
+    off = (_n < 0 || (size_t)_n >= sizeof(err) - off) ? sizeof(err) - 1        \
+                                                      : off + (size_t)_n;      \
+  } while (0)
+    ERR_APPEND(
         "Triton Error [HGGC]: Failed to create tensor map descriptor: %s\n",
         str ? str : "Unknown error");
-    off += snprintf(err + off, sizeof(err) - off,
-                    "elemType=%d rank=%d global_address=0x%llx elemSize=%d "
-                    "swizzle=%d padding=%d\n",
-                    elemType, rank, (unsigned long long)global_address,
-                    elemSize, swizzle, padding);
-    off += snprintf(err + off, sizeof(err) - off, "shape=[");
+    ERR_APPEND("elemType=%d rank=%d global_address=0x%llx elemSize=%d "
+               "swizzle=%d padding=%d\n",
+               elemType, rank, (unsigned long long)global_address, elemSize,
+               swizzle, padding);
+    ERR_APPEND("shape=[");
     for (int i = 0; i < rank; ++i) {
-      off +=
-          snprintf(err + off, sizeof(err) - off, "%llu%s",
-                   (unsigned long long)shapeInt[i], (i + 1 < rank) ? ", " : "");
+      ERR_APPEND("%llu%s", (unsigned long long)shapeInt[i],
+                 (i + 1 < rank) ? ", " : "");
     }
-    off += snprintf(err + off, sizeof(err) - off, "]\n");
-    off += snprintf(err + off, sizeof(err) - off, "strides=[");
+    ERR_APPEND("]\n");
+    ERR_APPEND("strides=[");
     for (int i = 0; i + 1 < rank; ++i) {
-      off += snprintf(err + off, sizeof(err) - off, "%llu%s",
-                      (unsigned long long)stridesLL[i],
-                      (i + 2 < rank) ? ", " : "");
+      ERR_APPEND("%llu%s", (unsigned long long)stridesLL[i],
+                 (i + 2 < rank) ? ", " : "");
     }
-    off += snprintf(err + off, sizeof(err) - off, "]\n");
-    off += snprintf(err + off, sizeof(err) - off, "blockSize=[");
+    ERR_APPEND("]\n");
+    ERR_APPEND("blockSize=[");
     for (int i = 0; i < rank; ++i) {
-      off += snprintf(err + off, sizeof(err) - off, "%u%s",
-                      (unsigned)blockSizeInt[i], (i + 1 < rank) ? ", " : "");
+      ERR_APPEND("%u%s", (unsigned)blockSizeInt[i], (i + 1 < rank) ? ", " : "");
     }
-    off += snprintf(err + off, sizeof(err) - off, "] elementStrides=[");
+    ERR_APPEND("] elementStrides=[");
     for (int i = 0; i < rank; ++i) {
-      off += snprintf(err + off, sizeof(err) - off, "%u%s",
-                      (unsigned)elementStrides[i], (i + 1 < rank) ? ", " : "");
+      ERR_APPEND("%u%s", (unsigned)elementStrides[i],
+                 (i + 1 < rank) ? ", " : "");
     }
-    off += snprintf(err + off, sizeof(err) - off, "] fill=%d\n", (int)fill);
+    ERR_APPEND("] fill=%d\n", (int)fill);
+#undef ERR_APPEND
     PyErr_SetString(PyExc_RuntimeError, err);
 
     goto cleanup;
