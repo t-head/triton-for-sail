@@ -33,7 +33,7 @@ jobs:
 
       - name: Build and Test on PPU
         id: ppu-test
-        uses: t-head/ppu-scheduler-action@main
+        uses: t-head/ci-infra/cluster-run@main
         with:
           image: download.t-head.cn/docker_release/pytorch:sdk2.2.0-2.13.0-ubuntu24.04-hggcrt3-py312-20261005
           nnodes: 0
@@ -48,12 +48,11 @@ jobs:
           timeout_minutes: 300
           command: |
             cd /workspace/source
-            # Fix: image bakes in PIP_INDEX_URL pointing to unreachable internal server
-            unset PIP_INDEX_URL
             # Fix: image bakes in git insteadOf redirecting github.com to unreachable internal gerrit
             git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
             # PPU SDK and torch are pre-installed in the docker image
             source /usr/local/PPU_SDK/envsetup.sh
+            export TRITON_DEPENDENCY_BASE_URL=https://download.t-head.cn/artifactory/generic-tools/triton/deps
             # Uninstall any image-bundled triton before building from source
             echo "[INFO] triton-related packages before uninstall:"; pip list 2>/dev/null | grep -i triton || true
             for pkg in $(pip list --format=freeze 2>/dev/null | grep -iE '^[^=]*triton[^=]*=' | cut -d= -f1); do
@@ -94,12 +93,12 @@ jobs:
             fi
             # Build and install Triton (editable install)
             export MAX_JOBS=16
-            pip install pybind11 setuptools==68.1.2
+            pip install pybind11 setuptools==68.1.2 -i https://mirrors.aliyun.com/pypi/simple/
             pip install -e . -v || { echo "[FATAL] triton editable build failed"; exit 1; }
             # Verify the imported triton is the source-built editable one (resolves under /workspace/source)
             python -c "import triton, sys; f=getattr(triton,'__file__',''); print('[INFO] triton.__file__ =', f); print('[INFO] triton.__version__ =', getattr(triton,'__version__','?')); sys.exit(0 if '/workspace/source' in f else 1)" || { echo "[FATAL] imported triton is NOT the source-built one (expected under /workspace/source)"; exit 1; }
             # Install test dependencies
-            pip install -r python/test-requirements.txt pandas
+            pip install -r python/test-requirements.txt pandas -i https://mirrors.aliyun.com/pypi/simple/
             # Run checkin tests; capture exit code so NAS copy always runs on failure
             python .github/ppu-ci/run_checkin_tests.py -o test_result.xml --test-dir /workspace/source --env-output env_info.json || TEST_RC=$?
             TEST_RC=${TEST_RC:-0}
