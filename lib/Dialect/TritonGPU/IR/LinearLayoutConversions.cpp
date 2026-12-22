@@ -2122,7 +2122,7 @@ LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
       warpBase.push_back({0, 0});
     for (unsigned warpN = 1; warpN < warpsPerN; warpN *= 2)
       warpBase.push_back({static_cast<int32_t>(warpN * rowsPerNWarp), 0});
-  
+
     LL = LinearLayout ({{kRegister, registerBase}, {kLane, laneBase},
                      {kWarp, warpBase}},
                     {outDims[mnIdx], outDims[kIdx]});

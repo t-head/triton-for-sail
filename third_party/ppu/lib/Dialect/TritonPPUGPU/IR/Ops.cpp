@@ -35,13 +35,13 @@
  #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
  #include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
  #include "llvm/Support/ErrorHandling.h"
- 
+
  using namespace mlir::triton::gpu;
- 
+
  namespace mlir {
  namespace triton {
  namespace ppu_gpu {
- 
+
  // -- WarpGroupDotOp --
  LogicalResult WarpGroupDotOp::inferReturnTypes(
      MLIRContext *context, std::optional<Location> location, ValueRange operands,
@@ -50,7 +50,7 @@
    // type is the same as the accumulator
    auto accTy = cast<RankedTensorType>(operands[2].getType());
    inferredReturnTypes.push_back(accTy);
- 
+
    // verify encodings
    auto aEnc = cast<TensorOrMemDesc>(operands[0].getType()).getEncoding();
    auto bEnc = cast<MemDescType>(operands[1].getType()).getEncoding();
@@ -66,24 +66,24 @@
    }
    return success();
  }
- 
+
  LogicalResult WarpGroupDotOp::verify() {
    auto resTy = getD().getType();
    auto ppummaEnc = dyn_cast<PPUMmaEncodingAttr>(resTy.getEncoding());
    if (!ppummaEnc || !ppummaEnc.isPPU0017Wgmma())
      return emitOpError("WGMMA result layout must be PPU0017 NVMMA");
- 
+
    if (!isa<NVMMASharedEncodingAttr, DotOperandEncodingAttr,
             SharedLinearEncodingAttr>(getA().getType().getEncoding()))
      return emitOpError("WGMMA A operand must have NVMMA shared or dot layout");
    if (!isa<NVMMASharedEncodingAttr, SharedLinearEncodingAttr>(
            getB().getType().getEncoding()))
      return emitOpError("WGMMA B operand must have NVMMA shared layout");
- 
+
    auto numWarps = gpu::lookupNumWarps(getOperation());
    if (numWarps % 4)
      return emitOpError("WGMMA requires num_warps to be divisible by 4");
- 
+
    auto retShapePerCTA = getShapePerCTA(resTy);
    int rank = retShapePerCTA.size();
    if (rank != 2)
@@ -92,12 +92,12 @@
      return emitOpError("WGMMA result M dimension must be divisible by 64");
    if (retShapePerCTA[1] % 8 != 0)
      return emitOpError("WGMMA result N dimension must be divisible by 8");
- 
+
    // Verify MMA version is supported for operands.
    int mmaVersion = ppummaEnc.getVersionMajor();
    if (!supportPPUMMA(getA(), mmaVersion) || !supportPPUMMA(getB(), mmaVersion))
      return emitOpError("unsupported MMA version for the given operands");
- 
+
    auto aElemTy = getA().getType().getElementType();
    if (getMaxNumImpreciseAcc() < 32 &&
        (llvm::isa<Float8E5M2Type, Float8E4M3FNType>(aElemTy)) &&
@@ -105,7 +105,7 @@
      return emitOpError("Cannot use F32 as the accumulator element type when "
                         "the max_num_imprecise_acc is less than 32");
    }
- 
+
    if (auto aTensorTy = dyn_cast<RankedTensorType>(getA().getType())) {
      auto aDotOpEnc = cast<DotOperandEncodingAttr>(aTensorTy.getEncoding());
      unsigned kWidth = 32 / aTensorTy.getElementTypeBitWidth();
@@ -114,10 +114,10 @@
               << kWidth << " but got " << aDotOpEnc.getKWidth();
      }
    }
- 
+
    return success();
  }
- 
+
  void WarpGroupDotOp::getEffects(
      SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
          &effects) {
@@ -128,7 +128,7 @@
    if (isa<MemDescType>(b.get().getType()))
      effects.emplace_back(MemoryEffects::Read::get(), &b, SharedMemory::get());
  }
- 
+
  bool WarpGroupDotOp::needsPartialAccumulator() {
    const auto &a = getA();
    const auto &d = getD();
@@ -141,11 +141,11 @@
    uint32_t maxNumImpreciseAcc = getMaxNumImpreciseAcc();
    return isFP8 && accFP32 && maxNumImpreciseAcc <= aTensorTy.getShape()[1];
  }
- 
+
  bool WarpGroupDotOp::verifyDims() {
    auto aShape = this->getA().getType().getShape();
    auto bShape = this->getB().getType().getShape();
- 
+
    return aShape[aShape.size() - 1] == bShape[aShape.size() - 2];
  }
 
@@ -243,7 +243,7 @@ bool WarpGroupDotScaledOp::verifyDims() {
 }
 
 
- 
+
  // -- WarpGroupDotWaitOp --
  LogicalResult WarpGroupDotWaitOp::inferReturnTypes(
      MLIRContext *context, std::optional<Location> location, ValueRange operands,
@@ -253,13 +253,13 @@ bool WarpGroupDotScaledOp::verifyDims() {
      inferredReturnTypes.push_back(operand.getType());
    return success();
  }
- 
+
  LogicalResult WarpGroupDotWaitOp::verify() {
    if (getOperands().empty())
      return emitOpError("expected to be waiting on at least one dependency");
    return success();
  }
- 
+
  // -- InitBarrierOp --
  LogicalResult InitBarrierOp::verify() {
    if (failed(verifyBarrierType(*this, getAlloc().getType())))
@@ -268,28 +268,28 @@ bool WarpGroupDotScaledOp::verifyDims() {
      return emitOpError("count must be greater than or equal to 1");
    return success();
  }
- 
+
  // -- InvalBarrierOp --
  LogicalResult InvalBarrierOp::verify() {
    if (failed(verifyBarrierType(*this, getAlloc().getType())))
      return failure();
    return success();
  }
- 
+
  // -- BarrierExpectOp --
  LogicalResult BarrierExpectOp::verify() {
    if (failed(verifyBarrierType(*this, getAlloc().getType())))
      return failure();
    return success();
  }
- 
+
  // -- WaitBarrierOp --
  LogicalResult WaitBarrierOp::verify() {
    if (failed(verifyBarrierType(*this, getAlloc().getType())))
      return failure();
    return success();
  }
- 
+
  // -- ArriveBarrierOp --
  LogicalResult ArriveBarrierOp::verify() {
    if (failed(verifyBarrierType(*this, getAlloc().getType())))
@@ -298,7 +298,7 @@ bool WarpGroupDotScaledOp::verifyDims() {
      return emitOpError("count must be greater than or equal to 1");
    return success();
  }
- 
+
 // -- TMA operation verifiers --
  static LogicalResult verifyTMAEncoding(Operation *op, TensorDescInterface desc,
                                         Attribute enc) {
@@ -441,11 +441,10 @@ LogicalResult TensormapCreateOp::verify() {
                                 getDesc().getType().getSignlessBlockType(),
                                 srcType, getXOffsets().getType());
  }
- 
+
  } // namespace ppu_gpu
  } // namespace triton
  } // namespace mlir
- 
+
 //  #define GET_OP_CLASSES
 //  #include "ppu/include/Dialect/TritonPPUGPU/IR/Ops.cpp.inc"
- 

@@ -12,7 +12,7 @@
 // memory consistency.
 // This pass analyzes dependencies and will conservatively insert fences to
 // avoid race conditions between proxies.
-// 
+//
 // This pass runs after shared memory allocation, to make sure we insert fences
 // between ops accessing aliasing buffers if needed.
 //

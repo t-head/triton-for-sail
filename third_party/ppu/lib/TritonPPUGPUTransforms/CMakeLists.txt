@@ -15,9 +15,6 @@ add_triton_library(TritonPPUGPUTransforms
   TritonPPUGPUTransformsIncGen
   TritonPPUGPUTableGen
   TritonGPUIR
-
-  LINK_LIBS PUBLIC
-  TritonAnalysis
 )
 
 target_include_directories(TritonPPUGPUTransforms PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../include)

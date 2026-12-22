@@ -565,7 +565,7 @@ static void callMmaScaled(mlir::triton::ppu::TIXBuilder &builder, int b, const B
   for (int vk = 0; vk < kRegs; ++vk)
     bArgs->listAppend(
         builder.newOperand(bTable[{b, base.n + 1, base.k + vk}], "r"));
-    
+
   SmallVector<mlir::triton::ppu::TIXBuilder::Operand *> ops{retArgs, aArgs, bArgs, cArgs};
 
   auto appendScale = [&](Value scale, unsigned byteId, unsigned threadId) {

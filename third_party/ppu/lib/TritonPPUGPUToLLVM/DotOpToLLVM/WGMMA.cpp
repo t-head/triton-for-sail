@@ -570,7 +570,7 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
 
       // fp4 scalevec2x and 4x: k96 wgmma + k96 wgmma + k64 wgmma,
       //    byteid = threadid = 0 for all three wgmma
-      // fp8 scalevec1x: k48 wgmma + k48 wgmma + k32 wgmma, 
+      // fp8 scalevec1x: k48 wgmma + k48 wgmma + k32 wgmma,
       //    byteid = threadid = 0 for 1st and 3rd wgmma,
       //    byteid = 3 threadid = 0 for 2nd wgmma
       if (isWgmma133) {
@@ -603,7 +603,7 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
           aScaleRegs.insert(aScaleRegs.end(),
                   std::make_move_iterator(aScaleRegsExtraFor133.begin()),
                   std::make_move_iterator(aScaleRegsExtraFor133.end()));
-          // pad the registers to match the aScaleRegs count 
+          // pad the registers to match the aScaleRegs count
           if (aScaleRegs.size() < numAScaleRegs && k < 2)
             aScaleRegs.push_back(tb.i32_val(0));
 
@@ -636,7 +636,7 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
               bScaleRegs.end(),
               std::make_move_iterator(bScaleRegsExtraFor133.begin()),
               std::make_move_iterator(bScaleRegsExtraFor133.end()));
-          // pad the registers to match the bScaleRegs count 
+          // pad the registers to match the bScaleRegs count
           if (bScaleRegs.size() < numBScaleRegs && k < 2) {
             int remainRegs = numBScaleRegs - bScaleRegs.size();
             for (int i = 0; i < remainRegs; ++i)

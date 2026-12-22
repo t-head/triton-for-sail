@@ -188,7 +188,7 @@ bool isLayoutAnchor(Operation *op) {
     return true;
   if (isa<LoadOp, StoreOp>(op))
     return isExpensiveLoadOrStore(op);
-  if (isa<DotOp, DotScaledOp, nvidia_gpu::WarpGroupDotOp, ppu_gpu::WarpGroupDotOp, 
+  if (isa<DotOp, DotScaledOp, nvidia_gpu::WarpGroupDotOp, ppu_gpu::WarpGroupDotOp,
           ppu_gpu::WarpGroupDotScaledOp, AtomicRMWOp,
           AtomicCASOp, triton::nvidia_gpu::TMEMLoadOp>(op))
     return true;
