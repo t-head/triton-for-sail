@@ -39,12 +39,11 @@ jobs:
           timeout_minutes: 150
           command: |
             cd /workspace/source
-            # Fix: image bakes in PIP_INDEX_URL pointing to unreachable internal server
-            unset PIP_INDEX_URL
             # Fix: image bakes in git insteadOf redirecting github.com to unreachable internal gerrit
             git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
             # PPU SDK is pre-installed in the docker image
             source /usr/local/PPU_SDK/envsetup.sh
+            export TRITON_DEPENDENCY_BASE_URL=https://download.t-head.cn/artifactory/generic-tools/triton/deps
             # Uninstall any image-bundled triton before building from source
             for pkg in $(pip list --format=freeze 2>/dev/null | grep -iE '^[^=]*triton[^=]*=' | cut -d= -f1); do
               pip uninstall -y "$pkg" || true
