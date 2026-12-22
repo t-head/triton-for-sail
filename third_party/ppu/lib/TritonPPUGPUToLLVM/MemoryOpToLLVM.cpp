@@ -408,6 +408,251 @@ LogicalResult lowerPPULdMatrix(
   return success();
 }
 
+// Lower transposed 8-bit shared -> PPUMmaV2Tile dot_op<kWidth=4> loads for
+// PPU0015 (MMA v2), PPU0017 (MMA v3), and PPU0017Wgmma (WGMMA v4) via:
+//   1. ppu.ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 (loading a 16(nonK)
+//      x 32(K) 8-bit tile as four 8x8 b16 transposed submatrices with
+//      lane-permuted K rows {1, 4, 8, 2, 16})
+//   2. ppu.prmt.b32 (0x6420 / 0x7531) to unpack 16-bit pairs into contiguous
+//      4-byte K chunks for nonK = 2*gid and 2*gid+1
+//   3. 3 warp shuffles per (even, odd) register pair to route nonK from
+//      (2*gid, 2*gid+1) to PPUMmaV2Tile's exact (gid, gid+8) lane layout.
+LogicalResult lowerPPUTransposed8BitLdMatrix(
+    Location loc, RankedTensorType tensorTy, MemDescType memDescType,
+    SharedMemoryObject smemObj, Value &src, Type llvmElemTy,
+    ConversionPatternRewriter &rewriter, const ppu::TargetInfo &targetInfo,
+    const LLVMTypeConverter *typeConverter) {
+  if (!targetInfo.supportLdMatrix())
+    return failure();
+
+  if (isa<PaddedSharedEncodingAttr, PPUAIUSharedEncodingAttr>(
+          memDescType.getEncoding()))
+    return failure();
+
+  if (tensorTy.getRank() != 2 || tensorTy.getElementTypeBitWidth() != 8)
+    return failure();
+
+  auto dotEnc = dyn_cast<DotOperandEncodingAttr>(tensorTy.getEncoding());
+  if (!dotEnc || dotEnc.getKWidth() != 4)
+    return failure();
+
+  auto mmaEncoding = dyn_cast<PPUMmaEncodingAttr>(dotEnc.getParent());
+  if (!mmaEncoding ||
+      !(mmaEncoding.isPPU0015() || mmaEncoding.isPPU0017() ||
+        mmaEncoding.isPPU0017Wgmma()))
+    return failure();
+
+  // PPU0017 N8 MMA operand B uses a [32, 8] tile without the (nonK: 8) inner
+  // register basis; skip it here.
+  bool useN8MMA = mmaEncoding.isPPU0017() &&
+                  mmaEncoding.getInstrShape().size() >= 2 &&
+                  mmaEncoding.getInstrShape().back() == 8;
+  if (useN8MMA && dotEnc.getOpIdx() == 1)
+    return failure();
+
+  const int kDim = dotEnc.getOpIdx() == 0 ? 1 : 0;
+  const int nonKDim = 1 - kDim;
+  auto shape = tensorTy.getShape();
+  if (shape[kDim] < 32 || shape[nonKDim] < 16)
+    return failure();
+
+  auto *ctx = tensorTy.getContext();
+  auto S = [ctx](StringRef v) { return StringAttr::get(ctx, v); };
+  auto kReg = S("register");
+  auto kLane = S("lane");
+  auto kWarp = S("warp");
+  auto kBlock = S("block");
+  auto kOffset = S("offset");
+
+  LinearLayout regL = toLinearLayout(tensorTy);
+  if (regL.hasInDim(kBlock) && regL.getInDimSize(kBlock) > 1)
+    return failure();
+
+  LinearLayout sharedLayout = toLinearLayout(memDescType);
+  if (sharedLayout.hasInDim(kBlock) && sharedLayout.getInDimSize(kBlock) > 1)
+    return failure();
+
+  auto removeBroadcast = actionRemoveBroadcastedRegs(regL);
+  LinearLayout uniqueRegL = removeBroadcast.apply(regL);
+
+  const auto &regBases = uniqueRegL.getBases().lookup(kReg);
+  const auto &laneBases = uniqueRegL.getBases().lookup(kLane);
+  const auto &warpBases = uniqueRegL.getBases().lookup(kWarp);
+  if (regBases.size() < 4 || laneBases.size() != 5)
+    return failure();
+
+  auto isBasis = [](ArrayRef<int32_t> b, int d0, int v0, int d1, int v1) {
+    return b.size() == 2 && b[d0] == v0 && b[d1] == v1;
+  };
+  // Verify exact PPUMmaV2Tile 16(nonK) x 32(K) inner bases.
+  if (!isBasis(regBases[0], kDim, 1, nonKDim, 0) ||
+      !isBasis(regBases[1], kDim, 2, nonKDim, 0) ||
+      !isBasis(regBases[2], kDim, 0, nonKDim, 8) ||
+      !isBasis(regBases[3], kDim, 16, nonKDim, 0))
+    return failure();
+  if (!isBasis(laneBases[0], kDim, 4, nonKDim, 0) ||
+      !isBasis(laneBases[1], kDim, 8, nonKDim, 0) ||
+      !isBasis(laneBases[2], kDim, 0, nonKDim, 1) ||
+      !isBasis(laneBases[3], kDim, 0, nonKDim, 2) ||
+      !isBasis(laneBases[4], kDim, 0, nonKDim, 4))
+    return failure();
+
+  // Outer register and warp tile origins must align to 16(nonK) x 32(K).
+  for (size_t i = 4; i < regBases.size(); ++i) {
+    if ((regBases[i][nonKDim] & 15) != 0 || (regBases[i][kDim] & 31) != 0)
+      return failure();
+  }
+  for (const auto &wb : warpBases) {
+    if ((wb[nonKDim] & 15) != 0 || (wb[kDim] & 31) != 0)
+      return failure();
+  }
+
+  auto makeVec = [&](int kVal, int nonKVal) {
+    std::vector<int32_t> v(2, 0);
+    v[kDim] = kVal;
+    v[nonKDim] = nonKVal;
+    return v;
+  };
+
+  // Build the SMEM address layout for m8n8.x4.trans.shared.b16:
+  //   - reg[0..3]: 16 contiguous bytes along nonKDim (one 8-element b16 row)
+  //   - lane[0..4]: K rows {1, 4, 8, 2, 16} so prmt(r0, r1) / prmt(r2, r3)
+  //     yields contiguous 4-byte K chunks for each tid4 = lane % 4.
+  //   - reg[4..] and warp: copied directly from uniqueRegL.
+  std::vector<std::vector<int32_t>> addrRegBases;
+  addrRegBases.reserve(regBases.size());
+  addrRegBases.push_back(makeVec(0, 1));
+  addrRegBases.push_back(makeVec(0, 2));
+  addrRegBases.push_back(makeVec(0, 4));
+  addrRegBases.push_back(makeVec(0, 8));
+  for (size_t i = 4; i < regBases.size(); ++i)
+    addrRegBases.push_back(regBases[i]);
+
+  std::vector<std::vector<int32_t>> addrLaneBases = {
+      makeVec(1, 0), makeVec(4, 0), makeVec(8, 0), makeVec(2, 0),
+      makeVec(16, 0)};
+
+  SmallVector<std::pair<StringAttr, std::vector<std::vector<int32_t>>>>
+      addrInBases = {{kReg, std::move(addrRegBases)},
+                     {kLane, std::move(addrLaneBases)},
+                     {kWarp, warpBases}};
+  if (sharedLayout.hasInDim(kBlock))
+    addrInBases.push_back({kBlock, {}});
+
+  LinearLayout addrLayout(addrInBases, uniqueRegL.getOutDims(),
+                          /*requireSurjective=*/false);
+  LinearLayout regToShared = addrLayout.invertAndCompose(sharedLayout);
+  if (regToShared.hasInDim(kBlock)) {
+    auto maybeSub = regToShared.quotient({kBlock});
+    if (!maybeSub)
+      return failure();
+    regToShared = *maybeSub;
+  }
+
+  // Verify the shared layout actually stores 16 contiguous bytes along nonKDim
+  // and keeps all lane/warp/tile/subview base addresses 16-byte aligned.
+  if (regToShared.getNumOutDims() != 1 ||
+      *regToShared.getOutDimNames().begin() != kOffset)
+    return failure();
+  const auto &r2sReg = regToShared.getBases().lookup(kReg);
+  if (r2sReg.size() < 4 || r2sReg[0][0] != 1 || r2sReg[1][0] != 2 ||
+      r2sReg[2][0] != 4 || r2sReg[3][0] != 8)
+    return failure();
+  for (size_t i = 4; i < r2sReg.size(); ++i) {
+    if ((r2sReg[i][0] & 15) != 0)
+      return failure();
+  }
+  for (const auto &lb : regToShared.getBases().lookup(kLane)) {
+    if ((lb[0] & 15) != 0)
+      return failure();
+  }
+  for (const auto &wb : regToShared.getBases().lookup(kWarp)) {
+    if ((wb[0] & 15) != 0)
+      return failure();
+  }
+  uint64_t maskSpanAffineOffset = smemObj.getMaskSpanOffsets(memDescType);
+  if ((maskSpanAffineOffset & 15) != 0)
+    return failure();
+
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  auto smemPtrTy = ptr_ty(ctx, 3);
+  Value smemBase = smemObj.getBase();
+  Value affineOffset = smemObj.getShmemOffset(loc, rewriter, memDescType);
+
+  auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
+  Value regBase = applyLinearLayout(loc, rewriter, regToShared,
+                                    {{kReg, b.i32_val(0)},
+                                     {kLane, laneId},
+                                     {kWarp, warpId}})[0]
+                      .second;
+  regBase = b.xor_(regBase, affineOffset);
+
+  // Precompute lane-routing values for un-permuting nonK:
+  //   (2*gid, 2*gid + 1) -> (gid, gid + 8) in 3 warp shuffles per pair.
+  Value half = b.icmp_uge(laneId, b.i32_val(16));
+  Value gid = b.lshr(laneId, b.i32_val(2));
+  Value tid4 = b.and_(laneId, b.i32_val(3));
+  Value gidRot = b.or_(b.lshr(gid, b.i32_val(1)),
+                       b.shl(b.and_(gid, b.i32_val(1)), b.i32_val(2)));
+  Value rotLane = b.or_(b.shl(gidRot, b.i32_val(2)), tid4);
+  Value maskEven = b.i32_val(0x6420);
+  Value maskOdd = b.i32_val(0x7531);
+
+  auto unpermuteNonK = [&](Value aEven, Value aOdd) -> std::pair<Value, Value> {
+    Value send = b.select(half, aEven, aOdd);
+    Value recv = shuffleXor(loc, rewriter, send, 16);
+    Value c0 = b.select(half, recv, aEven);
+    Value c1 = b.select(half, aOdd, recv);
+    Value u0 = shuffleIdx(loc, rewriter, c0, rotLane);
+    Value u1 = shuffleIdx(loc, rewriter, c1, rotLane);
+    return {u0, u1};
+  };
+
+  Type matTy =
+      LLVM::LLVMStructType::getLiteral(ctx, SmallVector<Type>(4, i32_ty));
+  Type vecTy = vec_ty(llvmElemTy, 4);
+  const int totalUniqueRegs = uniqueRegL.getInDimSize(kReg);
+  SmallVector<Value> srcVals;
+  srcVals.reserve(totalUniqueRegs);
+
+  for (int i = 0; i < totalUniqueRegs; i += 16) {
+    int32_t tileOff =
+        regToShared.apply({{kReg, i}, {kLane, 0}, {kWarp, 0}})[0].second;
+    Value offset = b.xor_(regBase, b.i32_val(tileOff));
+    Value vecAddr = b.gep(smemPtrTy, i8_ty, smemBase, offset,
+                          LLVM::GEPNoWrapFlags::inbounds);
+    auto ldmatrixOp = rewriter.create<triton::ppugpu::PPULoadMatrixOp>(
+        loc, matTy, vecAddr, /*trans=*/true, /*Opb8bLdmatrix=*/false);
+    ldmatrixOp->setAttr("is_gte_0015", rewriter.getUnitAttr());
+    Value res = ldmatrixOp.getResult();
+
+    Value r0 = b.extract_val(i32_ty, res, 0);
+    Value r1 = b.extract_val(i32_ty, res, 1);
+    Value r2 = b.extract_val(i32_ty, res, 2);
+    Value r3 = b.extract_val(i32_ty, res, 3);
+
+    Value a0 = permute(loc, rewriter, r0, r1, maskEven);
+    Value a1 = permute(loc, rewriter, r0, r1, maskOdd);
+    Value a2 = permute(loc, rewriter, r2, r3, maskEven);
+    Value a3 = permute(loc, rewriter, r2, r3, maskOdd);
+
+    auto [u0, u1] = unpermuteNonK(a0, a1);
+    auto [u2, u3] = unpermuteNonK(a2, a3);
+
+    for (Value u : {u0, u1, u2, u3}) {
+      Value packed = b.bitcast(u, vecTy);
+      for (int k = 0; k < 4; ++k)
+        srcVals.push_back(b.extract_element(llvmElemTy, packed, b.i32_val(k)));
+    }
+  }
+
+  srcVals = broadcastAs(srcVals, regL);
+  auto structTy = LLVM::LLVMStructType::getLiteral(
+      ctx, SmallVector<Type>(srcVals.size(), llvmElemTy));
+  src = packLLElements(loc, typeConverter, srcVals, rewriter, structTy);
+  return success();
+}
+
 struct LocalLoadOpConversion
     : public ConvertOpToLLVMPattern<triton::gpu::LocalLoadOp> {
 public:
@@ -456,6 +701,15 @@ public:
         rewriter.replaceOp(op, val);
         return success();
       }
+    }
+
+    // Try to lower transposed 8-bit dot_op loads via ldmatrix.x4.trans.b16 +
+    // ppu.prmt.b32 for PPU0015 / PPU0017 / PPU0017Wgmma.
+    if (succeeded(lowerPPUTransposed8BitLdMatrix(
+            op.getLoc(), dstTy, memDescType, smemObj, val, llvmElemTy, rewriter,
+            targetInfo, getTypeConverter()))) {
+      rewriter.replaceOp(op, val);
+      return success();
     }
 
     // Try to lower to ldmatrix
