@@ -372,6 +372,8 @@ class PPUBackend(BaseBackend):
 
         passes.ttgpuir.add_combine_tensor_select_and_if(pm)
         passes.ttgpuir.add_allocate_warp_groups(pm)
+        if 89 <= capability < 100:
+            ppu.passes.ttppugpuir.add_hoist_transposed_8bit_unpermute(pm)
         passes.convert.add_scf_to_cf(pm)
         passes.gluon.add_inliner(pm)
         ppu.passes.ttgpuir.add_allocate_shared_memory_ppu(pm, capability)

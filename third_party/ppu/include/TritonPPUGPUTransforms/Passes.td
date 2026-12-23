@@ -122,4 +122,20 @@ def TritonPPUGPUOptimizeDescriptorEncodingPass : Pass<"triton-ppu-optimize-descr
   ];
 }
 
+def TritonPPUGPUHoistTransposed8BitUnpermutePass : Pass<"triton-ppu-hoist-transposed-8bit-unpermute", "mlir::ModuleOp"> {
+  let summary = "Hoist transposed 8-bit ldmatrix row un-permutation out of K-loops";
+  let description = [{
+    When a transposed 8-bit `ttg.local_load` (opIdx = 0) feeds a `dot` /
+    `warp_group_dot` accumulator carried through an `scf.for` loop whose
+    in-loop operations are invariant under M-dimension row permutation, mark
+    the `local_load` to skip in-loop `unpermuteNonK` shuffles and insert a
+    single `ttpg.unpermute_mma_rows` at the loop exit.
+  }];
+  let dependentDialects = [
+    "mlir::triton::gpu::TritonGPUDialect",
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
+    "mlir::triton::TritonDialect"
+  ];
+}
+
 #endif
