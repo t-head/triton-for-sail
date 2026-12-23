@@ -906,14 +906,21 @@ LogicalResult lowerPPU0010LdMatrix(
   LinearLayout sharedLayout = triton::gpu::toLinearLayout(memDescType);
   LinearLayout regToSharedLayout = addrLayout.invertAndCompose(sharedLayout);
   std::optional<int32_t> maxVecElems = 8 * 16 / bitwidth;
+  LinearLayout dynamicAddrLayout =
+      regToSharedLayout.sublayout({kLane, kWarp, kBlock}, {kOffset});
+  auto i8Tile =
+      zerosLike(LinearLayout::identity1D(bitwidth / 8, kReg, kOffset));
+  auto i8AddrLayout = i8Tile * dynamicAddrLayout;
   auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
-  Value regBase = applyLinearLayout(loc, rewriter, regToSharedLayout,
+  Value regBase = applyLinearLayout(loc, rewriter, i8AddrLayout,
                                     {{kReg, b.i32_val(0)},
                                      {kLane, laneId},
                                      {kWarp, warpId},
                                      {kBlock, b.i32_val(0)}})[0]
                       .second;
-  regBase = b.xor_(regBase, smemObj.getShmemOffset(loc, rewriter, memDescType));
+  Value shmemOffset = smemObj.getShmemOffset(loc, rewriter, memDescType);
+  Value shmemOffsetI8 = b.mul(shmemOffset, b.i32_val(bitwidth / 8));
+  regBase = b.xor_(regBase, shmemOffsetI8);
 
   // Elements per op
   auto nVecs = 1 << vec;
@@ -940,64 +947,80 @@ LogicalResult lowerPPU0010LdMatrix(
     nVecs = 2;
   auto elemsPerVec = 32 / bitwidth;
   auto step = nVecs * elemsPerVec;
-  for (int i = 0; i < cvt.getInDimSize(kReg); i += step) {
+  reps =
+      reps.reshapeOuts({{kOffset, reps.getOutDimSize(kOffset)}, {kBlock, 1}});
+  dynamicAddrLayout = dynamicAddrLayout.reshapeOuts(reps.getOutDims());
+  auto [nAdditive, permStrides] =
+      actionAdditiveStrides(reps, dynamicAddrLayout, /*maskSpanOffsets=*/0,
+                            /*maskSpanBlocks=*/0, step);
+  reps = permStrides.apply(reps);
+  for (int i = 0; i < cvt.getInDimSize(kReg); i += nAdditive) {
     auto regIdx = reps.apply({{kReg, i}, {kLane, 0}, {kWarp, 0}})[0].second;
-    Value offset = b.xor_(regBase, b.i32_val(regIdx));
-    auto vecAddr = b.gep(smemPtrTy, llvmElemTy, smemBase, offset,
-                         LLVM::GEPNoWrapFlags::inbounds);
-    Type packedTy = vec_ty(llvmElemTy, 32 / bitwidth);
-    Type matTy =
-        LLVM::LLVMStructType::getLiteral(ctx, SmallVector<Type>(nVecs, i32_ty));
-    auto ldmatrixOp = triton::ppugpu::PPULoadMatrixOp::create(
-        rewriter, loc, matTy, vecAddr,
-        /*needTrans=*/transpose, Opb8bLdmatrix);
-    // v1.5 and later load transposed four-vector operands with the x4 form
-    // instead of the legacy m16n16.x1.trans instruction.
-    if (isPPU0015 || isPPU0017 || isPPU0017Wgmma)
-      ldmatrixOp->setAttr("is_gte_0015", rewriter.getUnitAttr());
-    if (useN8MMA)
-      ldmatrixOp->setAttr("is_n8_mma", rewriter.getUnitAttr());
-    Value res = ldmatrixOp.getResult();
+    auto regIdxI8 = regIdx * (bitwidth / 8);
+    Value offset = b.xor_(regBase, b.i32_val(regIdxI8));
+    for (int i2 = 0; i2 < nAdditive; i2 += step) {
+      auto regIdxAdd =
+          reps.apply({{kReg, i2}, {kLane, 0}, {kWarp, 0}})[0].second;
+      auto regIdxAddI8 = regIdxAdd * (bitwidth / 8);
+      Value innerOffset = b.add(offset, b.i32_val(regIdxAddI8));
+      auto vecAddr = b.gep(smemPtrTy, i8_ty, smemBase, innerOffset,
+                           LLVM::GEPNoWrapFlags::inbounds);
+      Type packedTy = vec_ty(llvmElemTy, 32 / bitwidth);
+      Type matTy = LLVM::LLVMStructType::getLiteral(
+          ctx, SmallVector<Type>(nVecs, i32_ty));
+      auto ldmatrixOp = triton::ppugpu::PPULoadMatrixOp::create(
+          rewriter, loc, matTy, vecAddr,
+          /*needTrans=*/transpose, Opb8bLdmatrix);
+      // v1.5 and later load transposed four-vector operands with the x4 form
+      // instead of the legacy m16n16.x1.trans instruction.
+      if (isPPU0015 || isPPU0017 || isPPU0017Wgmma)
+        ldmatrixOp->setAttr("is_gte_0015", rewriter.getUnitAttr());
+      if (useN8MMA)
+        ldmatrixOp->setAttr("is_n8_mma", rewriter.getUnitAttr());
+      Value res = ldmatrixOp.getResult();
 
-    // Extract result into srcVals
-    bool needExchange = false;
-    if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc &&
-        dotEnc.getOpIdx() == 1) {
-      needExchange = true;
-    }
-    // The exchange reorders the four sub-matrices of an x4 load; the x2 form
-    // returns its two sub-matrices already in layout order.
-    if (nVecs != 4)
-      needExchange = false;
-    if (useN8MMA)
-      needExchange = false;
-
-    if (needExchange) {
-      auto resultType = cast<LLVM::LLVMStructType>(res.getType());
-      assert(resultType.getBody().size() == 4 && "Unexpected vector size");
-      SmallVector<Value> elemsI32;
-      elemsI32.push_back(b.extract_val(i32_ty, res, 0));
-      elemsI32.push_back(b.extract_val(i32_ty, res, 2));
-      elemsI32.push_back(b.extract_val(i32_ty, res, 1));
-      elemsI32.push_back(b.extract_val(i32_ty, res, 3));
-      for (int j = 0; j < 4; j++) {
-        Value output = b.bitcast(elemsI32[j], vec_ty(llvmElemTy, elemsPerVec));
-        for (int k = 0; k < elemsPerVec; k++) {
-          srcVals.push_back(
-              b.extract_element(llvmElemTy, output, b.i32_val(k)));
-        }
+      // Extract result into srcVals
+      bool needExchange = false;
+      if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc &&
+          dotEnc.getOpIdx() == 1) {
+        needExchange = true;
       }
-    } else {
-      for (int j = 0; j < nVecs; j++) {
-        Value output = b.extract_val(i32_ty, res, j);
-        output = b.bitcast(output, vec_ty(llvmElemTy, elemsPerVec));
-        for (int k = 0; k < elemsPerVec; k++) {
-          srcVals.push_back(
-              b.extract_element(llvmElemTy, output, b.i32_val(k)));
+      // The exchange reorders the four sub-matrices of an x4 load; the x2 form
+      // returns its two sub-matrices already in layout order.
+      if (nVecs != 4)
+        needExchange = false;
+      if (useN8MMA)
+        needExchange = false;
+
+      if (needExchange) {
+        auto resultType = cast<LLVM::LLVMStructType>(res.getType());
+        assert(resultType.getBody().size() == 4 && "Unexpected vector size");
+        SmallVector<Value> elemsI32;
+        elemsI32.push_back(b.extract_val(i32_ty, res, 0));
+        elemsI32.push_back(b.extract_val(i32_ty, res, 2));
+        elemsI32.push_back(b.extract_val(i32_ty, res, 1));
+        elemsI32.push_back(b.extract_val(i32_ty, res, 3));
+        for (int j = 0; j < 4; j++) {
+          Value output =
+              b.bitcast(elemsI32[j], vec_ty(llvmElemTy, elemsPerVec));
+          for (int k = 0; k < elemsPerVec; k++) {
+            srcVals.push_back(
+                b.extract_element(llvmElemTy, output, b.i32_val(k)));
+          }
+        }
+      } else {
+        for (int j = 0; j < nVecs; j++) {
+          Value output = b.extract_val(i32_ty, res, j);
+          output = b.bitcast(output, vec_ty(llvmElemTy, elemsPerVec));
+          for (int k = 0; k < elemsPerVec; k++) {
+            srcVals.push_back(
+                b.extract_element(llvmElemTy, output, b.i32_val(k)));
+          }
         }
       }
     }
   }
+  srcVals = permStrides.inverse().apply(srcVals);
 
   // The tiling above yields one value per register slot of the full layout,
   // i.e. the total element count. The converted tensor struct is unique-sized,
