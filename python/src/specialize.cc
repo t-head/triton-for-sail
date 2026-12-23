@@ -68,6 +68,7 @@ static PyObject *shape_attr = nullptr;
 static PyObject *layout_attr = nullptr;
 static PyObject *has_native_tensor_spec_attr = nullptr;
 static PyObject *get_tensor_spec_attr = nullptr;
+static PyObject *get_tensor_desc_spec_attr = nullptr;
 static PyObject *align_kwarg = nullptr;
 
 static DtypePtr2Str dtype_ptr2str;
@@ -140,6 +141,8 @@ void init_interned_strings() {
   has_native_tensor_spec_attr =
       intern_from_string("supports_native_tensor_specialization");
   get_tensor_spec_attr = intern_from_string("get_tensor_specialization");
+  get_tensor_desc_spec_attr =
+      intern_from_string("get_tensor_descriptor_specialization");
 
   align_kwarg = py::make_tuple("align").release().ptr();
 }
@@ -412,7 +415,16 @@ handle_float_type(PyObject *backend, PyObject *arg, bool is_const,
 std::pair<py::object, py::object>
 handle_tensor_descriptor(PyObject *backend, PyObject *arg, bool is_const,
                          bool specialize_value, bool align) {
-  return specialize_tensordesc(arg, false);
+  auto result = specialize_tensordesc(arg, false);
+  if (!result.first || !result.second || !specialize_value)
+    return result;
+
+  auto key = from_new_ref(PyObject_CallMethodObjArgs(
+      backend, get_tensor_desc_spec_attr, arg, nullptr));
+  if (!key)
+    return {};
+  result.second = std::move(key);
+  return result;
 }
 
 std::pair<py::object, py::object>

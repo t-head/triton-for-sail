@@ -74,7 +74,8 @@ def reference_specialize_impl(backend, arg, is_const, specialize_value, align):
     elif isinstance(arg, TensorDescriptor):
         assert hasattr(arg.base, "data_ptr")
         inner = canonicalize_dtype(arg.base.dtype)
-        return (f"tensordesc<{inner}{list(arg.block_shape)}>", None)
+        key = backend.get_tensor_descriptor_specialization(arg) if specialize_value else None
+        return (f"tensordesc<{inner}{list(arg.block_shape)}>", key)
     elif isinstance(arg, GluonTensorDescriptor):
         assert hasattr(arg.base, "data_ptr")
         inner = canonicalize_dtype(arg.base.dtype)

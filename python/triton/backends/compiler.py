@@ -91,3 +91,7 @@ class BaseBackend(metaclass=ABCMeta):
         if arg.data_ptr() % 16 == 0 and kwargs.get("align", False):
             return "D"
         return ""
+
+    @staticmethod
+    def get_tensor_descriptor_specialization(arg):
+        return None
