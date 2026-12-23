@@ -325,10 +325,29 @@ actionAdditiveStrides(const LinearLayout &layout, const LinearLayout addrLayout,
   }
   SmallVector<size_t> front, back;
   auto layoutNamedBases = layout.flattenOuts().getBases();
-  assert(layoutNamedBases.lookup(kReg).size() >= regBasisPerVec &&
+  const auto &regBases = layoutNamedBases.lookup(kReg);
+  assert(regBases.size() >= regBasisPerVec &&
          "layout must have at least log2(regsPerInst) register bases");
-  for (auto [idx, basis] : llvm::enumerate(layoutNamedBases.lookup(kReg))) {
-    if (idx < regBasisPerVec || (basis[0] & bits) == 0) {
+
+  // Bases retained in the outer XOR also exclude overlapping register bases
+  // from the additive group, including transitively overlapping bases.
+  SmallVector<bool> isAdditive(regBases.size(), true);
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (auto [idx, basis] : llvm::enumerate(regBases)) {
+      if (idx < regBasisPerVec || !isAdditive[idx])
+        continue;
+      if ((basis[0] & bits) == 0)
+        continue;
+      isAdditive[idx] = false;
+      bits |= basis[0];
+      changed = true;
+    }
+  }
+
+  for (size_t idx = 0; idx < regBases.size(); ++idx) {
+    if (idx < regBasisPerVec || isAdditive[idx]) {
       front.push_back(idx);
     } else {
       back.push_back(idx);
