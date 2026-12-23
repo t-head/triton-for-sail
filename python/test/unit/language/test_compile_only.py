@@ -7,6 +7,7 @@ import re
 from triton.compiler import ASTSource
 from triton._internal_testing import is_ppu
 
+
 @pytest.mark.skipif(is_ppu(), reason="ptxas-blackwell is not installed on PPU")
 def test_compile_only_sm100() -> None:
 
@@ -112,8 +113,8 @@ module attributes {"ttg.num-ctas" = 2 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 
 
 def test_compile_only_expect_zero() -> None:
-    if is_ppu() and torch.cuda.get_device_capability(0) < (9, 0):
-        pytest.skip("PPU 1.0/1.5 toolchain cannot compile sm100 targets")
+    if is_ppu():
+        pytest.skip("PPU backend cannot compile sm100 (capability 100) targets")
 
     @triton.jit
     def expect_zero_kernel(x_ptr, out_ptr, BLOCK_SIZE: tl.constexpr):

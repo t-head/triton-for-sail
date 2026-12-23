@@ -13,6 +13,7 @@ add_triton_library(TritonInstrumentTransforms
   TritonIR
   TritonGPUIR
   TritonNvidiaGPUIR
+  TritonPPUGPUIR
   TritonToTritonGPU
   TritonInstrumentIR
   MLIRTransformUtils

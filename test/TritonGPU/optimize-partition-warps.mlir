@@ -1,4 +1,5 @@
 // RUN: triton-opt %s -allow-unregistered-dialect -tritongpu-optimize-partition-warps | FileCheck %s
+// RUN: triton-opt %s -allow-unregistered-dialect -tritongpu-optimize-partition-warps | FileCheck %s --check-prefix=PPU
 
 #blocked8 = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [8], order = [0]}>
 #blocked4 = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
@@ -198,6 +199,26 @@ tt.func @tmem_min_4_warps(%tensor_desc: !ttg.memdesc<64x64xf32, #tmem, #ttng.ten
     "use"(%result) : (!ttg.memdesc<64x64xf32, #tmem, #ttng.tensor_memory>) -> ()
     ttg.warp_return
   } : (!ttg.memdesc<64x64xf32, #tmem, #ttng.tensor_memory, mutable>) -> ()
+  tt.return
+}
+
+// PPU-LABEL: @ppu_tma_load_min_2_warps
+tt.func @ppu_tma_load_min_2_warps(%desc: !tt.tensordesc<128x64xbf16, #shared_bf16>,
+                                  %bar: !ttg.memdesc<1xi64, #bar_layout, #smem, mutable>,
+                                  %result: !ttg.memdesc<128x64xbf16, #shared_bf16, #smem, mutable>) {
+  ttg.warp_specialize(%desc, %bar, %result)
+  default {
+    ttg.warp_yield
+  }
+  // PPU: partition0{{.*}} num_warps(2)
+  partition0(%arg0: !tt.tensordesc<128x64xbf16, #shared_bf16>,
+             %arg1: !ttg.memdesc<1xi64, #bar_layout, #smem, mutable>,
+             %arg2: !ttg.memdesc<128x64xbf16, #shared_bf16, #smem, mutable>) num_warps(4) {
+    %c0 = arith.constant 0 : i32
+    %true = arith.constant true
+    ttpg.async_tma_copy_global_to_local %arg0[%c0, %c0] %arg2, %arg1, %true : !tt.tensordesc<128x64xbf16, #shared_bf16>, !ttg.memdesc<1xi64, #bar_layout, #smem, mutable> -> !ttg.memdesc<128x64xbf16, #shared_bf16, #smem, mutable>
+    ttg.warp_return
+  } : (!tt.tensordesc<128x64xbf16, #shared_bf16>, !ttg.memdesc<1xi64, #bar_layout, #smem, mutable>, !ttg.memdesc<128x64xbf16, #shared_bf16, #smem, mutable>) -> ()
   tt.return
 }
 

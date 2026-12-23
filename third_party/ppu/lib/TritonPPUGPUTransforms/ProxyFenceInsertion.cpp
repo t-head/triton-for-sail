@@ -1,0 +1,217 @@
+#include "TritonPPUGPUTransforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "triton/Analysis/Allocation.h"
+#include "triton/Analysis/Membar.h"
+#include "triton/Analysis/Utility.h"
+#include "triton/Dialect/TritonGPU/IR/Dialect.h"
+
+//===----------------------------------------------------------------------===//
+//
+// On PPU0017+, async proxy is separate from generic proxy, so when shared
+// memory is the generic proxy to the async proxy we need to insert a fence to
+// ensure memory consistency. This pass analyzes dependencies and will
+// conservatively insert fences to avoid race conditions between proxies.
+//
+// This pass runs after shared memory allocation, to make sure we insert fences
+// between ops accessing aliasing buffers if needed.
+//
+// We also run a fence insertion pass during optimization phase as it is easier
+// to insert fences at optimial location based on structured control flow.
+//
+//===----------------------------------------------------------------------===//
+
+namespace mlir {
+#define GEN_PASS_DEF_TRITONPPUGPUPROXYFENCEINSERTION
+#include "TritonPPUGPUTransforms/Passes.h.inc"
+} // namespace mlir
+
+namespace mlir {
+namespace triton {
+namespace ppu_gpu {
+
+namespace {
+
+bool isAsyncProxyWrite(Operation *op) {
+  return isa<triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp,
+             triton::ppu_gpu::AsyncTMAGatherOp>(op);
+}
+
+Value getSmemDest(Operation *op) {
+  if (auto asyncTMACopyGlobalToLocalOp =
+          dyn_cast<triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp>(op)) {
+    return asyncTMACopyGlobalToLocalOp.getResult();
+  }
+  if (auto asyncTMAGatherOp = dyn_cast<triton::ppu_gpu::AsyncTMAGatherOp>(op)) {
+    return asyncTMAGatherOp.getResult();
+  }
+  return Value();
+}
+
+bool isAsyncProxyRead(Operation *op) {
+  return isa<
+      triton::ppu_gpu::WarpGroupDotOp, triton::ppu_gpu::WarpGroupDotScaledOp,
+      triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp,
+      triton::ppu_gpu::AsyncTMAScatterOp, triton::ppu_gpu::AsyncTMAReduceOp>(
+      op);
+}
+
+bool isAsyncProxyReadSource(Operation *op, Value value) {
+  auto memDescType = dyn_cast<triton::gpu::MemDescType>(value.getType());
+  if (!memDescType ||
+      !isa<triton::gpu::SharedMemorySpaceAttr>(memDescType.getMemorySpace()))
+    return false;
+  if (auto tmaStore =
+          dyn_cast<triton::ppu_gpu::AsyncTMACopyLocalToGlobalOp>(op)) {
+    return value == tmaStore.getSrc();
+  }
+  if (auto tmaScatter = dyn_cast<triton::ppu_gpu::AsyncTMAScatterOp>(op)) {
+    return value == tmaScatter.getSrc();
+  }
+  if (auto tmaReduce = dyn_cast<triton::ppu_gpu::AsyncTMAReduceOp>(op)) {
+    return value == tmaReduce.getSrc();
+  }
+  if (auto warpGroupDotOp = dyn_cast<triton::ppu_gpu::WarpGroupDotOp>(op)) {
+    return value == warpGroupDotOp.getA() || value == warpGroupDotOp.getB();
+  }
+  if (auto warpGroupDotScaledOp =
+          dyn_cast<triton::ppu_gpu::WarpGroupDotScaledOp>(op)) {
+    return value == warpGroupDotScaledOp.getA() ||
+           value == warpGroupDotScaledOp.getB();
+  }
+  return false;
+}
+
+bool ignoreOpForProxyFence(Operation *op) {
+  return isAsyncProxyRead(op) || isAsyncProxyWrite(op) ||
+         isa<triton::ppu_gpu::ArriveBarrierOp, triton::ppu_gpu::WaitBarrierOp,
+             triton::ppu_gpu::InitBarrierOp, triton::ppu_gpu::InvalBarrierOp>(
+             op);
+}
+
+bool filterFn(Operation *op, Operation *other, bool /*lhsIsRead*/,
+              bool /*rhsIsRead*/, Allocation *allocation) {
+  return ignoreOpForProxyFence(other);
+}
+
+//===----------------------------------------------------------------------===//
+// Proxy Fence Analysis
+//===----------------------------------------------------------------------===//
+class ProxyFenceAnalysis : public MembarOrFenceAnalysis {
+
+public:
+  explicit ProxyFenceAnalysis(Allocation *allocation, MembarFilterFn filter)
+      : MembarOrFenceAnalysis(allocation, filter) {}
+
+private:
+  /// Updates the BlockInfo operation based on the operation.
+  virtual void update(Operation *operation, BlockInfo *blockInfo,
+                      FuncBlockInfoMapT *funcBlockInfoMap,
+                      OpBuilder *builder) override;
+
+  void insertFence(Operation *operation, OpBuilder *builder);
+};
+
+void ProxyFenceAnalysis::insertFence(Operation *op, OpBuilder *builder) {
+  OpBuilder::InsertionGuard g(*builder);
+  triton::ppu_gpu::FenceAsyncSharedOp::create(*builder, op->getLoc(), false);
+}
+
+void ProxyFenceAnalysis::update(Operation *op, BlockInfo *blockInfo,
+                                FuncBlockInfoMapT *funcBlockInfoMap,
+                                OpBuilder *builder) {
+  if (isa<triton::ppu_gpu::FenceAsyncSharedOp>(op)) {
+    // If the current op is a fence, we clear previous reads and writes
+    blockInfo->sync();
+    return;
+  }
+  BlockInfo curBlockInfo;
+  BlockInfo proxyBlockInfo;
+
+  auto scratchBufferId = Allocation::InvalidBufferId;
+  if (isa<triton::CallOp>(op)) {
+    // Inter-function dependencies
+    auto callOpInterface = dyn_cast<CallOpInterface>(op);
+    if (auto callee =
+            dyn_cast<FunctionOpInterface>(callOpInterface.resolveCallable()))
+      curBlockInfo = funcBlockInfoMap->lookup(callee);
+  } else {
+    // Intra-function dependencies
+    if (auto memoryEffectOpInterface = dyn_cast<MemoryEffectOpInterface>(op)) {
+      // Explicit buffer
+      SmallVector<SideEffects::EffectInstance<MemoryEffects::Effect>>
+          effectInstances;
+      memoryEffectOpInterface.getEffects(effectInstances);
+      for (auto effectInstance : effectInstances) {
+        if (auto value = effectInstance.getValue()) {
+          for (auto bufferId : allocation->getAllBufferIdsWithAliases(value)) {
+            if (bufferId != Allocation::InvalidBufferId) {
+              auto interval = allocation->getAllocatedInterval(bufferId);
+              auto slice = AllocationSlice(value, interval, bufferId);
+
+              if (isAsyncProxyWrite(op) && value == getSmemDest(op)) {
+                proxyBlockInfo.syncWriteSlices[slice].insert(op);
+              } else if (isAsyncProxyRead(op) &&
+                         isAsyncProxyReadSource(op, value)) {
+                // Safe fallback for async-proxy reads from shared memory when
+                // the earlier FenceInsertionPass did not place a fence.
+                proxyBlockInfo.syncReadSlices[slice].insert(op);
+              } else if (isa<MemoryEffects::Write>(
+                             effectInstance.getEffect())) {
+                curBlockInfo.syncWriteSlices[slice].insert(op);
+              } else if (isa<MemoryEffects::Read>(effectInstance.getEffect())) {
+                curBlockInfo.syncReadSlices[slice].insert(op);
+              }
+            }
+          }
+        }
+      }
+    }
+    scratchBufferId = allocation->getBufferId(op);
+  }
+
+  // Scratch buffer operations consist of a series of shared memory operations
+  // starting from a shared memory write, followed by a series of shared memory
+  // read/write operations, mark them as a read.
+  if (scratchBufferId != Allocation::InvalidBufferId) {
+    auto interval = allocation->getAllocatedInterval(scratchBufferId);
+    auto scratchSlice = AllocationSlice(interval);
+    curBlockInfo.syncReadSlices[scratchSlice].insert(op);
+  }
+  if (isAsyncProxyWrite(op) || isAsyncProxyRead(op)) {
+    if (proxyBlockInfo.isIntersected(*blockInfo, filter, allocation)) {
+      builder->setInsertionPoint(op);
+      insertFence(op, builder);
+      blockInfo->sync();
+    }
+  }
+
+  // Update the region info, even if barrier is inserted, we have to maintain
+  // the current op's read/write buffers.
+  blockInfo->join(curBlockInfo);
+}
+} // namespace
+
+struct ProxyFenceInsertionPass
+    : public ::mlir::impl::TritonPPUGPUProxyFenceInsertionBase<
+          ProxyFenceInsertionPass> {
+
+public:
+  using ::mlir::impl::TritonPPUGPUProxyFenceInsertionBase<
+      ProxyFenceInsertionPass>::TritonPPUGPUProxyFenceInsertionBase;
+  void runOnOperation() override {
+    // Only insert fences for compute capability 9.0
+    if (computeCapability < 90)
+      return;
+    ModuleOp mod = getOperation();
+    // This pass does not depend on the amount of shared memory allocated
+    // so we can use the default allocation analysis scratch size function
+    ModuleAllocation allocation(mod);
+    ModuleMembarOrFenceAnalysis<ProxyFenceAnalysis> analysis(&allocation,
+                                                             filterFn);
+    analysis.run();
+  }
+};
+
+} // namespace ppu_gpu
+} // namespace triton
+} // namespace mlir

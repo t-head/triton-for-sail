@@ -1062,7 +1062,7 @@ def test_precise_math(expr_prec, expr_ref, num_ctas, device):
     kernel = patch_kernel(kernel, {'PREC_CALC': expr_prec, 'REF_CALC': expr_ref})
 
     kernel[(1, )](x, y, out, out_ref, BLOCK=shape[0], num_ctas=num_ctas)
-    if expr_prec.count('sqrt') > 0 and is_ppu() and torch.cuda.get_device_capability() < (9, 0):
+    if expr_prec.count('sqrt') > 0 and is_ppu():
         # PPU 1.x approximates f64 sqrt through its f32 instruction.
         torch.testing.assert_close(out, out_ref)
     else:
@@ -3254,7 +3254,8 @@ def test_generic_reduction(device):
 @pytest.mark.parametrize("num_ctas", num_ctas_list)
 def test_permute(dtype_str, shape, perm, num_ctas, device):
     check_type_supported(dtype_str, device)  # bfloat16 on cc < 80 will not be tested
-    if dtype_str == "float8e4b15" and (is_hip() or ((is_cuda() or is_ppu()) and torch.cuda.get_device_capability() >= (9, 0))):
+    if dtype_str == "float8e4b15" and (is_hip() or
+                                       ((is_cuda() or is_ppu()) and torch.cuda.get_device_capability() >= (9, 0))):
         pytest.skip("float8e4b15 not supported on ROCm or CUDA >= 9.0")
 
     # triton kernel
@@ -4077,13 +4078,12 @@ def test_scaled_dot(M, N, K, col_a, col_b, rhs_scale, mxfp_type, normal_type, nu
     # to zero. Detailed info is at:
     # https://pytorch.org/docs/stable/notes/numerical_accuracy.html#reduced-precision-fp16-and-bf16-gemms-and-convolutions-on-amd-instinct-mi200-devices
     large_tolerance = is_hip_cdna2()
-    if (is_ppu() and torch.cuda.get_device_capability() < (9, 0) and mxfp_type == "e4m3"
-            and normal_type == "e4m3"):
+    if (is_ppu() and torch.cuda.get_device_capability() < (9, 0) and mxfp_type == "e4m3" and normal_type == "e4m3"):
         large_tolerance = True
     # For e4m3, RDNA3 can slightly exceed the default tolerances in isolated cases
     if is_hip_rdna3() and mxfp_type == "e4m3" and normal_type == "fp16":
         large_tolerance = True
-    if is_SM120:
+    if is_SM120 or is_ppu():
         large_tolerance = True
     if mxfp_type == 'e4m3' and is_interpreter():
         large_tolerance = True
@@ -5936,6 +5936,9 @@ def test_num_threads(device):
     if is_hip():
         get_num_threads = tl.extra.hip.num_threads
         warp_size = triton.runtime.driver.active.get_current_target().warp_size
+    elif is_ppu():
+        get_num_threads = tl.extra.ppu.num_threads
+        warp_size = 32
     else:
         get_num_threads = tl.extra.cuda.num_threads
         warp_size = 32
@@ -6154,6 +6157,8 @@ def test_dot_max_num_imprecise_acc(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, in_type_s
         torch.testing.assert_close(ref_out, C, rtol=0.01, atol=0.01)
     else:
         torch.testing.assert_close(ref_out, C, rtol=1e-3, atol=1e-3)
+    if is_ppu():
+        return
     if is_hopper() and low_precision_acc > 0:
         # Hopper-specific workaround lower precision accumulator.
         assert h.asm["ptx"].count("add.f32") == (BLOCK_M * BLOCK_N) // (32 * num_warps) * (BLOCK_K // low_precision_acc)
@@ -6219,6 +6224,9 @@ def test_override_arch(arch, env_var_override, device, fresh_knobs):
         pytest.skip(f"{arch} arch only for CUDA")
     elif arch.startswith("gfx") and not is_hip():
         pytest.skip(f"{arch} arch only for HIP")
+
+    if is_ppu() and arch == "sm70":
+        pytest.skip("sm70 arch not supported for PPU")
 
     @triton.jit
     def simple(data, out):

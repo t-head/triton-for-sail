@@ -29,7 +29,7 @@ def binary_kernel_aiu(a_ptr, b_ptr, c_ptr, M, K, BLOCK_SIZE_M: tl.constexpr, BLO
     a = tl.aiu_load(a_ptr, [offs_m, offs_k], [BLOCK_SIZE_M, BLOCK_SIZE_K], [M, K], tl.float16)
     b = tl.aiu_load(b_ptr, [offs_m, offs_k], [BLOCK_SIZE_M, BLOCK_SIZE_K], [M, K], tl.float16)
 
-    c = GENERATE_TEST_HERE
+    c = a + b
 
     offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
     offs_ck = pid_k * BLOCK_SIZE_K + tl.arange(0, BLOCK_SIZE_K)
@@ -54,7 +54,7 @@ def binary_kernel_aiu_mixed_load(a_ptr, b_ptr, c_ptr, M, K, BLOCK_SIZE_M: tl.con
     offs_k = pid_k * BLOCK_SIZE_K
     b = tl.aiu_load(b_ptr, [offs_m, offs_k], [BLOCK_SIZE_M, BLOCK_SIZE_K], [M, K], tl.float16)
 
-    c = GENERATE_TEST_HERE
+    c = a + b
 
     offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
     offs_ck = pid_k * BLOCK_SIZE_K + tl.arange(0, BLOCK_SIZE_K)
@@ -82,15 +82,14 @@ def test_aiu_binary(op, num_stages, M, K, BLOCK_M, BLOCK_K, num_warps, mixed_loa
     A_ref = A.to(torch.float16)
     B_ref = B.to(torch.float16)
 
-    kernel = patch_kernel(binary_kernel_aiu, {"GENERATE_TEST_HERE": f"a {op} b"})
+    kernel = patch_kernel(binary_kernel_aiu, {"c = a + b": f"c = a {op} b"})
     if mixed_load is True:
-        kernel = patch_kernel(binary_kernel_aiu_mixed_load, {"GENERATE_TEST_HERE": f"a {op} b"})
+        kernel = patch_kernel(binary_kernel_aiu_mixed_load, {"c = a + b": f"c = a {op} b"})
 
-    C_ref = eval(f"A_ref {op} B_ref")
+    C_ref = {"+": torch.add, "-": torch.sub, "*": torch.mul, "/": torch.div}[op](A_ref, B_ref)
 
-    kernel[(triton.cdiv(M, BLOCK_M) * triton.cdiv(K, BLOCK_K), 1, 1)](
-        A, B, C, M, K, BLOCK_M, BLOCK_K, num_warps=num_warps, num_stages=num_stages
-    )
+    kernel[(triton.cdiv(M, BLOCK_M) * triton.cdiv(K, BLOCK_K), 1, 1)](A, B, C, M, K, BLOCK_M, BLOCK_K,
+                                                                      num_warps=num_warps, num_stages=num_stages)
 
     torch.testing.assert_close(C, C_ref, rtol=1e-3, atol=1e-3)
 
