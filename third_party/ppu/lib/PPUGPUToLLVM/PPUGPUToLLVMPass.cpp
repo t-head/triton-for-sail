@@ -286,12 +286,26 @@ public:
                           getOperands(op, vecSize) + ";")
                              .str();
 
-    OperandsAndConstraints operandAndConstraints =
-        getOperandsAndConstraints(op, vecSize);
     Constraints outputConstraints = getOutputConstraints(op, vecSize);
 
-    return rewriteAsTixAsm(op, rewriter, tixAsm, operandAndConstraints,
-                           outputConstraints);
+    TIXBuilder tixBuilder;
+    auto operands = getTixOutputs(outputConstraints, tixBuilder);
+    operands.push_back(tixBuilder.newOperand(op.getAddr(), "r"));
+    auto &tixInstr = *tixBuilder.create(tixAsm);
+    tixInstr(operands, /*onlyAttachMLIRArgs=*/true);
+    Type resultTy = op.getType();
+    auto resultStruct = cast<LLVM::LLVMStructType>(resultTy);
+    bool scalarResult = vecSize == 1;
+    Type asmTy = scalarResult ? resultStruct.getBody().front() : resultTy;
+    auto res = tixBuilder.launch(rewriter, op.getLoc(), asmTy,
+                                 /*hasSideEffect=*/true);
+    if (scalarResult) {
+      auto b = TritonLLVMOpBuilder(op.getLoc(), rewriter);
+      auto packed = LLVM::UndefOp::create(rewriter, op.getLoc(), resultTy);
+      res = b.insert_val(resultTy, packed, res, 0);
+    }
+    rewriter.replaceOp(op, res);
+    return success();
   }
 
 protected:
@@ -344,11 +358,6 @@ protected:
     return (llvm::Twine(getTixRegOperands(0, vecSize)) + ", " +
             getTixAddrOperand(vecSize))
         .str();
-  }
-
-  OperandsAndConstraints getOperandsAndConstraints(ttn::PPULoadMatrixOp op,
-                                                   unsigned vecSize) const {
-    return {{op.getAddr(), "r"}};
   }
 
   Constraints getOutputConstraints(ttn::PPULoadMatrixOp op,
