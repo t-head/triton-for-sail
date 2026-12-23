@@ -12,12 +12,14 @@ def pytest_addoption(parser):
     parser.addoption("--device", action="store", default="cuda")
 
 
-def pytest_collection_modifyitems(items):
-    if is_ppu() and torch.cuda.get_device_capability() not in ((8, 0), (8, 9)):
-        marker = pytest.mark.skip(reason="AIU tests currently support only PPU1.0 and PPU1.5")
-        for item in items:
-            if "ppu" in item.path.parts and "aiu" in item.path.parts:
-                item.add_marker(marker)
+def pytest_runtest_setup(item):
+    # Query device capability at test runtime (inside the xdist worker, after fork)
+    # rather than at collection: initializing CUDA in the parent before fork breaks
+    # forked subprocesses (test_debug.py) with "Cannot re-initialize CUDA in forked
+    # subprocess". AIU tests only support PPU1.0 (8,0) and PPU1.5 (8,9).
+    if "ppu" in item.path.parts and "aiu" in item.path.parts:
+        if is_ppu() and torch.cuda.get_device_capability() not in ((8, 0), (8, 9)):
+            pytest.skip("AIU tests currently support only PPU1.0 and PPU1.5")
 
 
 @pytest.fixture
