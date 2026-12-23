@@ -535,7 +535,7 @@ BINARY_EXTERN_SYMBOLS = {
     "ppu": [
         ("atan2", "__ppu_atan2f"),
         ("hypot", "__ppu_hypotf"),
-        ("pow", "__ppu_powf"),
+        ("pow", "__ppumath_pow_f32"),
     ],
 }
 
