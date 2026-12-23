@@ -207,7 +207,7 @@ For more AIU use cases, refer to the tests and performance examples in the repos
 
 ### 4.1 Prerequisites
 
-- **PPU SDK**: Install the PPU SDK and specify its path via the `PPU_SDK` environment variable (defaults to `/usr/local/PPU_SDK`). The SDK provides headers, libraries, and toolchain executables such as `ppu-llc` and `llvm-irformatter`.
+- **PPU SDK**: Install the PPU SDK and specify its path via the `PPU_SDK` environment variable (defaults to `/usr/local/PPU_SDK`). The SDK provides headers, libraries, and toolchain executables such as `ppu-llc`.
 - **Runtime driver**: Install the PPU runtime driver `libhggc.so` and make sure it can be found via `ldconfig` or `LD_LIBRARY_PATH`.
 - **Build dependencies**: Python 3.10+, a C++ compiler, CMake, Ninja, etc. (see the [upstream Triton README](README.triton.md)).
 

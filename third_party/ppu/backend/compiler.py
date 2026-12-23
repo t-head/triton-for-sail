@@ -53,13 +53,11 @@ def min_dot_size(target: GPUTarget):
 
 
 def get_irformatter():
-    binary = "llvm-irformatter"
+    binary = "sail-irformatter"
     paths = [
         os.environ.get("TRITON_IR_FORMATTER_PATH", ""),
         os.path.join(os.path.dirname(__file__), "bin", binary),
     ]
-    if ppu_sdk := os.environ.get("PPU_SDK"):
-        paths.append(os.path.join(ppu_sdk, "bin", binary))
     for path in paths:
         if os.path.isfile(path):
             return path
@@ -337,6 +335,7 @@ class PPUBackend(BaseBackend):
             ppu.passes.ttppugpuir.add_tma_lowering(pm)
         ppu.passes.ttppugpuir.add_aiu_lowering(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
+        ppu.passes.ttgpuir.add_optimize_native_fp8_dot_b(pm)
         passes.ttgpuir.add_reduce_data_duplication(pm)
         ppu.passes.ttgpuir.add_ppu_reorder_instructions(pm)
         passes.ttir.add_loop_aware_cse(pm)
@@ -603,4 +602,4 @@ please share the reproducer above with Triton project.
     @functools.lru_cache()
     def hash(self):
         version = get_ppu_llc_version()
-        return f'{version}-{self.target.arch}'
+        return f'{version}-{file_hash(get_irformatter())}-{self.target.arch}'

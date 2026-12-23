@@ -163,25 +163,6 @@ def is_offline_build() -> bool:
     return check_env_flag("TRITON_OFFLINE_BUILD", "")
 
 
-def get_llvm_irformatter():
-    binary = "llvm-irformatter"
-    paths = [os.environ.get("TRITON_IR_FORMATTER_PATH", "")]
-    if ppu_sdk := os.environ.get("PPU_SDK"):
-        paths.append(os.path.join(ppu_sdk, "bin", binary))
-    for path in paths:
-        if os.path.isfile(path):
-            return path
-    raise RuntimeError("Cannot find IR Formatter")
-
-
-def copy_llvm_irformatter():
-    binary = "llvm-irformatter"
-    source = get_llvm_irformatter()
-    destination = os.path.join(os.path.dirname(__file__), "third_party", "ppu", "backend", "bin", binary)
-    os.makedirs(os.path.dirname(destination), exist_ok=True)
-    shutil.copy(source, destination)
-
-
 # ---- package data ---
 
 
@@ -246,9 +227,6 @@ class CMakeBuild(build_ext):
         build_ext.finalize_options(self)
 
     def run(self):
-        if os.environ.get("TRITON_IR_FORMATTER_PATH") or os.environ.get("PPU_SDK"):
-            copy_llvm_irformatter()
-
         try:
             out = subprocess.check_output(["cmake", "--version"])
         except OSError:
@@ -369,6 +347,7 @@ class CMakeBuild(build_ext):
             "TRITON_LLVM_SYSTEM_SUFFIX",
             "LLVM_SYSPATH",
             "JSON_SYSPATH",
+            "TRITON_IR_FORMATTER_PATH",
             "TRITON_CUDACRT_PATH",
             "TRITON_CUDART_PATH",
             "TRITON_CUOBJDUMP_PATH",
@@ -618,6 +597,9 @@ setup(
     packages=list(get_packages()),
     package_dir=dict(get_package_dirs()),
     entry_points=get_entry_points(),
+    package_data={
+        "triton.backends.ppu": ["bin/sail-irformatter"],
+    },
     include_package_data=True,
     exclude_package_data={"": [
         "__pycache__",

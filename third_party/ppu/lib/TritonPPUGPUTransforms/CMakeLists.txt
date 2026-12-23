@@ -2,6 +2,7 @@ add_triton_library(TritonPPUGPUTransforms
   AcceleratePPUMatmul.cpp
   AIULowering.cpp
   ConSanPPU.cpp
+  OptimizeNativeFp8DotB.cpp
   PPUReorderInstructions.cpp
   PlanCTA.cpp
   OptimizeDescriptorEncoding.cpp

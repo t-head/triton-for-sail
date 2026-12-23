@@ -55,6 +55,7 @@ class BuildHelperArgs:
     cupti_include_path: Optional[str]
     cupti_lib_path: Optional[str]
     cupti_lib_blackwell_path: Optional[str]
+    ir_formatter_path: Optional[str]
 
     @cached_property
     def archives_path(self):
@@ -294,11 +295,24 @@ class Package:
     sha256sum: Optional[str] = None
 
 
+def get_dependency_url(source_url, mirror_path):
+    base = os.environ.get("TRITON_DEPENDENCY_BASE_URL", "")
+    if not base:
+        return source_url
+    parsed = urllib.parse.urlsplit(base)
+    parsed.port
+    if (parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username is not None
+            or parsed.password is not None or parsed.query or parsed.fragment):
+        raise ValueError("TRITON_DEPENDENCY_BASE_URL must be an HTTP(S) URL without credentials, query or fragment")
+    return f"{base.rstrip('/')}/{mirror_path}"
+
+
 def get_json_package_info():
     json_version_path = os.path.join(get_base_dir(), "cmake", "json-version.txt")
     with open(json_version_path, "r") as json_version_file:
         version = json_version_file.read().strip()
-    url = f"https://github.com/nlohmann/json/releases/download/{version}/include.zip"
+    url = get_dependency_url(f"https://github.com/nlohmann/json/releases/download/{version}/include.zip",
+                             f"oaiartifacts/wheels/triton_wheel/json/json-{version}-include.zip")
     return Package("json", "", url, "JSON_INCLUDE_DIR", "", "JSON_SYSPATH")
 
 
@@ -308,6 +322,39 @@ def is_linux_os(os_id):
             os_release_content = os_release_file.read()
             return f'ID="{os_id}"' in os_release_content
     return False
+
+
+def get_ir_formatter_package():
+    info_path = Path(get_base_dir()) / "cmake" / "sail-ir-formatter-info.json"
+    info = json.loads(info_path.read_text())
+    filename = f"sail-irformatter-{info['commit'][:8]}-linux-x64-{info['build_number']}.tar.gz"
+    url = get_dependency_url(
+        f"https://download.t-head.cn/artifactory/generic-tools/triton/deps/sail-ir-formatter/{filename}",
+        f"sail-ir-formatter/{filename}")
+    return Package("irformatter", filename.removesuffix(".tar.gz"), url, "", "", "", "", info["sha256sum"]["linux-x64"])
+
+
+def download_and_copy_ir_formatter(helper_args: BuildHelperArgs):
+    if helper_args.ir_formatter_path is not None:
+        source = Path(helper_args.ir_formatter_path)
+    else:
+        if platform.system() != "Linux" or platform.machine() != "x86_64":
+            print("Skipping IR formatter: no prebuilt artifact for this platform")
+            return
+        if helper_args.offline_build:
+            raise RuntimeError("Requested an offline build but TRITON_IR_FORMATTER_PATH is not set")
+        package = get_ir_formatter_package()
+        package_dir = Path(helper_args.cache_path) / package.package / package.name
+        source = package_dir / "bin" / "sail-irformatter"
+        # Artifacts are immutable; changes require a new commit/build number.
+        if not source.is_file():
+            _download_and_extract(package.url, str(package_dir.parent), package.name, helper_args.archives_path,
+                                  package.sha256sum)
+    if not source.is_file() or not os.access(source, os.X_OK):
+        raise RuntimeError(f"IR formatter is missing or not executable: {source}")
+    destination = Path(get_base_dir()) / "third_party" / "ppu" / "backend" / "bin" / "sail-irformatter"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(source, destination)
 
 
 def get_llvm_package_info(helper_args: BuildHelperArgs):
@@ -325,6 +372,8 @@ def get_llvm_package_info(helper_args: BuildHelperArgs):
             system_suffix = "almalinux-arm64"
         elif arch == "arm64":
             system_suffix = "ubuntu-arm64"
+        elif arch == "x64" and is_linux_os("alios"):
+            system_suffix = "alios7u2-x64"
         elif arch == "x64":
             vglibc = tuple(map(int, platform.libc_ver()[1].split(".")))
             vglibc = vglibc[0] * 100 + vglibc[1]
@@ -355,7 +404,8 @@ def get_llvm_package_info(helper_args: BuildHelperArgs):
     name = f"llvm-{rev}-{system_suffix}-{build_number}"
     # Create a stable symlink that doesn't include revision
     sym_name = f"llvm-{system_suffix}"
-    url = f"https://oaitriton.blob.core.windows.net/public/llvm-builds/{name}.tar.gz"
+    url = get_dependency_url(f"https://oaitriton.blob.core.windows.net/public/llvm-builds/{name}.tar.gz",
+                             f"triton-llvm/{name}.tar.gz")
     sha256sum = llvm_info["sha256sum"][system_suffix]
     return Package(
         "llvm",
@@ -458,6 +508,8 @@ def download_and_copy(name, src_func, dst_path, override_path, version, url_func
     arch = {"arm64": "sbsa", "aarch64": "sbsa"}.get(arch, arch)
     supported = {"Linux": "linux", "Darwin": "linux"}
     url = url_func(supported[system], arch, version)
+    url = get_dependency_url(
+        url, "nvidia-cuda-redist/" + url.removeprefix("https://developer.download.nvidia.com/compute/cuda/redist/"))
     src_path = src_func(supported[system], arch, version)
     tmp_path = os.path.join(cache_path, "nvidia", name)  # path to cache the download
     dst_path = os.path.join(base_dir, "third_party", "nvidia", "backend", dst_path)  # final binary path
@@ -480,6 +532,7 @@ def download_and_copy(name, src_func, dst_path, override_path, version, url_func
 
 
 def download_and_copy_dependencies(helper_args: BuildHelperArgs):
+    download_and_copy_ir_formatter(helper_args)
     nvidia_version_path = os.path.join(get_base_dir(), "cmake", "nvidia-toolchain-version.json")
     with open(nvidia_version_path, "r") as nvidia_version_file:
         # parse this json file to get the version of the nvidia toolchain
@@ -589,6 +642,7 @@ def add_common_args(parser: argparse.ArgumentParser):
     parser.add_argument("--triton-llvm-system-suffix", default="", help="Override LLVM system suffix")
     parser.add_argument("--llvm-syspath", default="", help="Path override for LLVM_SYSPATH")
     parser.add_argument("--json-syspath", default="", help="Path override for JSON_SYSPATH")
+    parser.add_argument("--triton-ir-formatter-path", default="", help="Path override for TRITON_IR_FORMATTER_PATH")
     parser.add_argument("--triton-ptxas-path", default="", help="Path override for TRITON_PTXAS_PATH")
     parser.add_argument(
         "--triton-ptxas-blackwell-path",
@@ -625,6 +679,7 @@ def normalize_parsed_args(parsed_args) -> BuildHelperArgs:
         cupti_include_path=_normalize_optional_path(parsed_args.triton_cupti_include_path),
         cupti_lib_path=_normalize_optional_path(parsed_args.triton_cupti_lib_path),
         cupti_lib_blackwell_path=_normalize_optional_path(parsed_args.triton_cupti_lib_blackwell_path),
+        ir_formatter_path=_normalize_optional_path(parsed_args.triton_ir_formatter_path),
     )
 
 
