@@ -22,6 +22,7 @@
  */
 
 #include "Dialect/PPUGPU/IR/Dialect.h"
+#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TargetInfo.h"
 #include "TritonPPUGPUToLLVM/AIUUtility.h"
@@ -424,16 +425,15 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
   if (!memDescTy)
     return false;
   auto sharedEnc = dyn_cast<SharedEncodingTrait>(memDescTy.getEncoding());
-  if (!sharedEnc || sharedEnc.getAlignment() < 16)
+  if (!sharedEnc)
+    return false;
+  int32_t encAlign = sharedEnc.getAlignment();
+  if (encAlign < 16 || (encAlign & 15) != 0)
     return false;
 
   if (auto arg = dyn_cast<BlockArgument>(memDescVal)) {
     Block *owner = arg.getOwner();
     Operation *parentOp = owner->getParentOp();
-    // Do not trust function parameter memdescs: callers may pass a local_alloc
-    // with a smaller alignment override under the same MemDescType.
-    if (isa<FunctionOpInterface>(parentOp) && owner->isEntryBlock())
-      return false;
     if (auto forOp = dyn_cast<scf::ForOp>(parentOp)) {
       if (arg == forOp.getInductionVar())
         return false;
@@ -448,7 +448,10 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
              isProven16ByteAlignedMemDescBase(yieldOp.getOperand(iterIdx),
                                              visited);
     }
-    if (isa<RegionBranchOpInterface>(parentOp))
+    // Reject entry-block arguments (function parameters, RegionBranchOp
+    // region args, warp_specialize partition captures) whose base alignment
+    // cannot be proven from local provenance; allow non-entry CFG block args.
+    if (owner->isEntryBlock())
       return false;
     // CFG block argument (e.g. after scf-to-cf): check all predecessor edges.
     if (owner->hasNoPredecessors())
@@ -481,7 +484,9 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
     return false;
 
   if (auto allocOp = dyn_cast<LocalAllocOp>(defOp)) {
-    if (!allocOp.isSharedMemoryAlloc() || allocOp.getAlignmentOrDefault() < 16)
+    int32_t allocAlign = allocOp.getAlignmentOrDefault();
+    if (!allocOp.isSharedMemoryAlloc() || allocAlign < 16 ||
+        (allocAlign & 15) != 0)
       return false;
     if (auto offAttr =
             allocOp->getAttrOfType<IntegerAttr>("allocation.offset")) {
@@ -561,6 +566,33 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
   return false;
 }
 
+// Route (2*gid, 2*gid + 1) -> (gid, gid + 8) within a warp using 3 shuffles.
+struct NonKUnpermuteHelper {
+  Value half;
+  Value rotLane;
+
+  NonKUnpermuteHelper(TritonLLVMOpBuilder &b, Value laneId) {
+    half = b.icmp_uge(laneId, b.i32_val(16));
+    Value gid = b.lshr(laneId, b.i32_val(2));
+    Value tid4 = b.and_(laneId, b.i32_val(3));
+    Value gidRot = b.or_(b.lshr(gid, b.i32_val(1)),
+                         b.shl(b.and_(gid, b.i32_val(1)), b.i32_val(2)));
+    rotLane = b.or_(b.shl(gidRot, b.i32_val(2)), tid4);
+  }
+
+  std::pair<Value, Value> apply(Location loc, RewriterBase &rewriter,
+                                TritonLLVMOpBuilder &b, Value aEven,
+                                Value aOdd) const {
+    Value send = b.select(half, aEven, aOdd);
+    Value recv = shuffleXor(loc, rewriter, send, 16);
+    Value c0 = b.select(half, recv, aEven);
+    Value c1 = b.select(half, aOdd, recv);
+    Value u0 = shuffleIdx(loc, rewriter, c0, rotLane);
+    Value u1 = shuffleIdx(loc, rewriter, c1, rotLane);
+    return {u0, u1};
+  }
+};
+
 // Lower transposed 8-bit shared -> PPUMmaV2Tile dot_op<kWidth=4> loads for
 // PPU0015 (MMA v2), PPU0017 (MMA v3), and PPU0017Wgmma (WGMMA v4) via:
 //   1. ppu.ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 (loading a 16(nonK)
@@ -568,13 +600,15 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
 //      lane-permuted K rows {1, 4, 8, 2, 16})
 //   2. ppu.prmt.b32 (0x6420 / 0x7531) to unpack 16-bit pairs into contiguous
 //      4-byte K chunks for nonK = 2*gid and 2*gid+1
-//   3. 3 warp shuffles per (even, odd) register pair to route nonK from
-//      (2*gid, 2*gid+1) to PPUMmaV2Tile's exact (gid, gid+8) lane layout.
+//   3. Unless `skipUnpermute` is set (hoisted out of a K-loop), 3 warp shuffles
+//      per (even, odd) register pair to route nonK from (2*gid, 2*gid+1) to
+//      PPUMmaV2Tile's exact (gid, gid+8) lane layout.
 LogicalResult lowerPPUTransposed8BitLdMatrix(
     Location loc, RankedTensorType tensorTy, Value memDescVal,
     MemDescType memDescType, SharedMemoryObject smemObj, Value &src,
     Type llvmElemTy, ConversionPatternRewriter &rewriter,
-    const ppu::TargetInfo &targetInfo, const LLVMTypeConverter *typeConverter) {
+    const ppu::TargetInfo &targetInfo, const LLVMTypeConverter *typeConverter,
+    bool skipUnpermute = false) {
   if (!targetInfo.supportLdMatrix() || targetInfo.getComputeCapability() < 89 ||
       targetInfo.supportLdStMatrixB8() ||
       triton::gpu::lookupThreadsPerWarp(rewriter) != 32)
@@ -756,26 +790,12 @@ LogicalResult lowerPPUTransposed8BitLdMatrix(
                       .second;
   regBase = b.xor_(regBase, affineOffset);
 
-  // Precompute lane-routing values for un-permuting nonK:
-  //   (2*gid, 2*gid + 1) -> (gid, gid + 8) in 3 warp shuffles per pair.
-  Value half = b.icmp_uge(laneId, b.i32_val(16));
-  Value gid = b.lshr(laneId, b.i32_val(2));
-  Value tid4 = b.and_(laneId, b.i32_val(3));
-  Value gidRot = b.or_(b.lshr(gid, b.i32_val(1)),
-                       b.shl(b.and_(gid, b.i32_val(1)), b.i32_val(2)));
-  Value rotLane = b.or_(b.shl(gidRot, b.i32_val(2)), tid4);
+  // Precompute lane-routing values for un-permuting nonK unless hoisted.
+  std::optional<NonKUnpermuteHelper> unpermuteHelper;
+  if (!skipUnpermute)
+    unpermuteHelper.emplace(b, laneId);
   Value maskEven = b.i32_val(0x6420);
   Value maskOdd = b.i32_val(0x7531);
-
-  auto unpermuteNonK = [&](Value aEven, Value aOdd) -> std::pair<Value, Value> {
-    Value send = b.select(half, aEven, aOdd);
-    Value recv = shuffleXor(loc, rewriter, send, 16);
-    Value c0 = b.select(half, recv, aEven);
-    Value c1 = b.select(half, aOdd, recv);
-    Value u0 = shuffleIdx(loc, rewriter, c0, rotLane);
-    Value u1 = shuffleIdx(loc, rewriter, c1, rotLane);
-    return {u0, u1};
-  };
 
   Type matTy =
       LLVM::LLVMStructType::getLiteral(ctx, SmallVector<Type>(4, i32_ty));
@@ -811,8 +831,12 @@ LogicalResult lowerPPUTransposed8BitLdMatrix(
     Value a2 = permute(loc, rewriter, r2, r3, maskEven);
     Value a3 = permute(loc, rewriter, r2, r3, maskOdd);
 
-    auto [u0, u1] = unpermuteNonK(a0, a1);
-    auto [u2, u3] = unpermuteNonK(a2, a3);
+    auto [u0, u1] = skipUnpermute
+                        ? std::make_pair(a0, a1)
+                        : unpermuteHelper->apply(loc, rewriter, b, a0, a1);
+    auto [u2, u3] = skipUnpermute
+                        ? std::make_pair(a2, a3)
+                        : unpermuteHelper->apply(loc, rewriter, b, a2, a3);
 
     for (Value u : {u0, u1, u2, u3}) {
       Value packed = b.bitcast(u, vecTy);
@@ -862,17 +886,18 @@ public:
       }
     }
 
-    // Try to lower to ppu.ldmatrix
-    bool lowered = false;
+    bool skipUnpermute = op->hasAttr(triton::ppu_gpu::kPermutedNonKAttr);
     Value val;
-    for (bool transpose : {false, true}) {
-      lowered = lowerPPULdMatrix(op.getLoc(), dstTy, memDescType, transpose,
-                                 val, smemBase, llvmElemTy, rewriter,
-                                 targetInfo, getTypeConverter())
-                    .succeeded();
-      if (lowered) {
-        rewriter.replaceOp(op, val);
-        return success();
+    if (!skipUnpermute) {
+      // Try to lower to ppu.ldmatrix
+      for (bool transpose : {false, true}) {
+        if (succeeded(lowerPPULdMatrix(op.getLoc(), dstTy, memDescType,
+                                       transpose, val, smemBase, llvmElemTy,
+                                       rewriter, targetInfo,
+                                       getTypeConverter()))) {
+          rewriter.replaceOp(op, val);
+          return success();
+        }
       }
     }
 
@@ -880,9 +905,15 @@ public:
     // ppu.prmt.b32 for PPU0015 / PPU0017 / PPU0017Wgmma.
     if (succeeded(lowerPPUTransposed8BitLdMatrix(
             op.getLoc(), dstTy, op.getSrc(), memDescType, smemObj, val,
-            llvmElemTy, rewriter, targetInfo, getTypeConverter()))) {
+            llvmElemTy, rewriter, targetInfo, getTypeConverter(),
+            skipUnpermute))) {
       rewriter.replaceOp(op, val);
       return success();
+    }
+    if (skipUnpermute) {
+      llvm::report_fatal_error(
+          "Failed to lower ppu.permuted_nonk local_load via transposed 8-bit "
+          "ldmatrix");
     }
 
     // Try to lower to ldmatrix
@@ -1104,6 +1135,130 @@ struct LocalStoreOpConversion
 private:
   const ppu::TargetInfo &targetInfo;
 };
+struct UnpermuteMmaRowsOpConversion
+    : public ConvertOpToLLVMPattern<triton::ppu_gpu::UnpermuteMmaRowsOp> {
+public:
+  using ConvertOpToLLVMPattern<
+      triton::ppu_gpu::UnpermuteMmaRowsOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(triton::ppu_gpu::UnpermuteMmaRowsOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location loc = op.getLoc();
+    RankedTensorType tensorTy = op.getType();
+    if (tensorTy.getRank() != 2 ||
+        triton::gpu::lookupThreadsPerWarp(rewriter) != 32)
+      return failure();
+    Type elemTy = tensorTy.getElementType();
+    if (!elemTy.isIntOrFloat())
+      return failure();
+    unsigned elemBits = elemTy.getIntOrFloatBitWidth();
+    if (elemBits != 16 && elemBits != 32)
+      return failure();
+
+    auto *ctx = tensorTy.getContext();
+    auto S = [ctx](StringRef v) { return StringAttr::get(ctx, v); };
+    auto kReg = S("register");
+    auto kLane = S("lane");
+    auto kBlock = S("block");
+
+    LinearLayout regL = toLinearLayout(tensorTy);
+    if (regL.hasInDim(kBlock) && regL.getInDimSize(kBlock) > 1)
+      return failure();
+
+    auto removeBroadcast = actionRemoveBroadcastedRegs(regL);
+    LinearLayout uniqueRegL = removeBroadcast.apply(regL);
+
+    const auto &regBases = uniqueRegL.getBases().lookup(kReg);
+    const auto &laneBases = uniqueRegL.getBases().lookup(kLane);
+    if (laneBases.size() != 5)
+      return failure();
+    auto isBasis = [](ArrayRef<int32_t> b, int mVal, int nVal) {
+      return b.size() == 2 && b[0] == mVal && b[1] == nVal;
+    };
+    if (!isBasis(laneBases[2], 1, 0) || !isBasis(laneBases[3], 2, 0) ||
+        !isBasis(laneBases[4], 4, 0))
+      return failure();
+
+    int m8RegBit = -1;
+    for (size_t i = 0; i < regBases.size(); ++i) {
+      if (isBasis(regBases[i], 8, 0)) {
+        if (m8RegBit != -1)
+          return failure();
+        m8RegBit = static_cast<int>(i);
+      }
+    }
+    if (m8RegBit == -1)
+      return failure();
+
+    Type llvmElemTy = typeConverter->convertType(elemTy);
+    SmallVector<Value> vals = unpackLLElements(loc, adaptor.getSrc(), rewriter);
+    vals = removeBroadcast.apply(vals);
+
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    Value laneId = getLaneAndWarpId(rewriter, loc).first;
+    NonKUnpermuteHelper unpermuteHelper(b, laneId);
+
+    SmallVector<Value> outVals(vals.size());
+    const size_t stride = size_t(1) << m8RegBit;
+    const bool packTwo16Bit =
+        elemBits == 16 && m8RegBit >= 1 && isBasis(regBases[0], 0, 1);
+
+    if (packTwo16Bit) {
+      Type vec2Ty = vec_ty(llvmElemTy, 2);
+      auto pack2 = [&](Value lo, Value hi) -> Value {
+        Value v = b.undef(vec2Ty);
+        v = b.insert_element(vec2Ty, v, lo, b.i32_val(0));
+        v = b.insert_element(vec2Ty, v, hi, b.i32_val(1));
+        return b.bitcast(v, i32_ty);
+      };
+      auto unpack2 = [&](Value packed) -> std::pair<Value, Value> {
+        Value v = b.bitcast(packed, vec2Ty);
+        return {b.extract_element(llvmElemTy, v, b.i32_val(0)),
+                b.extract_element(llvmElemTy, v, b.i32_val(1))};
+      };
+      for (size_t r = 0; r < vals.size(); ++r) {
+        if ((r & stride) != 0 || (r & 1) != 0)
+          continue;
+        size_t rOdd = r | stride;
+        Value evenPack = pack2(vals[r], vals[r | 1]);
+        Value oddPack = pack2(vals[rOdd], vals[rOdd | 1]);
+        auto [u0, u1] =
+            unpermuteHelper.apply(loc, rewriter, b, evenPack, oddPack);
+        std::tie(outVals[r], outVals[r | 1]) = unpack2(u0);
+        std::tie(outVals[rOdd], outVals[rOdd | 1]) = unpack2(u1);
+      }
+    } else {
+      auto toI32 = [&](Value v) -> Value {
+        if (elemBits == 32)
+          return v.getType() == i32_ty ? v : b.bitcast(v, i32_ty);
+        Value v16 = v.getType() == i16_ty ? v : b.bitcast(v, i16_ty);
+        return b.zext(i32_ty, v16);
+      };
+      auto fromI32 = [&](Value v) -> Value {
+        if (elemBits == 32)
+          return llvmElemTy == i32_ty ? v : b.bitcast(v, llvmElemTy);
+        Value v16 = b.trunc(i16_ty, v);
+        return llvmElemTy == i16_ty ? v16 : b.bitcast(v16, llvmElemTy);
+      };
+      for (size_t r = 0; r < vals.size(); ++r) {
+        if ((r & stride) != 0)
+          continue;
+        size_t rOdd = r | stride;
+        auto [u0, u1] = unpermuteHelper.apply(loc, rewriter, b, toI32(vals[r]),
+                                              toI32(vals[rOdd]));
+        outVals[r] = fromI32(u0);
+        outVals[rOdd] = fromI32(u1);
+      }
+    }
+
+    outVals = broadcastAs(outVals, regL);
+    Value packed =
+        packLLElements(loc, getTypeConverter(), outVals, rewriter, tensorTy);
+    rewriter.replaceOp(op, packed);
+    return success();
+  }
+};
 } // namespace
 
 void mlir::triton::ppu::populateMemoryOpToLLVMPatterns(
@@ -1116,6 +1271,8 @@ void mlir::triton::ppu::populateMemoryOpToLLVMPatterns(
                                        benefit.getBenefit() + 1);
   patterns.add<LocalLoadOpConversion>(typeConverter, targetInfo,
                                       benefit.getBenefit() + 1);
+  patterns.add<UnpermuteMmaRowsOpConversion>(typeConverter,
+                                             benefit.getBenefit() + 1);
   mlir::triton::populateMemoryOpToLLVMPatterns(typeConverter, targetInfo,
                                                patterns, benefit);
 }

@@ -340,6 +340,23 @@ LogicalResult TensormapCreateOp::verify() {
   return success();
 }
 
+LogicalResult UnpermuteMmaRowsOp::verify() {
+  auto tensorTy = cast<RankedTensorType>(getType());
+  if (tensorTy.getRank() != 2)
+    return emitOpError("expected a 2D ranked tensor");
+  Type elemTy = tensorTy.getElementType();
+  if (!elemTy.isIntOrFloat())
+    return emitOpError("expected integer or floating-point element type");
+  unsigned elemBits = elemTy.getIntOrFloatBitWidth();
+  if (elemBits != 16 && elemBits != 32)
+    return emitOpError("expected 16-bit or 32-bit accumulator element type");
+  auto mmaEnc = dyn_cast<gpu::PPUMmaEncodingAttr>(tensorTy.getEncoding());
+  if (!mmaEnc || !(mmaEnc.isPPU0015() || mmaEnc.isPPU0017() ||
+                   mmaEnc.isPPU0017Wgmma()))
+    return emitOpError("expected PPU0015/PPU0017/PPU0017Wgmma encoding");
+  return success();
+}
+
 } // namespace ppu_gpu
 } // namespace triton
 } // namespace mlir
