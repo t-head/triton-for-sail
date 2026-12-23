@@ -41,6 +41,7 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/Transforms/DecomposeScaledBlocked.h"
+#include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Tools/LayoutUtils.h"
 #include "triton/Tools/StrUtil.h"
@@ -525,6 +526,24 @@ getSharedMemoryMMAOperand(Value v, mlir::PatternRewriter &rewriter, int opIdx,
   auto newType = MemDescType::get(argType.getShape(), argType.getElementType(),
                                   newLayout, SharedMemorySpace);
   rewriter.setInsertionPointAfterValue(arg);
+  if (op && !isa_and_nonnull<TransOp, ReshapeOp>(arg.getDefiningOp())) {
+    Block *insertBlock = rewriter.getInsertionBlock();
+    Operation *anchor = insertBlock->findAncestorOpInBlock(*op);
+    if (anchor) {
+      for (Operation *user : arg.getUsers()) {
+        auto existingAlloc = dyn_cast<LocalAllocOp>(user);
+        if (existingAlloc && existingAlloc.getSrc() == arg &&
+            existingAlloc.getType() == newType &&
+            !existingAlloc.getAlignment() &&
+            existingAlloc->getBlock() == insertBlock &&
+            existingAlloc->isBeforeInBlock(anchor) &&
+            llvm::none_of(existingAlloc->getUsers(),
+                          [](Operation *u) { return isa<LocalDeallocOp>(u); })) {
+          return existingAlloc;
+        }
+      }
+    }
+  }
   return LocalAllocOp::create(rewriter, arg.getLoc(), newType, arg);
 }
 
@@ -699,6 +718,97 @@ static Value convertDotOperandForMMA(Value v, int opIdx, int bitwidth,
   return ConvertLayoutOp::create(rewriter, v.getLoc(), newVType, v);
 }
 
+// Hardware 8-bit SS-WGMMA (version 4) does not support transposed SMEM
+// descriptors. When operand A comes from a load whose M dimension (dim 0) is
+// contiguous in memory (e.g. `tl.trans(kv)` on a row-major load, or a
+// column-major load), forcing SS-WGMMA either transposes in registers or
+// introduces a conflicting shared layout that disables `cp.async` pipelining.
+// Route operand A to RS-WGMMA via `ttg.local_load` into `#ttg.dot_op` so
+// `cp.async` preserves the natural memory order (sharing any existing `#shared`
+// buffer) and `MemoryOpToLLVM` lowers the load via `ldmatrix.x4.trans.b16`.
+static Value tryGetTransposed8BitRSWGMMAOperand(Value a,
+                                                RankedTensorType newRetType,
+                                                int computeCapability,
+                                                PatternRewriter &rewriter,
+                                                DotOp dotOp) {
+  if (computeCapability < 89 || computeCapability >= 100)
+    return Value();
+  if (lookupThreadsPerWarp(rewriter) != 32 || lookupNumCTAs(rewriter) != 1)
+    return Value();
+  if (auto funcOp = dotOp->getParentOfType<FuncOp>()) {
+    bool hasWarpSpec =
+        funcOp
+            ->walk([](Operation *op) {
+              if (op->hasAttr(kWarpSpecializeAttrName) ||
+                  op->hasAttr("async_task_id") || isa<WarpSpecializeOp>(op))
+                return WalkResult::interrupt();
+              return WalkResult::advance();
+            })
+            .wasInterrupted();
+    if (hasWarpSpec)
+      return Value();
+  }
+
+  auto aType = cast<RankedTensorType>(a.getType());
+  Type eltType = aType.getElementType();
+  if (aType.getRank() != 2 || !eltType.isIntOrFloat() ||
+      eltType.getIntOrFloatBitWidth() != 8)
+    return Value();
+
+  auto aShape = aType.getShape();
+  if (aShape[0] < 16 || (aShape[0] % 16) != 0 || aShape[1] < 32 ||
+      (aShape[1] % 32) != 0)
+    return Value();
+
+  Value arg = a;
+  while (auto cvtOp = arg.getDefiningOp<ConvertLayoutOp>())
+    arg = cvtOp.getSrc();
+  auto argType = cast<RankedTensorType>(arg.getType());
+  auto argOrder = getOrderForMemory(argType);
+  if (argOrder.size() != 2 || argOrder[0] != 0 || argOrder[1] != 1)
+    return Value();
+
+  Value baseVal = arg;
+  bool needsMemDescTrans = false;
+  if (auto transOp = arg.getDefiningOp<TransOp>()) {
+    if (transOp.getOrder() != ArrayRef<int32_t>({1, 0}))
+      return Value();
+    baseVal = transOp.getSrc();
+    while (auto cvtOp = baseVal.getDefiningOp<ConvertLayoutOp>())
+      baseVal = cvtOp.getSrc();
+    if (isa_and_nonnull<TransOp>(baseVal.getDefiningOp()))
+      return Value();
+    auto srcOrder =
+        getOrderForMemory(cast<RankedTensorType>(baseVal.getType()));
+    if (srcOrder.size() != 2 || srcOrder[0] != 1 || srcOrder[1] != 0)
+      return Value();
+    needsMemDescTrans = true;
+  }
+
+  auto baseType = cast<RankedTensorType>(baseVal.getType());
+  SmallVector<unsigned> baseOrder =
+      needsMemDescTrans ? SmallVector<unsigned>({1, 0})
+                        : SmallVector<unsigned>({0, 1});
+  auto candEnc = NVMMASharedEncodingAttr::get(
+      baseType.getContext(), baseType.getShape(), baseOrder,
+      getCTALayout(baseType.getEncoding()), eltType, /*fp4Padded=*/false);
+  if (candEnc.getSwizzlingByteWidth() < 32)
+    return Value();
+
+  Value memDesc = getSharedMemoryMMAOperand(
+      baseVal, rewriter, /*opIdx=*/0, /*allowTranspose=*/true,
+      /*forceTranspose=*/false, dotOp);
+  OpBuilder::InsertionGuard g(rewriter);
+  rewriter.setInsertionPoint(dotOp);
+  if (needsMemDescTrans)
+    memDesc = MemDescTransOp::create(rewriter, dotOp.getLoc(), memDesc,
+                                     ArrayRef<int32_t>({1, 0}));
+  auto dotEnc = DotOperandEncodingAttr::get(
+      aType.getContext(), /*opIdx=*/0, newRetType.getEncoding(), /*kWidth=*/4);
+  return LocalLoadOp::create(rewriter, dotOp.getLoc(),
+                             aType.cloneWithEncoding(dotEnc), memDesc);
+}
+
 } // namespace
 
 class BlockedToMMA : public mlir::OpRewritePattern<DotOp> {
@@ -758,6 +868,13 @@ public:
         int bitwidth = getElementTypeOrSelf(a).getIntOrFloatBitWidth();
         a = convertDotOperandForMMA(a, 0, bitwidth, mmaResult.newRetType,
                                     rewriter);
+      } else if (Value rsA =
+                     !allowTranspose
+                         ? tryGetTransposed8BitRSWGMMAOperand(
+                               a, mmaResult.newRetType, computeCapability,
+                               rewriter, dotOp)
+                         : Value()) {
+        a = rsA;
       } else {
         a = getSharedMemoryMMAOperand(a, rewriter, 0, allowTranspose,
                                       /*forceTranspose=*/false, dotOp);
