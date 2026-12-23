@@ -27,8 +27,12 @@
 #include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "Utility.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
 #include "triton/Analysis/Allocation.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
@@ -408,6 +412,155 @@ LogicalResult lowerPPULdMatrix(
   return success();
 }
 
+// Prove that the base pointer of a shared-memory memdesc is 16-byte aligned by
+// checking both its SharedEncodingTrait alignment and its allocation/view
+// provenance. Returns false conservatively for unproven producers.
+static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
+                                            llvm::SmallDenseSet<Value> &visited) {
+  if (!visited.insert(memDescVal).second)
+    return true;
+
+  auto memDescTy = dyn_cast<MemDescType>(memDescVal.getType());
+  if (!memDescTy)
+    return false;
+  auto sharedEnc = dyn_cast<SharedEncodingTrait>(memDescTy.getEncoding());
+  if (!sharedEnc || sharedEnc.getAlignment() < 16)
+    return false;
+
+  if (auto arg = dyn_cast<BlockArgument>(memDescVal)) {
+    Block *owner = arg.getOwner();
+    Operation *parentOp = owner->getParentOp();
+    // Do not trust function parameter memdescs: callers may pass a local_alloc
+    // with a smaller alignment override under the same MemDescType.
+    if (isa<FunctionOpInterface>(parentOp) && owner->isEntryBlock())
+      return false;
+    if (auto forOp = dyn_cast<scf::ForOp>(parentOp)) {
+      if (arg == forOp.getInductionVar())
+        return false;
+      unsigned iterIdx = arg.getArgNumber() - forOp.getNumInductionVars();
+      if (iterIdx >= forOp.getInitArgs().size())
+        return false;
+      auto yieldOp = dyn_cast<scf::YieldOp>(forOp.getBody()->getTerminator());
+      if (!yieldOp || iterIdx >= yieldOp.getNumOperands())
+        return false;
+      return isProven16ByteAlignedMemDescBase(forOp.getInitArgs()[iterIdx],
+                                             visited) &&
+             isProven16ByteAlignedMemDescBase(yieldOp.getOperand(iterIdx),
+                                             visited);
+    }
+    if (isa<RegionBranchOpInterface>(parentOp))
+      return false;
+    // CFG block argument (e.g. after scf-to-cf): check all predecessor edges.
+    if (owner->hasNoPredecessors())
+      return false;
+    for (Block *pred : owner->getPredecessors()) {
+      auto branch = dyn_cast<BranchOpInterface>(pred->getTerminator());
+      if (!branch)
+        return false;
+      bool matched = false;
+      for (unsigned i = 0, e = pred->getNumSuccessors(); i < e; ++i) {
+        if (pred->getSuccessor(i) != owner)
+          continue;
+        auto operands = branch.getSuccessorOperands(i);
+        if (arg.getArgNumber() >= operands.size() ||
+            operands.isOperandProduced(arg.getArgNumber()))
+          return false;
+        if (!isProven16ByteAlignedMemDescBase(operands[arg.getArgNumber()],
+                                             visited))
+          return false;
+        matched = true;
+      }
+      if (!matched)
+        return false;
+    }
+    return true;
+  }
+
+  Operation *defOp = memDescVal.getDefiningOp();
+  if (!defOp)
+    return false;
+
+  if (auto allocOp = dyn_cast<LocalAllocOp>(defOp)) {
+    if (!allocOp.isSharedMemoryAlloc() || allocOp.getAlignmentOrDefault() < 16)
+      return false;
+    if (auto offAttr =
+            allocOp->getAttrOfType<IntegerAttr>("allocation.offset")) {
+      if ((offAttr.getValue().getZExtValue() & 15) != 0)
+        return false;
+    }
+    return true;
+  }
+  if (auto subsliceOp = dyn_cast<MemDescSubsliceOp>(defOp)) {
+    // MemDescSubsliceOp preserves smemObj.base; subslice offset alignment is
+    // checked separately via getMaskSpanOffsets.
+    return isProven16ByteAlignedMemDescBase(subsliceOp.getSrc(), visited);
+  }
+  if (auto transOp = dyn_cast<MemDescTransOp>(defOp)) {
+    return isProven16ByteAlignedMemDescBase(transOp.getSrc(), visited);
+  }
+  if (auto reshapeOp = dyn_cast<MemDescReshapeOp>(defOp)) {
+    return isProven16ByteAlignedMemDescBase(reshapeOp.getSrc(), visited);
+  }
+  if (auto indexOp = dyn_cast<MemDescIndexOp>(defOp)) {
+    if (isa<PaddedSharedEncodingAttr>(memDescTy.getEncoding()))
+      return false;
+    Type elemTy = memDescTy.getElementType();
+    if (!elemTy.isIntOrFloat() || (elemTy.getIntOrFloatBitWidth() % 8) != 0)
+      return false;
+    int64_t strideElems = product(
+        getAllocationShapePerCTA(memDescTy.getEncoding(), memDescTy.getShape()));
+    int64_t strideBytes = strideElems * (elemTy.getIntOrFloatBitWidth() / 8);
+    if ((strideBytes & 15) != 0)
+      return false;
+    return isProven16ByteAlignedMemDescBase(indexOp.getSrc(), visited);
+  }
+  if (auto reinterpretOp = dyn_cast<MemDescReinterpretOp>(defOp)) {
+    MemDescType srcTy = reinterpretOp.getSrc().getType();
+    if (isa<PaddedSharedEncodingAttr>(srcTy.getEncoding()))
+      return false;
+    Type srcElemTy = srcTy.getElementType();
+    if (!srcElemTy.isIntOrFloat() ||
+        (srcElemTy.getIntOrFloatBitWidth() % 8) != 0)
+      return false;
+    uint64_t srcElemBytes = srcElemTy.getIntOrFloatBitWidth() / 8;
+    if (!llvm::isPowerOf2_64(srcElemBytes))
+      return false;
+    uint64_t srcSpanElems = SharedMemoryObject::getMaskSpanOffsets(srcTy);
+    if (((srcSpanElems * srcElemBytes) & 15) != 0)
+      return false;
+    return isProven16ByteAlignedMemDescBase(reinterpretOp.getSrc(), visited);
+  }
+  if (auto selectOp = dyn_cast<arith::SelectOp>(defOp)) {
+    return isProven16ByteAlignedMemDescBase(selectOp.getTrueValue(), visited) &&
+           isProven16ByteAlignedMemDescBase(selectOp.getFalseValue(), visited);
+  }
+  if (auto ifOp = dyn_cast<scf::IfOp>(defOp)) {
+    if (!ifOp.elseBlock())
+      return false;
+    unsigned resIdx = cast<OpResult>(memDescVal).getResultNumber();
+    auto thenYield = dyn_cast<scf::YieldOp>(ifOp.thenBlock()->getTerminator());
+    auto elseYield = dyn_cast<scf::YieldOp>(ifOp.elseBlock()->getTerminator());
+    if (!thenYield || !elseYield || resIdx >= thenYield.getNumOperands() ||
+        resIdx >= elseYield.getNumOperands())
+      return false;
+    return isProven16ByteAlignedMemDescBase(thenYield.getOperand(resIdx),
+                                           visited) &&
+           isProven16ByteAlignedMemDescBase(elseYield.getOperand(resIdx),
+                                           visited);
+  }
+  if (auto forOp = dyn_cast<scf::ForOp>(defOp)) {
+    unsigned resIdx = cast<OpResult>(memDescVal).getResultNumber();
+    auto yieldOp = dyn_cast<scf::YieldOp>(forOp.getBody()->getTerminator());
+    if (!yieldOp || resIdx >= forOp.getInitArgs().size() ||
+        resIdx >= yieldOp.getNumOperands())
+      return false;
+    return isProven16ByteAlignedMemDescBase(forOp.getInitArgs()[resIdx],
+                                           visited) &&
+           isProven16ByteAlignedMemDescBase(yieldOp.getOperand(resIdx), visited);
+  }
+  return false;
+}
+
 // Lower transposed 8-bit shared -> PPUMmaV2Tile dot_op<kWidth=4> loads for
 // PPU0015 (MMA v2), PPU0017 (MMA v3), and PPU0017Wgmma (WGMMA v4) via:
 //   1. ppu.ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16 (loading a 16(nonK)
@@ -418,22 +571,29 @@ LogicalResult lowerPPULdMatrix(
 //   3. 3 warp shuffles per (even, odd) register pair to route nonK from
 //      (2*gid, 2*gid+1) to PPUMmaV2Tile's exact (gid, gid+8) lane layout.
 LogicalResult lowerPPUTransposed8BitLdMatrix(
-    Location loc, RankedTensorType tensorTy, MemDescType memDescType,
-    SharedMemoryObject smemObj, Value &src, Type llvmElemTy,
-    ConversionPatternRewriter &rewriter, const ppu::TargetInfo &targetInfo,
-    const LLVMTypeConverter *typeConverter) {
-  if (!targetInfo.supportLdMatrix())
+    Location loc, RankedTensorType tensorTy, Value memDescVal,
+    MemDescType memDescType, SharedMemoryObject smemObj, Value &src,
+    Type llvmElemTy, ConversionPatternRewriter &rewriter,
+    const ppu::TargetInfo &targetInfo, const LLVMTypeConverter *typeConverter) {
+  if (!targetInfo.supportLdMatrix() || targetInfo.getComputeCapability() < 89 ||
+      targetInfo.supportLdStMatrixB8() ||
+      triton::gpu::lookupThreadsPerWarp(rewriter) != 32)
     return failure();
 
   if (isa<PaddedSharedEncodingAttr, PPUAIUSharedEncodingAttr>(
           memDescType.getEncoding()))
     return failure();
 
-  if (tensorTy.getRank() != 2 || tensorTy.getElementTypeBitWidth() != 8)
+  if (tensorTy.getRank() != 2)
     return failure();
 
   auto dotEnc = dyn_cast<DotOperandEncodingAttr>(tensorTy.getEncoding());
-  if (!dotEnc || dotEnc.getKWidth() != 4)
+  if (!dotEnc || dotEnc.getKWidth() != 4 ||
+      (dotEnc.getOpIdx() != 0 && dotEnc.getOpIdx() != 1))
+    return failure();
+
+  Type elemTy = tensorTy.getElementType();
+  if (!elemTy.isIntOrFloat() || elemTy.getIntOrFloatBitWidth() != 8)
     return failure();
 
   auto mmaEncoding = dyn_cast<PPUMmaEncodingAttr>(dotEnc.getParent());
@@ -442,12 +602,21 @@ LogicalResult lowerPPUTransposed8BitLdMatrix(
         mmaEncoding.isPPU0017Wgmma()))
     return failure();
 
+  // PPU0017 WGMMA only accepts operand A in dot_op registers; operand B lives
+  // in shared memory.
+  if (mmaEncoding.isPPU0017Wgmma() && dotEnc.getOpIdx() != 0)
+    return failure();
+
   // PPU0017 N8 MMA operand B uses a [32, 8] tile without the (nonK: 8) inner
   // register basis; skip it here.
   bool useN8MMA = mmaEncoding.isPPU0017() &&
                   mmaEncoding.getInstrShape().size() >= 2 &&
                   mmaEncoding.getInstrShape().back() == 8;
   if (useN8MMA && dotEnc.getOpIdx() == 1)
+    return failure();
+
+  llvm::SmallDenseSet<Value> visitedMemDescs;
+  if (!isProven16ByteAlignedMemDescBase(memDescVal, visitedMemDescs))
     return failure();
 
   const int kDim = dotEnc.getOpIdx() == 0 ? 1 : 0;
@@ -612,20 +781,26 @@ LogicalResult lowerPPUTransposed8BitLdMatrix(
       LLVM::LLVMStructType::getLiteral(ctx, SmallVector<Type>(4, i32_ty));
   Type vecTy = vec_ty(llvmElemTy, 4);
   const int totalUniqueRegs = uniqueRegL.getInDimSize(kReg);
-  SmallVector<Value> srcVals;
-  srcVals.reserve(totalUniqueRegs);
+  SmallVector<Value> tileMats;
+  tileMats.reserve(totalUniqueRegs / 16);
 
+  // Issue all ldmatrix instructions before convergent warp shuffles so
+  // multi-tile shared-memory latency can overlap.
   for (int i = 0; i < totalUniqueRegs; i += 16) {
     int32_t tileOff =
         regToShared.apply({{kReg, i}, {kLane, 0}, {kWarp, 0}})[0].second;
     Value offset = b.xor_(regBase, b.i32_val(tileOff));
     Value vecAddr = b.gep(smemPtrTy, i8_ty, smemBase, offset,
                           LLVM::GEPNoWrapFlags::inbounds);
-    auto ldmatrixOp = rewriter.create<triton::ppugpu::PPULoadMatrixOp>(
-        loc, matTy, vecAddr, /*trans=*/true, /*Opb8bLdmatrix=*/false);
+    auto ldmatrixOp = triton::ppugpu::PPULoadMatrixOp::create(
+        rewriter, loc, matTy, vecAddr, /*trans=*/true, /*Opb8bLdmatrix=*/false);
     ldmatrixOp->setAttr("is_gte_0015", rewriter.getUnitAttr());
-    Value res = ldmatrixOp.getResult();
+    tileMats.push_back(ldmatrixOp.getResult());
+  }
 
+  SmallVector<Value> srcVals;
+  srcVals.reserve(totalUniqueRegs);
+  for (Value res : tileMats) {
     Value r0 = b.extract_val(i32_ty, res, 0);
     Value r1 = b.extract_val(i32_ty, res, 1);
     Value r2 = b.extract_val(i32_ty, res, 2);
@@ -647,9 +822,7 @@ LogicalResult lowerPPUTransposed8BitLdMatrix(
   }
 
   srcVals = broadcastAs(srcVals, regL);
-  auto structTy = LLVM::LLVMStructType::getLiteral(
-      ctx, SmallVector<Type>(srcVals.size(), llvmElemTy));
-  src = packLLElements(loc, typeConverter, srcVals, rewriter, structTy);
+  src = packLLElements(loc, typeConverter, srcVals, rewriter, tensorTy);
   return success();
 }
 
@@ -706,8 +879,8 @@ public:
     // Try to lower transposed 8-bit dot_op loads via ldmatrix.x4.trans.b16 +
     // ppu.prmt.b32 for PPU0015 / PPU0017 / PPU0017Wgmma.
     if (succeeded(lowerPPUTransposed8BitLdMatrix(
-            op.getLoc(), dstTy, memDescType, smemObj, val, llvmElemTy, rewriter,
-            targetInfo, getTypeConverter()))) {
+            op.getLoc(), dstTy, op.getSrc(), memDescType, smemObj, val,
+            llvmElemTy, rewriter, targetInfo, getTypeConverter()))) {
       rewriter.replaceOp(op, val);
       return success();
     }
