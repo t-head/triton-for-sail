@@ -1,0 +1,2159 @@
+{
+  "schema_version": 1,
+  "vendor_state": "complete_28_instances_84_files_not_runtime_verified",
+  "vendored_instance_count": 28,
+  "vendored_file_count": 84,
+  "checksum_scope": "target_file_sha256 按相对 model_op 路径记录实际收录文件字节的 SHA-256；不是固定 MR Git blob，也不表示本地导出与固定提交整文件一致。所有 files 条目均已收录，ci_accepted 不表示已运行验收。",
+  "local_lint_compatibility": "任务718按现有仓库适用规则定位67项E401/E402/E702/F401/F841，对35份实例文件定向修改并逐份回读，增加各文件本地修改通知；对应目标SHA-256已重算，逐文件local_lint_changes是对既有changes的补充，不覆盖固定来源、原始blob或公开对照范围。不新增noqa/全局ignore/vendor排除，不删除导入或有副作用RHS，不改算法、tiling、timer、正确性配置、覆盖或CLI。仅运行修改前定位诊断，未运行修改后lint、测试、构建、硬件或独立QA；不改变未运行验收状态。",
+  "target_file_sha256": {
+    "attn_bwd_triton_basic/bench.py": "fe8499945386d9c664054022b3bab3580c44ae13237e5847150a686dbc210b8f",
+    "attn_bwd_triton_basic/source.py": "644dc18ae93b8c2c769e3e496a3af91cd1a19fbcd4c40e647c658143482834af",
+    "attn_bwd_triton_basic/test.py": "9cfc33cac2883e6ce3d93ad702a310728d8190e2b7815b653c5071810d9ebe76",
+    "attn_fwd_aiu_triton_basic/bench.py": "337456f80c3fe111c9e77ffb6063194776fe8780821865c9e9cf1926a81effe9",
+    "attn_fwd_aiu_triton_basic/source.py": "052429f4c183f32e35a957a696fba27f94b96e86931a374f533b04314933f7af",
+    "attn_fwd_aiu_triton_basic/test.py": "666372f52fbb8e20030aff201d718e40d6d80008b56f77d85d2ca691826ce3cc",
+    "attn_fwd_triton_basic/bench.py": "a1b1e2a8591e405887c00d72bfd673635be24015a3fc9d37fbca3654effadef7",
+    "attn_fwd_triton_basic/source.py": "f05eff8e702f91feed3f6a64257537e605e3850634a472a5326efaf1e145cb5d",
+    "attn_fwd_triton_basic/test.py": "140925cab9c405206b1c63fb8580fb15c6df982e67baaf3081eb05127408e076",
+    "block_scale_fp4_matmul_aiu_triton_basic/bench.py": "2e31ff7035ab276476c632bc9a7dd35ae4022520608762b3245c33407f7fdebc",
+    "block_scale_fp4_matmul_aiu_triton_basic/source.py": "d59501f907c66f20b4263186059c0bac0872a9d4d0eb51d49bb1594b31270633",
+    "block_scale_fp4_matmul_aiu_triton_basic/test.py": "45b630bb4ed9502df5ef78decca47c8abd39915863e5d3092b2b03e69fa333fb",
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic/bench.py": "dc0d5352f7f74c3ce71ab810a745db1a4a0cfc670966f4645ad3efe68a1a0e28",
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic/source.py": "5a696ede9ae2bbc5af9ad95aca252f6c5d01f7f5249562c9022be62966aba8a6",
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic/test.py": "50751e113b51db8730f08acede1a7d48ffcb78f7389a18eb114325f2ed188896",
+    "block_scale_fp4_matmul_triton_basic/bench.py": "5d446e392e42b602c18182cc253c0c06e3e4bdda649da3681571b29f68db2628",
+    "block_scale_fp4_matmul_triton_basic/source.py": "78278a6ab1102f6760ccd641850f0b4f298c7bf661cb9df03e8107615465647b",
+    "block_scale_fp4_matmul_triton_basic/test.py": "62efc1b51663aca8b88c19afe8a021c904dcd6435f3bfc5e74432be9ed23a631",
+    "bmm_kernel_triton_vllm/bench.py": "0ecd9075d52af4a2abc03386ecf82b0cf86873e9db6e874b94e3992d583f406c",
+    "bmm_kernel_triton_vllm/source.py": "ed68badd435d3e2cef98da830fe06b657ccd92541a619a84cd4eea65316e3f67",
+    "bmm_kernel_triton_vllm/test.py": "797f7cefe5e47bb0ba145e0704cce83394bdc36b7c59a09f3591f2f3e1689406",
+    "causal_conv1d_fwd_kernel_triton_sglang/bench.py": "f5a83148619d581b33b69cea9facf545fcf781c93cb48316a6e9dd297208f6b3",
+    "causal_conv1d_fwd_kernel_triton_sglang/source.py": "d5118552bbe48321261196e0c8f5613b31fb041d0880173c6ff84a5bd32b8f2c",
+    "causal_conv1d_fwd_kernel_triton_sglang/test.py": "e8f8019ddeb672d8c3d9b336f1c1e567acafc1c261ce72ac0716acb28b8ed3d0",
+    "chunk_fwd_kernel_h_reduction_triton_fla/bench.py": "c38d5471eadf571160220d384dba88bcbc60cbfc064598be4b3b16eae00bb1e6",
+    "chunk_fwd_kernel_h_reduction_triton_fla/source.py": "82ea3c80682da57e3fe762ff1c070078006f30964cfe5dcdc542daa73d876251",
+    "chunk_fwd_kernel_h_reduction_triton_fla/test.py": "f3fe24a04d02081551dfdb72a3cd32e088ca1374be689567ebf147f82c4b596b",
+    "chunk_local_cumsum_scalar_kernel_triton_fla/bench.py": "046c9d5d834ec05ffe3d3771b29e6fe637dedde0d816590a18f52dfeb5d4c62f",
+    "chunk_local_cumsum_scalar_kernel_triton_fla/source.py": "7d9e8adc6248adbd8810576ac128b1e876fb99b197bce04ff614552723366b0c",
+    "chunk_local_cumsum_scalar_kernel_triton_fla/test.py": "4ba399b5942412df8dfe77417949d39c25dd6d8e4be4eb32e0f8636511822ebf",
+    "chunk_scan_fwd_kernel_triton_vllm/bench.py": "5f90c8fab0febf3bf6352fdcc7f86aeba2555365dfabc3910e843d2c33730bed",
+    "chunk_scan_fwd_kernel_triton_vllm/source.py": "8dbbd7713a71d6459254d801d13c9ec6bbb048648a1578ccf2affcde04b77f09",
+    "chunk_scan_fwd_kernel_triton_vllm/test.py": "9d422790debe259b22fa833ead3fe0782edd125bbebef9aa914f126ba399a9b9",
+    "elementwise_mul_kernel_triton_fla/bench.py": "950b39de164a4863964b06bffd1f91668c30352e6cfc07becda9572a47d61710",
+    "elementwise_mul_kernel_triton_fla/source.py": "1804a26b5ed674ba57e613529a32e262ac8fb4051c2e5e63921f76fe65cd517b",
+    "elementwise_mul_kernel_triton_fla/test.py": "b22fd9f78905a7023e6816d92b258fa20769ca712e0ea2013983ee34281ed4ae",
+    "fused_add_rms_norm_forward_kernel_triton_liger/bench.py": "12f52b7b1fd8a76f22956e00b9644ecdf57075cf3c51ec7d9aca1a306c990db4",
+    "fused_add_rms_norm_forward_kernel_triton_liger/source.py": "5d33f2bc6d851484c67cd0df337c1149df4e701a34a4659188ee45bd62cbdaa2",
+    "fused_add_rms_norm_forward_kernel_triton_liger/test.py": "968e9811c221dc86f1d5e838da65a973afd29d261fbb7c7f082de427fe04824a",
+    "fused_moe_kernel_triton_vllm/bench.py": "d8e358015779abc0735ce7ed63a1634a4eac9304ba00ab532c76e65191c616d5",
+    "fused_moe_kernel_triton_vllm/source.py": "df82bd959929bf9d4754c0dc6d892ec90a61e0c15b16b41b6e058a9fbe1e3334",
+    "fused_moe_kernel_triton_vllm/test.py": "993bca9b3c4bf1cecd73b775e71a410541e7c9e246ab3e74e2a0dadd7d74f09c",
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/bench.py": "14b4f2aa939f1b19b55d214707dc702df4b093e8d6cb4c9f4dbe3663b2e3a54c",
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/source.py": "80c30eb0adc1666121bf83eb3447635c6d51979af1bd8e3bf6427ab0465e700a",
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/test.py": "230b898eef9127889dd1b46498c7c8d51d14dd302d57bd7f64920984b52e07cf",
+    "fwd_kernel_triton_sglang_extend_attention/bench.py": "8a0562e07a55b1f93f40812fa7c5027c4d059e9ca4583e8ecd1fdefcb2d094f0",
+    "fwd_kernel_triton_sglang_extend_attention/source.py": "ba8e9b87b9b2bf2a4ba08b0a4331368b8213d8bf7e43f3fc1be5dd0218cc949e",
+    "fwd_kernel_triton_sglang_extend_attention/test.py": "14640be4bdc187377557e5b900f2035495b922da8953b0dda43520c7d60e235a",
+    "kernel_paged_attention_2d_triton_vllm/bench.py": "31f5984124f2d18528580e14a7e62db1d93c34edcbdbdf02a9e96d9b030bde24",
+    "kernel_paged_attention_2d_triton_vllm/source.py": "4c12154aa11738a689c954ef2538a78368fbdd95cd7d968edb6ffdc24f738b4b",
+    "kernel_paged_attention_2d_triton_vllm/test.py": "54f8619b2c94baf125816127e33d0c2c7cdac801e01760d04de502cca159001f",
+    "layer_norm_backward_kernel_triton_liger/bench.py": "0173610ea0659056cb05965f7f8ff0f6224b5ae06db053e939b71b386d5a1bc4",
+    "layer_norm_backward_kernel_triton_liger/source.py": "d4117bde73fe2df59dbd32d7c052f589cd716ca21dbc033ce16edb975832679a",
+    "layer_norm_backward_kernel_triton_liger/test.py": "c4d00693cdeef2fbd3c47ab0c29fe027b1a1f295fa33f0305249318e3ab04e66",
+    "masked_compaction_triton_triton_kernels/bench.py": "47406e4b6960c03c28280adaee0ff4456ab35ab577b0008590e05203a4a621ef",
+    "masked_compaction_triton_triton_kernels/source.py": "59ee15048d0cf35f036d908e180d850f1ef4af75a75846b5d4853658b2f9cd89",
+    "masked_compaction_triton_triton_kernels/test.py": "2cb10f46e85cbe307c6a6aa34e7e928788d1dea62885fb3d927c6f04d4bde82c",
+    "matmul_aiu_kernel_triton_basic/bench.py": "e5450231d48bd38732b388eb5cb54458300fa04ba453e8ed93403d2dea7b4dcf",
+    "matmul_aiu_kernel_triton_basic/source.py": "c3b9395f40d6d679b3aa714634f320a895d3751f073b39e738e6fc829a300e20",
+    "matmul_aiu_kernel_triton_basic/test.py": "68f95307cf7fe4ce1b346fd280c4d53f6de114d1370a042a2700d6bc2fc714a9",
+    "matmul_kernel_descriptor_persistent_triton_basic/bench.py": "ce24f972e69957d92a6bc8f3e916e24832a4ac015f454ce3daee036c3997f1ca",
+    "matmul_kernel_descriptor_persistent_triton_basic/source.py": "86504657f086c8f2dd8107927e8dfc02c778b1b1b38b867b2e9f9fa36b0edd85",
+    "matmul_kernel_descriptor_persistent_triton_basic/test.py": "275523dc79fb56e3c1dcbdc9ac11649845ad31019c8b96caf863e4c896c3b678",
+    "matmul_kernel_triton_basic/bench.py": "f5d13340b5abdea6dd9f6724b8e4a04b9603b88fea203f8c2f1f92e45952c29c",
+    "matmul_kernel_triton_basic/source.py": "3adbbac380ce590322060977dfc5b26d35edfd801247f14bf4a3f08b6fe94373",
+    "matmul_kernel_triton_basic/test.py": "991b4e78fae81d868c08c96122ed06daa85dace8119222100a131b5219b4c368",
+    "mean_kernel_triton_vllm/bench.py": "74b266e983740e00bf66dcbf237035ad11b2542b87c02e35434d979f95257003",
+    "mean_kernel_triton_vllm/source.py": "a3f647f5904b7b8bbcd8fbd3bb9b78331b4b22b07f16eeb136914007293ed594",
+    "mean_kernel_triton_vllm/test.py": "ed3d7928012ff4f3cffb379238f1a252256ee222605e6bd584856b4e500bf94a",
+    "parallel_nsa_fwd_kernel_triton_fla/bench.py": "280fcbd22f6d4a6a724ac174cd1fd282dd65ed0ccbaa516317174059eda945d6",
+    "parallel_nsa_fwd_kernel_triton_fla/source.py": "2b9f15b584cdef17c4c965572e3ceda0ef88f5c7f7ea4f18fef404de237dc3fc",
+    "parallel_nsa_fwd_kernel_triton_fla/test.py": "ec952749dd22cb432e0398a4a4a525de7e56517f4a94cfb0daf6ea99a976ec9a",
+    "rms_norm_kernel_triton_vllm/bench.py": "97e1ca08873bb20e6e6abd98c70d2d7091820d5592aabbadc94f1f8bb2690c44",
+    "rms_norm_kernel_triton_vllm/source.py": "e06459ed12267c602bf23149f7c06e632d2710cf6ffc98ca3d02f0fd2c159525",
+    "rms_norm_kernel_triton_vllm/test.py": "2b799caee553fdb65e6bec37f9853bcbf46d3474ce449311959f82c71b16c100",
+    "softmax_single_block_forward_kernel_triton_liger/bench.py": "6c7cd238513bd7a7a4b52aaee4b276bd380efe468f10567ce9dc662d9a45cc48",
+    "softmax_single_block_forward_kernel_triton_liger/source.py": "bf76f4b9c5bb8b28e9b062fc5bcebeb0d598bdd8efdd4e4ba55b557ff93e4003",
+    "softmax_single_block_forward_kernel_triton_liger/test.py": "2c0266f2598effecb2d54a996ef5e1d9f2cbdccaad9e60c501f2cca9df65678f",
+    "topk_backward_triton_triton_kernels/bench.py": "3f91ba5a836c1aa0967a81a8ae6ce54005b4fac9c84816e4d3bdc949d4ac234d",
+    "topk_backward_triton_triton_kernels/source.py": "9db9d59fa50226cc41cd9df585750773b64f9e082853636c4160159b9d98b957",
+    "topk_backward_triton_triton_kernels/test.py": "df9a313ec9e7a451db88c5fb65a99964fed1db2e11ebac8d224875632f1dbbcf",
+    "triton_rope_triton_liger/bench.py": "546935c7ad7d266aa16f44a4a1dabdfbdff8dd1f6cd74fdba25543cf764bf982",
+    "triton_rope_triton_liger/source.py": "6e1893311b9d5e3cbfc058a16e8bff05b98042a4bf23c47f4e0a7f860291af8d",
+    "triton_rope_triton_liger/test.py": "35d7bbba2caa13930f86e7c190a7ddfaf77cbb88e0715da52ef29a652cc75cc6"
+  },
+  "internal_additions_publication_authorized": true,
+  "fixed_source": {
+    "repository": "ppu_test_org/triton-perf",
+    "commit": "a790a381535d6495b71433972f55d78ef5f2d33c",
+    "path_prefix": "tests/model_op/"
+  },
+  "inventory": [
+    "attn_bwd_triton_basic",
+    "attn_fwd_aiu_triton_basic",
+    "attn_fwd_triton_basic",
+    "block_scale_fp4_matmul_aiu_triton_basic",
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic",
+    "block_scale_fp4_matmul_triton_basic",
+    "bmm_kernel_triton_vllm",
+    "causal_conv1d_fwd_kernel_triton_sglang",
+    "chunk_fwd_kernel_h_reduction_triton_fla",
+    "chunk_local_cumsum_scalar_kernel_triton_fla",
+    "chunk_scan_fwd_kernel_triton_vllm",
+    "elementwise_mul_kernel_triton_fla",
+    "fused_add_rms_norm_forward_kernel_triton_liger",
+    "fused_moe_kernel_triton_vllm",
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm",
+    "fwd_kernel_triton_sglang_extend_attention",
+    "kernel_paged_attention_2d_triton_vllm",
+    "layer_norm_backward_kernel_triton_liger",
+    "masked_compaction_triton_triton_kernels",
+    "matmul_aiu_kernel_triton_basic",
+    "matmul_kernel_descriptor_persistent_triton_basic",
+    "matmul_kernel_triton_basic",
+    "mean_kernel_triton_vllm",
+    "parallel_nsa_fwd_kernel_triton_fla",
+    "rms_norm_kernel_triton_vllm",
+    "softmax_single_block_forward_kernel_triton_liger",
+    "topk_backward_triton_triton_kernels",
+    "triton_rope_triton_liger"
+  ],
+  "vendored_instances": [
+    "rms_norm_kernel_triton_vllm",
+    "mean_kernel_triton_vllm",
+    "bmm_kernel_triton_vllm",
+    "fwd_kernel_triton_sglang_extend_attention",
+    "causal_conv1d_fwd_kernel_triton_sglang",
+    "elementwise_mul_kernel_triton_fla",
+    "chunk_local_cumsum_scalar_kernel_triton_fla",
+    "softmax_single_block_forward_kernel_triton_liger",
+    "chunk_fwd_kernel_h_reduction_triton_fla",
+    "fused_add_rms_norm_forward_kernel_triton_liger",
+    "triton_rope_triton_liger",
+    "layer_norm_backward_kernel_triton_liger",
+    "chunk_scan_fwd_kernel_triton_vllm",
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm",
+    "kernel_paged_attention_2d_triton_vllm",
+    "fused_moe_kernel_triton_vllm",
+    "parallel_nsa_fwd_kernel_triton_fla",
+    "masked_compaction_triton_triton_kernels",
+    "topk_backward_triton_triton_kernels",
+    "matmul_kernel_triton_basic",
+    "matmul_aiu_kernel_triton_basic",
+    "block_scale_fp4_matmul_aiu_triton_basic",
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic",
+    "block_scale_fp4_matmul_triton_basic",
+    "attn_fwd_triton_basic",
+    "attn_bwd_triton_basic",
+    "attn_fwd_aiu_triton_basic",
+    "matmul_kernel_descriptor_persistent_triton_basic"
+  ],
+  "nine_instance_closure": {
+    "source_publication_gate": "resolved_by_715_and_explicit_user_authorization",
+    "fixed_mr_fulltext_scope": "九例 source/bench/test 均从 fixed_source 完整正文收录、原生写入并逐份完整回读；本地获授权导出仅作输入辅助和对应证据，不以未知 dirty 文件替代固定来源。",
+    "source_license_declaration": "九 source 明确 MIT 或 SPDX MIT；未发现新增独立第三方嵌入许可；MXFP4Tensor/MXScaleTensor/TensorDescriptor 仅 imports，没有收录其实现。",
+    "license_basis": "保留 source 原 MIT 声明及真实 Triton 版权；已完整确认公开 Triton 根 MIT，全文见 licenses/Triton-Tutorial-MIT.txt。内部框架/wrapper/bench/test 已获公开授权，新增部分适用 ../../../LICENSE；这不表示私有7d55固定根许可已访问。",
+    "copyright": [
+      "Copyright 2018-2020 Philippe Tillet",
+      "Copyright 2020-2022 OpenAI"
+    ],
+    "local_root_evidence": "715确认用户提供的根为28例非Git导出、没有根LICENSE/NOTICE；九source及九test全文已检查，九例source/bench/test均真实可读。以下四source去工具print附加newline后与固定MR Git blob全文对应，其余五此前仅身份/选段核验；Coding随后使用固定MR27文件全文收录并逐份回读，不声称715全文读取全部28例或全部local文件fixedSHA identical。",
+    "local_full_blob_verified_by_715": {
+      "matmul_kernel_triton_basic/source.py": "9662c72d24262dfca21f1f5ea4ee4f3289f53e94",
+      "attn_fwd_triton_basic/source.py": "933d9406621c8abb8ddaa54435ddb430070e48db",
+      "attn_bwd_triton_basic/source.py": "7ab896e7872d5e188c2ae39eff763a0e6c953b8a",
+      "attn_fwd_aiu_triton_basic/source.py": "f2ea2b854f240659b1a1ac25cf587f9ce1a4d7a0"
+    },
+    "local_selected_or_declared_only_before_coding": [
+      "matmul_aiu_kernel_triton_basic",
+      "block_scale_fp4_matmul_aiu_triton_basic",
+      "block_scale_fp4_matmul_reshape_aiu_triton_basic",
+      "block_scale_fp4_matmul_triton_basic",
+      "matmul_kernel_descriptor_persistent_triton_basic"
+    ],
+    "common_changes": "补固定来源、MIT完整许可、具体Triton版权和修改说明；移除内部获取端点、历史产物/设备噪声/辅助取数说明和失效行号，纠正scope/provenance，不声明目标整文件字节一致或调度/设备已验证；不从论文推导法律代码来源，不追加skip/xfail/rerun或放宽容差。",
+    "benchmark_protocol_scope": "原bench保留各自do_bench、至多一次估算补采替换首组、舍入微秒统计及原失败/关闭行为；不作为独立CI固定Event、完整性或成功协议。",
+    "runtime_verified": false
+  },
+  "files": [
+    {
+      "path": "matmul_kernel_triton_basic/source.py",
+      "local_lint_changes": [
+        "任务718：torch 显式同名导出；保留导入求值、顺序和原模块名称。"
+      ],
+      "source_path": "tests/model_op/matmul_kernel_triton_basic/source.py",
+      "fixed_mr_blob": "9662c72d24262dfca21f1f5ea4ee4f3289f53e94",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留GROUP调度、masked K load/store、FP32累加和fp16输出，leaky_relu为内联helper；默认CI直接launch，未执行验收"
+      ],
+      "ci_configured_default": true,
+      "ci_accepted": false
+    },
+    {
+      "path": "matmul_kernel_triton_basic/bench.py",
+      "source_path": "tests/model_op/matmul_kernel_triton_basic/bench.py",
+      "fixed_mr_blob": "cdcece69640f9ad881a51a2e750d656a55aff03c",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "called_kernel_license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留2048³/4096³、16候选与逐轴扩展；预分配直接launch，闭包内求stride；历史公开短提交只记录原声明，未重新全文核验"
+      ],
+      "ci_uses_this_timer": false
+    },
+    {
+      "path": "matmul_kernel_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/matmul_kernel_triton_basic/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "called_kernel_license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留四shape/fp16/leaky_relu/FP8原skip与原容差；BM128/BN128/BK32不替代独立CI配置，Torch参考，未执行"
+      ],
+      "ci_uses_this_correctness_configuration": false
+    },
+    {
+      "path": "matmul_aiu_kernel_triton_basic/source.py",
+      "local_lint_changes": [
+        "任务718：torch 显式同名导出；保留导入求值、顺序和原模块名称。"
+      ],
+      "source_path": "tests/model_op/matmul_aiu_kernel_triton_basic/source.py",
+      "fixed_mr_blob": "92f6fa67d42e466283f448ee31a8df3a3b9ab126",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留tl.aiu_load/FP32累加/fp16输出；AIU load按矩阵形状而非传入stride，原ACTIVATION接口保留，不保证任意尾块或设备支持"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "matmul_aiu_kernel_triton_basic/bench.py",
+      "source_path": "tests/model_op/matmul_aiu_kernel_triton_basic/bench.py",
+      "fixed_mr_blob": "6a74dde5867ba59ae2649f2a203c424203009902",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "called_kernel_license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "三self_chosen方阵×四调度=12静态单元；预分配直接launch、闭包内stride；历史私有autotune未直接查证，组合失败跳过，JSON全部失败退出1"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "matmul_aiu_kernel_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/matmul_aiu_kernel_triton_basic/test.py",
+      "fixed_mr_blob": "e8066b87cbe9e42b717732b58ea7559f325b20da",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留三shape×两分支=六项、seed42、Torch matmul与可选leaky_relu参考、atol1e-2/rtol0；完整本地wrapper，未执行"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_aiu_triton_basic/source.py",
+      "local_lint_changes": [
+        "任务718：math/torch/MXFP4Tensor/MXScaleTensor 显式同名导出；保留导入求值、顺序和原名称，不复制 helper 实现。"
+      ],
+      "source_path": "tests/model_op/block_scale_fp4_matmul_aiu_triton_basic/source.py",
+      "fixed_mr_blob": "d33ad370e792837c0db980a98bf3f14e02db0caa",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留flat-scale AIU数据加载和未mask scale load、dot_scaled；mxfp helper仅imports，不保证任意尾块/布局"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_aiu_triton_basic/bench.py",
+      "source_path": "tests/model_op/block_scale_fp4_matmul_aiu_triton_basic/bench.py",
+      "fixed_mr_blob": "e5259ae00721be2f9c8e597964505fa3803412d9",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "called_kernel_license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "三self_chosen shape×162调度；量化/packing/scale/输出在闭包外，直接launch含stride；历史autotune仅原声明；JSON全部失败退出1、关闭无finally"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_aiu_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：math 显式同名导出并拆分 sys/os 多模块 import；原导入求值及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/block_scale_fp4_matmul_aiu_triton_basic/test.py",
+      "fixed_mr_blob": "dc81f090d94a8938fc3428c9f852807de7f3049d",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留三整块shape、seed42、VEC32/pack沿K、FP32解码缩放Torch参考，atol0.1/rtol0.02；不覆盖其他packing/调度，未执行"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_reshape_aiu_triton_basic/source.py",
+      "local_lint_changes": [
+        "任务718：math/torch/MXFP4Tensor/MXScaleTensor 显式同名导出；未使用 offs_am/offs_bn 仅改名为 _unused_offs_am/_unused_offs_bn，原 RHS、求值位置和顺序不变，不删除 Triton 表达式。"
+      ],
+      "source_path": "tests/model_op/block_scale_fp4_matmul_reshape_aiu_triton_basic/source.py",
+      "fixed_mr_blob": "09816071e89b475dffd44dd874ca34272e2b8a62",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留5D scale布局、两加载分支和dot_scaled；PACK_ALONG_K未用于数据布局分支，不擅自修复或扩大尾块/调度保证"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_reshape_aiu_triton_basic/bench.py",
+      "source_path": "tests/model_op/block_scale_fp4_matmul_reshape_aiu_triton_basic/bench.py",
+      "fixed_mr_blob": "c6de2e830537f53ec035bc5a29a773ab4fe6178c",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "三shape×144调度、全部USE_2D_SCALE_LOAD=True；预构造输入/scale/输出，直接launch含stride；历史get_autotune_config_reshape仅原声明，2MNK不包含packing/完整应用"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_reshape_aiu_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/block_scale_fp4_matmul_reshape_aiu_triton_basic/test.py",
+      "fixed_mr_blob": "335c392011584ba8562397bd68a503186c0aa2b3",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留三整块shape、FP32参考与原容差；已恢复固定MR的a_size/b_size临时变量形式，不保留前次内联重排，未执行"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_triton_basic/source.py",
+      "local_lint_changes": [
+        "任务718：math/torch/MXFP4Tensor/MXScaleTensor 显式同名导出；保留导入求值、顺序和原名称，不复制 helper 实现。"
+      ],
+      "source_path": "tests/model_op/block_scale_fp4_matmul_triton_basic/source.py",
+      "fixed_mr_blob": "4321a8f58025f2a795ae8c46e219b98375c09c7d",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "完整保留普通flat-scale MXFP4 kernel；输入/scale加载未mask，不保证任意尾块或布局，mxfp helper仅imports"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_triton_basic/bench.py",
+      "source_path": "tests/model_op/block_scale_fp4_matmul_triton_basic/bench.py",
+      "fixed_mr_blob": "e9587e025e4e747901f49c478f5f09e6436ac864",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "2048³/4096³、162网格加10逐轴扩展；历史私有ladder/autotune仅原声明；预分配直接launch，packing/scale准备在闭包外，不是完整应用"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "block_scale_fp4_matmul_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：math 显式同名导出并拆分 sys/os 多模块 import；原导入求值及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/block_scale_fp4_matmul_triton_basic/test.py",
+      "fixed_mr_blob": "5bff01133a46917aa5403da5419a8417fec90d3a",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留三整块shape、seed42、VEC32/pack沿K、FP32解码缩放Torch参考与atol0.1/rtol0.02，不扩大尾块覆盖，未执行"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_fwd_triton_basic/source.py",
+      "local_lint_changes": [
+        "任务718：torch/TensorDescriptor 显式同名导出；保留导入求值、顺序和原名称，不复制 descriptor 实现。"
+      ],
+      "source_path": "tests/model_op/attn_fwd_triton_basic/source.py",
+      "fixed_mr_blob": "933d9406621c8abb8ddaa54435ddb430070e48db",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留TensorDescriptor forward、在线base-2 softmax、causal/FP8分支，inner为内联helper非独立launch；descriptor仅imports，没有复制实现"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_fwd_triton_basic/bench.py",
+      "source_path": "tests/model_op/attn_fwd_triton_basic/bench.py",
+      "fixed_mr_blob": "cdca7d257a6aaa44a091c358071701e5f73d7042",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "12shape、非sm90为80调度/sm90过滤后50调度；输出/host descriptor/allocator在计时外，直接launch，WS影响host/raw路径；历史driver仅原声明，保留组合失败跳过"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_fwd_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/attn_fwd_triton_basic/test.py",
+      "fixed_mr_blob": "52fdc132356876b2e2edfe595060eda9dea2d334",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留16项、seed20、Torch softmax attention参考、原容差和顶层allocator副作用；不从论文推法律代码来源，未执行"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_bwd_triton_basic/source.py",
+      "source_path": "tests/model_op/attn_bwd_triton_basic/source.py",
+      "fixed_mr_blob": "7ab896e7872d5e188c2ae39eff763a0e6c953b8a",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留普通指针backward、两个内联helper、preprocess/backward两次launch；wrapper还分配输出/delta并Torch预缩放K，不误述descriptor或单launch"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_bwd_triton_basic/bench.py",
+      "source_path": "tests/model_op/attn_bwd_triton_basic/bench.py",
+      "fixed_mr_blob": "eb5ca856bb4a841c65052cfe02e0e13a75a801b8",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "六causal shape×42调度；完整wrapper计时含分配、预缩放K和两launch，计时外Torch分块参考生成O/base-2 LSE；历史27442a8 driver未直接核验，失败跳过且全部失败不显式退出"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_bwd_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/attn_bwd_triton_basic/test.py",
+      "fixed_mr_blob": "25a64abb826426b28da5bb89271ca440e09b1f9c",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留四项、独立Torch autograd参考、原skip及直接main单项，原容差不放宽，未执行"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_fwd_aiu_triton_basic/source.py",
+      "local_lint_changes": [
+        "任务718：torch 显式同名导出；保留导入求值、顺序和原模块名称。"
+      ],
+      "source_path": "tests/model_op/attn_fwd_aiu_triton_basic/source.py",
+      "fixed_mr_blob": "f2ea2b854f240659b1a1ac25cf587f9ce1a4d7a0",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留两个ppu_hint=fwd JIT定义、block_ptr/aiu_load、在线base-2 softmax、两stage及FP8 V分支；inner内联，只有_attn_fwd_aiu实际launch，不保证任意stride/尾块/设备支持"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_fwd_aiu_triton_basic/bench.py",
+      "source_path": "tests/model_op/attn_fwd_aiu_triton_basic/bench.py",
+      "fixed_mr_blob": "c31dccfd4971164cea16628addc4125e377fc6bf",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "八非causal shape×16过滤后调度=128静态单元，warps仅4；预分配直接launch、闭包内stride；LAUNCHED_KERNELS从含inner改为仅实际_attn_fwd_aiu，这是记录元数据差异；原组合失败跳过/全部失败无显式失败退出保留"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "attn_fwd_aiu_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/attn_fwd_aiu_triton_basic/test.py",
+      "fixed_mr_blob": "acf19b7c4e19f99ee2191ab133da2a9568284587",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留16项/seed20/fp16、Torch低精度QK与FP32 softmax再转dtype后PV、atol0.03/rtol0；M不比较，不覆盖FP8/bench全部shape调度，未执行"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "matmul_kernel_descriptor_persistent_triton_basic/source.py",
+      "local_lint_changes": [
+        "任务718：torch/Optional 显式同名导出；保留导入求值、顺序和原名称。"
+      ],
+      "source_path": "tests/model_op/matmul_kernel_descriptor_persistent_triton_basic/source.py",
+      "fixed_mr_blob": "6880cf78fee21693f189ff434943287da9660d80",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留device descriptor/persistent循环/WS/FLATTEN/subtile和内联_compute_pid；连续A[M,K]/B[N,K]/C[M,N]布局、FP32累加，不新增tail处理或兼容保证"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "matmul_kernel_descriptor_persistent_triton_basic/bench.py",
+      "source_path": "tests/model_op/matmul_kernel_descriptor_persistent_triton_basic/bench.py",
+      "fixed_mr_blob": "cf5d5d59bad96fd85d25641f712abee4ff9f9f54",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留四shape、设备WS/FLATTEN分支、逐轴扩展和constraint probes；allocator/NUM_SMS/grid/输出分配在计时外，直接launch；历史来源仅原声明，JSON全部失败退出1、关闭无finally"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "matmul_kernel_descriptor_persistent_triton_basic/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变，allocator 设置不变。"
+      ],
+      "source_path": "tests/model_op/matmul_kernel_descriptor_persistent_triton_basic/test.py",
+      "fixed_mr_blob": "b52730da4239c5408ac2bbfe08b46a0edd27aa7b",
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "verification_basis": "nine_instance_closure",
+      "changes": [
+        "保留四fp16项、seed42、Torch matmul参考和atol0.08/rtol0；顶层allocator、grid NUM_SMS、BM128/BN128/BK64/WS=False/FLATTEN=True；不覆盖subtile/WS/大shape，未执行"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "masked_compaction_triton_triton_kernels/source.py",
+      "source_path": "tests/model_op/masked_compaction_triton_triton_kernels/source.py",
+      "source_header_repository": "triton-ppu-dev/triton_kernels",
+      "source_docstring_repository": "triton-lang/triton",
+      "public_comparison_repository": "triton-lang/triton",
+      "public_comparison_commit": "a1afb13b3be67593717bad636d18d5ac70ecd857",
+      "public_comparison_paths": [
+        "python/triton_kernels/triton_kernels/compaction_details/_masked_compaction.py",
+        "python/triton_kernels/triton_kernels/compaction.py"
+      ],
+      "historical_extraction_sha_claimed": false,
+      "original_spdx": null,
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": [
+        "Copyright 2018-2020 Philippe Tillet",
+        "Copyright 2020-2022 OpenAI"
+      ],
+      "license_basis": "固定 MR 原 source 无 SPDX/版权，header 与 docstring 的来源声明均保留记录；公开固定 kernel 计算正文人工逐行一致，已完整读取真实根 MIT 并对照现有全文；补具体版权与许可，内部 wrapper 已获公开授权，不将此公开对照冒称历史提取 SHA",
+      "changes": [
+        "增加固定来源、MIT SPDX、真实版权、修改通知及中文边界说明；保留固定 MR 执行正文，排版和说明不同，不声明整文件字节一致",
+        "本地 wrapper 增加一维 bitmask unsqueeze、K constexpr 向上取整及显式 num_warps，未提取公开 Tensor storage.data 分支；原代码没有实际 padding 或边界 mask，非2的幂 K 会改变行偏移并可能越界，不擅自修复或保证任意 K 安全",
+        "每 program 一行、保留位左到右稳定压缩、丢弃写 sentinel；保留行连续布局、合法 index/bitmask 可访问等前提，不收录 Tensor/SparseMatrix/forward/autograd/distributed，不扩大设备或调度保证"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "masked_compaction_triton_triton_kernels/bench.py",
+      "source_path": "tests/model_op/masked_compaction_triton_triton_kernels/bench.py",
+      "original_spdx": null,
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "called_kernel_license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "license_basis": "内部新增基准与计时辅助已获公开授权，适用根 MIT；被调用 source 的具体 Triton MIT 版权与许可独立保留，不把根许可作者归为 kernel 作者",
+      "changes": [
+        "补固定来源、许可及修改通知，删除内部辅助/历史 wheel/旧记录/设备噪声/旧行号和运行时长保证；只改变 TRIGGER/provenance 与说明，不改变固定 workload 数值或其余执行正文",
+        "保留四 workload ×六 warps=24静态单元、fp32 values/int32 indices与bitmask、seed=0；前三项改为 self_chosen，当前固定公开 bench_mlp 的 batch_per_expt=1至64、global batch=32至2048且各 rank 输入再除以 n_ranks，不支持8192/16384/31744是其前三大 token 数；不伪造历史 ladder SHA",
+        "第四项仅用 upstream_test 标注 (8192,64,4) shape 参数参考；公开 values 为 bf16且按 keep 概率生成 mask，本地 fp32/随机 int32 bitmask 不等于完整复现；warps=1/2/4/8/16/32为本地 sweep，不保证全部合法",
+        "输入、两个输出和 grid 在闭包外，闭包内仍求值 bitmask stride；二维 bitmask、K=4、sentinel=-1的单 kernel 直接 launch，绕过 wrapper，不是完整 MoE 时间；argsort 生成每行唯一 index，随机 mask 不覆盖全部32位模式",
+        "保留 BENCH_SHARD_SIZE=0、do_bench/prewarm=5/warmup=25ms/rep=400ms、至多一次补采并替换首组、舍入微秒统计和样本标准差；MAX_REP_PASSES=4不形成四次循环，局部low_sample不输出；连续切片、JSONL flush、组合失败跳过/不发error record、关闭无finally、全部失败无显式失败退出，不用于独立CI成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "masked_compaction_triton_triton_kernels/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import，_masked_compaction 显式同名导出；保留 kernel 导入绑定、求值及 sys.path 初始化顺序。"
+      ],
+      "source_path": "tests/model_op/masked_compaction_triton_triton_kernels/test.py",
+      "original_spdx": null,
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "adaptation_public_comparison_path": "python/triton_kernels/triton_kernels/compaction.py",
+      "copyright": [
+        "Copyright 2018-2020 Philippe Tillet",
+        "Copyright 2020-2022 OpenAI"
+      ],
+      "license_basis": "保留公开 compaction_torch 参考适配的真实 MIT 版权及全文；本地新增1D处理/where填充和测试已获公开授权，新增部分另适用根 MIT，不冒称历史适配 SHA",
+      "changes": [
+        "增加来源、版权、MIT SPDX、修改通知及中文说明；保留全部执行正文和零容差，不将实际 bit展开/gather/stable argsort/where 参考误述为简单 masked_select",
+        "保留七项、设备 Generator seed=0、fp32/fp16 values、int32/int64 indices；randint index允许重复且单word mask squeeze成1D，不同于bench的唯一argsort构造；调用完整本地wrapper，values/indices均atol=rtol=0",
+        "全部K为2的幂，不覆盖非2的幂K、任意布局/调度或benchmark大shape；保留顶层DEVICE查询，不保证CPU可导入，不追加skip/xfail/rerun/pytest.main，未执行测试"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "topk_backward_triton_triton_kernels/source.py",
+      "source_path": "tests/model_op/topk_backward_triton_triton_kernels/source.py",
+      "public_comparison_repository": "triton-lang/triton",
+      "public_comparison_commit": "a1afb13b3be67593717bad636d18d5ac70ecd857",
+      "public_comparison_paths": [
+        "python/triton_kernels/triton_kernels/topk_details/_topk_backward.py",
+        "python/triton_kernels/triton_kernels/topk.py"
+      ],
+      "historical_extraction_sha_claimed": false,
+      "original_spdx": null,
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": [
+        "Copyright 2018-2020 Philippe Tillet",
+        "Copyright 2020-2022 OpenAI"
+      ],
+      "license_basis": "固定 MR docstring 明确公开 Triton 提取；完整读取固定公开 kernel、host文件和真实根 MIT，保留具体版权及完整许可；本地差异准确记录，不声明原样或历史提取 SHA；内部新增 wrapper 已获公开授权",
+      "changes": [
+        "补固定来源、MIT SPDX、真实版权与修改通知，中文化说明，保留固定 MR 执行正文；公开 active k next_power_of_2/active load-store mask 本地没有，不移植公开修复，不声明整文件字节一致",
+        "本地wrapper按x.shape取行数、NRows=None、显式num_warps；公开wrapper另接收动态n_rows、检查dy_vals末维、grid按dy_vals行数且不显式传warps；保留本地接口和输出分配",
+        "FP32重算选中softmax和归约，先清零所有dx、barrier后scatter；False分支仍保留softmax/归约正文，仅最后写dy；active k直接tl.arange长度，indices须合法且每行不重复，不扩大非2的幂k/重复非法indices/布局/调度或设备保证",
+        "不收录forward/Tensor/SparseMatrix/autograd/distributed或完整MoE"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "topk_backward_triton_triton_kernels/bench.py",
+      "source_path": "tests/model_op/topk_backward_triton_triton_kernels/bench.py",
+      "original_spdx": "Apache-2.0",
+      "license": "Apache-2.0 AND MIT",
+      "license_file": "licenses/Apache-2.0.txt",
+      "adaptation_license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "adaptation_public_comparison_path": "python/triton_kernels/triton_kernels/topk.py",
+      "copyright": [
+        "Copyright 2018-2020 Philippe Tillet",
+        "Copyright 2020-2022 OpenAI"
+      ],
+      "license_basis": "保留原Apache SPDX与完整许可，topk_torch索引选择适配部分另补具体Triton MIT归属；内部新增基准/计时辅助已获公开授权，另适用根MIT，不将整文件改标MIT或将MIT适配改标Apache",
+      "changes": [
+        "补固定来源/双来源归属/修改通知；删除历史wheel/旧记录/内部说明文件和失效行号，仅修正TRIGGER/provenance/注释，保留执行正文",
+        "五self_chosen workload×六warps=30静态单元，bf16、seed=0、k=4/8、全部APPLY_SOFTMAX=True；输入FP32随机后转bf16、stable argsort(-x.float())截取连续化并转int16，保证该构造每行indices唯一而非任意输入保证；warps为本地sweep，stages不扫描",
+        "输入/dx/N_EXPTS_PAD/grid在闭包外，stride/tiling参数在闭包内求值；NRows=None，直接单kernel launch绕过wrapper分配，不是forward或完整MoE时间",
+        "保留BENCH_SHARD_SIZE=0、do_bench/prewarm=5/warmup=25ms/rep=400ms、至多一次补采、舍入统计/样本标准差；MAX_REP_PASSES=4不形成四次循环、局部low_sample不输出；连续切片/JSONL flush，单元异常直接传播而非Masked的跳过，关闭无finally，不用于独立CI成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "topk_backward_triton_triton_kernels/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import，_topk_backward 显式同名导出；保留 kernel 导入绑定、求值及 sys.path 初始化顺序。"
+      ],
+      "source_path": "tests/model_op/topk_backward_triton_triton_kernels/test.py",
+      "original_spdx": null,
+      "license": "MIT",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "adaptation_public_comparison_path": "python/triton_kernels/triton_kernels/topk.py",
+      "copyright": [
+        "Copyright 2018-2020 Philippe Tillet",
+        "Copyright 2020-2022 OpenAI"
+      ],
+      "license_basis": "内部新增独立Torch autograd参考和测试已获公开授权、适用根MIT；stable argsort索引选择适配保留具体Triton MIT归属和全文，不冒称历史适配SHA",
+      "changes": [
+        "补固定来源、MIT SPDX、真实归属及修改通知，中文化说明；实际参考是固定indices上的gather/可选softmax/autograd，不是torch.topk，保留执行正文",
+        "保留九项、seed=0、fp32/bf16/fp16、True/False分支、200专家和不规则行数，k只为4/8；调用完整本地wrapper并保留atol=rtol=1e-2，不放宽容差",
+        "indices由独立stable argsort生成，未依赖forward kernel；不覆盖benchmark大shape、非2的幂active k或调度override，不追加skip/xfail/rerun/pytest.main；保留顶层DEVICE查询，不保证CPU导入，未执行测试"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "parallel_nsa_fwd_kernel_triton_fla/source.py",
+      "local_lint_changes": [
+        "任务718：torch 显式同名导出；保留导入求值、顺序和原模块名称。"
+      ],
+      "source_path": "tests/model_op/parallel_nsa_fwd_kernel_triton_fla/source.py",
+      "source_header_path": "fla/nsa/fla_nsa.py",
+      "public_comparison_repository": "fla-org/flash-linear-attention",
+      "public_comparison_commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+      "public_comparison_paths": [
+        "fla/ops/nsa/parallel.py",
+        "fla/ops/utils/op.py"
+      ],
+      "historical_extraction_sha_claimed": false,
+      "license": "MIT",
+      "license_file": "licenses/flash-linear-attention-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li",
+      "license_basis": "固定 MR source 无原 SPDX/版权；完整读取固定公开 NSA source、数学 helper 和真实根 MIT 后补具体 FLA 版权及许可，不声明公开对照是历史提取 SHA；内部新增适配已获公开授权，新增部分另适用根 MIT",
+      "changes": [
+        "增加固定来源、MIT SPDX、FLA 版权、修改通知和中文边界说明；保留固定 MR 单 forward kernel 与内联 exp/log 执行正文，不声称整文件字节一致",
+        "MR 移除 heuristics/autotune，显式 constexpr，exp/log 只保留默认 tl.exp/tl.log，不收录环境 fast 分支；varlen 端点 int32、定长偏移无显式 int64，公开固定对照使用 int64，不追加该改动",
+        "q 预缩放后转 q dtype；在线 softmax/输出为 FP32 累加，概率转 q dtype 后 dot；BK 必须覆盖 K，没有 K 分块归约；BV 写独立 o 切片但重复写同一 lse，不声称无竞争或逐位一致",
+        "保留 Q_OFFSET=TK-TQ、选块负 ID/causal 检查、block_counts/varlen 分支及原边界加载；无有效 key 分母为0，不增加空选择或任意布局/调度保证；不收录 host wrapper/topk/compression/backward/完整 NSA，不套用 Elementwise 的 Liger 适配条款"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "parallel_nsa_fwd_kernel_triton_fla/bench.py",
+      "local_lint_changes": [
+        "任务718：仅拆分两处分号语句，保留 cand 构造/更新和 seen.add/cfgs.append 的原顺序；不改候选配置、timer、补采或 CLI。"
+      ],
+      "source_path": "tests/model_op/parallel_nsa_fwd_kernel_triton_fla/bench.py",
+      "license": "Apache-2.0 AND MIT",
+      "original_spdx": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "adaptation_license_file": "licenses/flash-linear-attention-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li",
+      "adaptation_public_comparison_path": "benchmarks/ops/registry.py",
+      "license_basis": "保留原 Apache SPDX；复用 FLA registry causal random top-S 选块部分另补 FLA MIT 版权和全文，不把整文件改标 MIT；内部新增计时辅助已获公开授权，新增部分另适用根 MIT",
+      "changes": [
+        "增加固定来源和双来源许可归属，删除历史设备观测、内部辅助引用及失效行号，中文化说明；保留全部执行正文，仅修正 TRIGGER/provenance 文本",
+        "保留三 workload ×64 tiling=192静态单元；两 shape 对照 registry，第三项只参考公开 test shape，公开 fp16/scale=0.1/seed=42 与本地 bf16/scale=K**-0.5/seed=0/输入乘0.3 不同，不声明完整复现",
+        "BV=16/32/64/128/256 是本地 sweep，warps=1/2/4/8、stages=1/2/3 对照公开 autotune；anchor 四项扩展为本地追加；BK 固定 cap=256而非公开设备分支，BS 是 workload 参数，不保证全部调度合法",
+        "输入/选块/输出/lse/grid 在闭包外，直接一个 launch，定长 TQ=TK、整数 S_eff、关闭 varlen/block_counts；重复覆盖同一输出，仅 latency，不是完整 wrapper/NSA或稀疏 FLOPS",
+        "保留 BENCH_SHARD_SIZE=8、do_bench/prewarm=5/warmup=25ms/rep=100ms、至多一次补采、舍入微秒统计和样本标准差；MAX_REP_PASSES=4不形成四次循环，局部low_sample不输出；连续切片、JSONL flush、组合失败跳过、关闭无finally、全部失败无显式失败退出，不用于独立CI成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "parallel_nsa_fwd_kernel_triton_fla/test.py",
+      "source_path": "tests/model_op/parallel_nsa_fwd_kernel_triton_fla/test.py",
+      "license": "Apache-2.0 AND MIT",
+      "original_spdx": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "adaptation_license_file": "licenses/flash-linear-attention-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li",
+      "adaptation_public_comparison_paths": [
+        "benchmarks/ops/registry.py",
+        "fla/ops/nsa/parallel.py"
+      ],
+      "license_basis": "保留固定原 Apache SPDX；复用 FLA selection/launch 适配部分另补具体 MIT 版权和全文；内部新增独立 Torch 参考/测试已获公开授权，新增部分另适用根 MIT，不将 FLA 归属归给根许可作者",
+      "changes": [
+        "仅增加来源、具体许可、参考范围说明和中文注释；删除历史测试演进/设备观测/失效行号及错误公开0.02容差归属；保留全部执行正文、原14项、三个CUDA skipif和sys.exit(pytest.main(...))",
+        "独立 dense Torch FP32 causal selection参考返回o/natural-log lse/validity mask，不逐位等于kernel低精度q预缩放/概率转换；无有效key行排除，不声称空选择支持",
+        "保留 o 的 bf16 atol=6e-2/fp16 atol=3e-2、rtol=1e-2，lse atol=1e-2/rtol=1e-3；不以公开 assert_close ratio 替换或放宽",
+        "五BV比较同一kernel的本地BV=128基线，保留rel_o/rel_l<5e-3及原函数名，不声称exact equality或任意BV正确；BK=128先匹配参考，再检查K=128/BK=64差异>1e-2",
+        "仅定长/TQ=TK/非tensor block_counts和小shape，G>=16；不覆盖varlen/decode/compression/backward/benchmark大shape，不追加skip/xfail/rerun；顶层DEVICE查询可能在skip前失败，未修复或验证CPU可导入性"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_moe_kernel_triton_vllm/source.py",
+      "source_path": "tests/model_op/fused_moe_kernel_triton_vllm/source.py",
+      "source_header_commit": "51a99565c3",
+      "public_comparison_repository": "vllm-project/vllm",
+      "public_comparison_commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+      "public_comparison_path": "vllm/model_executor/layers/fused_moe/fused_moe.py",
+      "alignment_public_comparison_path": "vllm/model_executor/layers/fused_moe/moe_align_block_size.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright contributors to the vLLM project",
+      "license_basis": "保留固定 MR 原 Apache SPDX/vLLM contributors；完整读取固定公开主 source、alignment 和根 LICENSE，对照已有完整 Apache；短 header 与公开完整 SHA 前缀一致但代码有差异，不声明整文件字节一致；内部新增 Torch alignment/wrapper 已获公开授权，另适用根 MIT",
+      "changes": [
+        "增加固定来源、许可和修改说明，中文化注释；保留固定 MR 单 kernel、内联写零 helper 和本地 alignment/wrapper 的执行正文；公开 kernel 有 SWAP_AB 而 MR 无此参数/分支，不追加公开分支",
+        "FP32 累加、可选 bias/量化/路由乘权重、末尾一次转换输出类型；按原 token/top-k slot 写回，wrapper 返回二维 [tokens*top_k,N] 且不沿 top-k 求和；SPLIT_K 在正文不拆分 K，wrapper 固定1",
+        "本地 alignment 按专家 sum().item()/nonzero、padding count.item()，含设备操作及 host 同步；不调用上游 C++ custom op，不支持 expert_map/pad_sorted_ids/ignore_invalid_experts 接口，不扩大非法路由或调度保证",
+        "wrapper 固定非量化、无 bias、非 naive assignment，分配输出/dummy并展平权重；不执行 router 选择、两层 GEMM、activation、top-k sum 或 expert-parallel 通信；所选 kernel/helper 无 Mamba/FLA MIT 声明，不套用其他实例许可",
+        "公开主文件两处 SGLang 适配声明在未提取的配置命名/加载 helper 附近，不扩大到本 kernel/alignment/wrapper；原设备元数据不表示设备兼容或 CI 验收"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_moe_kernel_triton_vllm/bench.py",
+      "source_path": "tests/model_op/fused_moe_kernel_triton_vllm/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "license_basis": "保留固定 MR 原 Apache SPDX；已获公开授权的内部新增适配/计时辅助另适用根 MIT，所调用 source 的 vLLM contributors 版权和 Apache 许可另见 source.py",
+      "changes": [
+        "增加固定来源、许可和直接 launch 测量说明；删除内部辅助/取数路径、历史时长/性能/拒绝数、NOTE 引用和未核验250配置/默认轴来源说明，保留 shape 数值及原筛选",
+        "保留九组参数×六 token 数减原三项排除，共51 workload；BM=16/32/64/128、BN=32/64/128/256、BK=64/128/256、GROUP_SIZE_M=1/16、warps=4/8、stages=3，排除 BN=BK=256及原228KiB静态估算筛选；148 tiling、7548单元是人工推导而非执行枚举或设备合法性证明",
+        "公开 shape/token 表只作参数参考，全部本地为 fp16；FP8/FP4 表内 intermediate 在公开首层另乘2，本地直接用表值作单 N，不声称量化模型、完整 gate-up 或端到端复现；仅改 provenance 文本和标签，不改变 workload key",
+        "计时一次直接 kernel launch，闭包内仍求值 stride；路由/含设备同步的 Torch alignment/输出分配/展平权重/dummy/grid 在闭包外，路由固定，重复覆盖同一输出且不读取原输出；不含完整 wrapper/router/第二 GEMM/activation/top-k sum",
+        "保留 seed=0、fp16随机输入及专家权重*0.01、FP32 logits->softmax->topk->归一化转fp16、ID转int32；固定非量化/无bias/MUL_ROUTED_WEIGHT=True/非naive/SPLIT_K=1，幅度控制不保证无溢出",
+        "保留 BENCH_SHARD_SIZE=37、do_bench/prewarm=5/warmup=25ms/rep=100ms、至多一次补采、舍入微秒p50/p90和样本标准差；局部low_sample不输出；连续切片、JSONL flush、组合失败跳过且不发error record、关闭无finally、全部失败无显式失败退出，不用于独立 CI 成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_moe_kernel_triton_vllm/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/fused_moe_kernel_triton_vllm/test.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "license_basis": "保留固定原 test 已有 Apache SPDX，不改标 MIT；内部新增独立 Torch 参考/测试已获公开授权，新增部分另适用根 MIT；所调用 source 的 vLLM contributors 归属另见 source.py",
+      "changes": [
+        "仅增加固定来源、许可、参考范围说明与中文注释，保留全部执行正文、四项加权和一项不加权、seed=42/123、fp16/CUDA、原 atol=rtol=1e-2和原 pytest.main",
+        "独立参考逐 token/top-k slot 选择专家并 x@W.T，可选乘路由权重；matmul结果及权重乘法保持输入低精度，末尾float()只是比较转换，不是独立FP32累加参考；输出不沿top-k求和",
+        "测试调用完整本地 wrapper而非bench直接launch；randint默认整数ID可能重复，正常项仅随机归一化权重而非logits/softmax/topk；默认调度，不覆盖量化/bias/naive/缺rank专家/非法路由调度或benchmark大shape，不追加skip/xfail/rerun、不放宽容差"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "kernel_paged_attention_2d_triton_vllm/source.py",
+      "source_path": "tests/model_op/kernel_paged_attention_2d_triton_vllm/source.py",
+      "public_comparison_repository": "vllm-project/vllm",
+      "public_comparison_commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+      "public_comparison_path": "vllm/v1/attention/ops/chunked_prefill_paged_decode.py",
+      "historical_extraction_sha_claimed": false,
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright contributors to the vLLM project",
+      "authors": [
+        "Burkhard Ringlein <ngl@zurich.ibm.com>",
+        "Jan van Lunteren <jvl@zurich.ibm.com>",
+        "Chih-Chieh Yang <chih.chieh.yang@ibm.com>",
+        "Thomas Parnell <tpa@zurich.ibm.com>"
+      ],
+      "license_basis": "保留固定 MR 原 Apache SPDX/vLLM contributors，补回固定公开 source 四位作者；完整固定公开根 LICENSE 与已有 Apache 全文对照，沿用此前固定完整递归 tree 无 NOTICE 证据；MR 仅记录 main，不声明公开对照就是历史提取 SHA；内部新增 decode-only wrapper 已获公开授权，另适用根 MIT",
+      "changes": [
+        "增加固定来源、公开作者、许可和修改说明，保留固定 MR kernel/cdiv helper/decode-only wrapper 执行正文；不声称整文件字节一致",
+        "MR 直接导入 Torch/Triton，内联 FP8 常量并固定 e4m3fn，显式传 num_kv_heads，可选 query_start_loc，增加 BLOCK_SIZE_OVERRIDE/num_warps；不收录 prefill、ROCm custom dispatch、native layout 查询、物理地址 block-table 转换或缓存更新",
+        "grid=(num_seqs,num_kv_heads)，每 program 处理一个 KV head 组；保留 GQA、在线 softmax、FP32 M/L/acc 和 L+1e-10；预分配 output、wrapper 返回 None",
+        "未设 override 只复用公开 tile 启发式，保留原 or 回退；block-table load 无尾部 mask，K/V 仅 head-dimension mask且在 score mask 之前；调用者仍须提供可访问表项/cache，不保证任意尾部、映射或非法/过大调度安全",
+        "保留 ALiBi/sliding-window/sinks/query-length filter/FP8 KV 和输出分支，不扩大测试覆盖；FP8 tl.load scale 原指针约定未修复或保证 Python scalar 兼容；原 B200 元数据不是设备或 CI 验收"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "kernel_paged_attention_2d_triton_vllm/bench.py",
+      "source_path": "tests/model_op/kernel_paged_attention_2d_triton_vllm/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright contributors to the vLLM project",
+      "license_basis": "保留固定 MR 原 Apache SPDX/vLLM 归属，内部新增计时辅助已获公开授权，另适用根 MIT；所调用 source 的四位公开作者归属另见 source.py",
+      "changes": [
+        "增加固定来源、许可和完整 wrapper 测量说明；删除内部辅助/数据库说明、历史测量观测、失效行号/引用和未证实模型归属，保留 self_chosen 合成 GQA/MHA，不声明全仓无同算子 benchmark",
+        "保留四 workload ×BLOCK_SIZE=16/32/64/128/256 ×warps=1/2/4/8/16/32，共120单元；num_stages 未覆盖或扫描，256 超过公开 wrapper cap=128，不保证全部组合合法",
+        "fp16、seed=0、x=8、等长 int32 seq_lens 和连续递增 int32 page ID；表及物理 cache 另留一个最大 tile 容量，所有长度可被256整除，不扩大任意尾部/映射/调度安全保证",
+        "计时完整本地 decode-only wrapper 的参数/stride/grid、block_table.to(int32) 和单 launch；本例表已为 int32通常不复制，query/cache/table/seq_lens/output 在闭包外分配，重复覆盖同一 output且不读 output；关闭全部可选分支，不含 prefill、KV 写入、scheduler 或模型端到端性能",
+        "保留 do_bench、prewarm=5/warmup=25ms/实际 rep=400ms，至多一次补采、舍入微秒统计和样本标准差；MAX_REP_PASSES=4 不构成四次循环，局部 low_sample 不由原记录字段输出；连续切片、JSONL flush、组合失败跳过且不发 error record、关闭无 finally、全部失败无显式失败退出，不用于独立 CI 成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "kernel_paged_attention_2d_triton_vllm/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/kernel_paged_attention_2d_triton_vllm/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增独立 Torch FP32 gather/matmul/softmax 数学参考测试；被测 source 的 vLLM Apache/四位作者归属另见 source.py；license_file 相对本审计所在 model_op，测试自身注释使用 ../../../../LICENSE 指向仓库根",
+      "changes": [
+        "仅增加固定来源、许可和范围说明，并将参考说明/参数注释改为中文，保留执行正文、六个 fp16 CUDA 参数项、seed=0、x=8和原 atol=rtol=1e-2",
+        "保留逐 token 查表收集 K/V、FP32 score/softmax/weighted V 的独立参考；默认 tile、等长整物理块、连续页表和预分配 output，cache 额外4块但表无 bench 的 tile slack",
+        "覆盖 MHA/GQA/MQA、head_dim=64/128和page=16/32；不覆盖 FP8、ALiBi、sliding window、sinks、query-length filter、非2的幂 page、尾部、非连续映射、override 或 benchmark 大 shape",
+        "保留固定原 test 已有 pytest.main，不是本次新增入口；未执行或验收，不追加 skip/xfail/rerun、不放宽容差"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/source.py",
+      "source_path": "tests/model_op/fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/source.py",
+      "public_comparison_repository": "vllm-project/vllm",
+      "public_comparison_commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+      "public_comparison_path": "vllm/model_executor/layers/fla/ops/fused_recurrent.py",
+      "helper_public_comparison_path": "vllm/model_executor/layers/fla/ops/op.py",
+      "license": "Apache-2.0 AND MIT",
+      "license_file": "licenses/Apache-2.0.txt",
+      "adaptation_license_file": "licenses/flash-linear-attention-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": [
+        "Copyright contributors to the vLLM project",
+        "Songlin Yang, Yu Zhang",
+        "Copyright (c) 2023-2025, Songlin Yang, Yu Zhang"
+      ],
+      "license_basis": "保留固定 MR 原 Apache SPDX，补回固定公开 vLLM 文件明确的 FLA MIT 复制声明和原2023–2025版权；不将 MIT 代码改标 Apache；已有完整 FLA MIT 许可对照并非 vLLM 历史复制 SHA 声明，内部新增 wrapper 已获公开授权，另适用根 MIT",
+      "changes": [
+        "增加固定来源、双来源归属、许可和修改说明；保留固定 MR forward kernel 与两 wrapper 执行正文，不收录 packed decode/backward",
+        "MR 移除 heuristics、显式传 constexpr，tl.exp 对照 op.py 默认路径，不保留环境 fast 选择；增加 BV/warps/stages override，修正原样/任意 BV 正确误述，不改原 or 回退行为",
+        "非原地 final_state 按 B*T 或 varlen 总 token 数分配，而固定公开 wrapper 仅分配 T；外层连续化后直接调用，不使用公开 autograd Function 或 scale>0 断言",
+        "每 program 串行循环 T，FP32 state/输入转换/归约，先 decay 后 delta 修正和 state 更新；本地固定 IS_KDA=False，保留 varlen/continuous batching/spec decoding/beta-vector/QK L2 kernel 分支但不扩大测试覆盖",
+        "initial_state=None 默认值仍被下层读 dtype/stride，原地写入要求可用 ssm_state_indices；保留原指针/stride 行为，不扩大兼容保证；原 B200 元数据不是设备或 CI 验收"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/bench.py",
+      "source_path": "tests/model_op/fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright contributors to the vLLM project",
+      "license_basis": "保留原 Apache SPDX，补 vLLM 归属；内部新增计时辅助已获公开授权，所调用 source 的 FLA MIT 复制归属另见 source.py",
+      "changes": [
+        "增加固定来源、许可和完整 wrapper 测量说明，删除内部辅助/数据库说明、NOTE引用及失效行号；保留 self_chosen，不声明全仓无同算子 benchmark",
+        "保留四 workload、HV=H、bf16 q/k/v、seed=0、预归一化 k、FP32 logsigmoid g/sigmoid beta/零 h0；BV=8/16/32/64/128 ×warps=1/2/4/8 ×stages=1/2/3/4，80 tiling 共320单元",
+        "计时完整 fwd wrapper，含输出和逐 token 非原地 state 分配、meta/grid 和单 launch；输入准备在闭包外，读取同一个 h0 且不将结果作为下次输入，不启用 varlen/continuous batching/spec decoding/QK L2，不是 serving 或模型端到端性能",
+        "公开 Qwen3-Next 默认 key heads=16/value heads=32，本地首项 HV=16 不是完整默认头配置；SchedulerConfig 的128为可覆盖类内默认，T=4/16不等于真实 speculative serving；三个公开文件仅支持参数参考与 metadata 边界",
+        "保留原 do_bench、舍入微秒统计、至多一次补采、局部 low_sample 标记、连续切片和 JSONL flush；make_record 原字段列表不输出 low_sample；组合失败打印后跳过、不发 error record，原 finally 关闭文件且全部失败无显式失败退出，不用于独立 CI 成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增独立 Torch FP32 recurrent 数学参考测试；被测 source 的 vLLM Apache/FLA MIT 归属另见 source.py",
+      "changes": [
+        "仅增加固定来源、许可和范围说明，保留三 shape ×fp32/bf16 六项、seed=42、CUDA、预归一化 k、FP32 g/beta 和非零 initial state；h0_flat 以 b*T 行放置序列初始 state",
+        "独立参考先 decay、再 delta 和更新，只比较 o，不比较 final_state；第二 shape 覆盖 HV>H；两 dtype 原 atol=rtol=2e-2 未放宽",
+        "不覆盖 varlen、continuous batching、spec decoding、原地 state、缺省 state、beta-vector、kernel 内 QK L2、tiling override 或 benchmark 大 shape；保留固定原测试已有 pytest.main，不是本次新增，未执行且不追加 skip/xfail/rerun"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_scan_fwd_kernel_triton_vllm/source.py",
+      "local_lint_changes": [
+        "任务718：torch 显式同名导出；保留导入求值、顺序和原模块名称。"
+      ],
+      "source_path": "tests/model_op/chunk_scan_fwd_kernel_triton_vllm/source.py",
+      "source_header_commit": "51a99565c3",
+      "public_comparison_repository": "vllm-project/vllm",
+      "public_comparison_commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+      "public_comparison_path": "vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py",
+      "helper_public_comparison_path": "vllm/model_executor/layers/mamba/ops/triton_helpers.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "adaptation_license_file": "licenses/Mamba-Apache-2.0.txt",
+      "adaptation_authors_file": "licenses/Mamba-AUTHORS.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": [
+        "Copyright contributors to the vLLM project",
+        "Copyright (c) 2024, Tri Dao, Albert Gu."
+      ],
+      "adapted_from": "https://github.com/state-spaces/mamba/blob/v2.2.4/mamba_ssm/ops/triton/ssd_chunk_scan.py",
+      "license_basis": "保留原 Apache SPDX/vLLM 归属，补回固定公开 source 的 Tri Dao/Albert Gu 版权与 Mamba v2.2.4 适配声明；保留 Mamba 真实完整 LICENSE 附录版权和 AUTHORS，不以通用 Apache 替换原附录；本地新增 wrapper 修改已获公开授权，另适用根 MIT",
+      "changes": [
+        "增加完整固定来源、双来源归属、许可和修改说明；保留固定 MR kernel/helper/wrapper 执行正文和返回 None",
+        "MR 移除公开 autotune、改为 min(dim,64) 本地默认 block/grid 和 override；修正默认等于上游的误述，不改实际选择；hasattr(__version__) 不同于公开版本比较，当前 kernel 未使用 IS_TRITON_22，不能当兼容证明",
+        "fast_exp 内联并将公开 tl.constexpr(...) 改为类型注解写法，保留 log2(e) 缩放后 exp2，不声称逐字一致或目标硬件性能",
+        "vLLM 相对 Mamba 改用 flattened chunk lengths、每 chunk seq_idx 与初始状态选择、decay clamp 和 fast_exp；不是直接原样提取 Mamba；不收录 WIP、backward 或额外公共 helper",
+        "保留 dstate 两路径、FP32 累加及 prev_states 转 C dtype、cb/decay/dt 组合后转 x dtype 的 dot 输入策略，可选 D/z/initial_states 和原 out 写入；原 B200 元数据不表示设备或 CI 验收"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_scan_fwd_kernel_triton_vllm/bench.py",
+      "source_path": "tests/model_op/chunk_scan_fwd_kernel_triton_vllm/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright contributors to the vLLM project",
+      "license_basis": "保留固定 MR 原 Apache SPDX，补 vLLM 归属；内部新增计时辅助已获公开授权；被调用 source 的 Mamba Apache 适配归属另见 source.py",
+      "changes": [
+        "增加固定来源、许可和完整 wrapper 测量范围，删除内部辅助/数据库说明及失效行号；删除未经全仓核验的无同算子声明，ngroups=8 限定为本地合成输入，不声称生产模型配置归属",
+        "保留 batch=1、seqlen=2048/8192/16384、nheads=128、headdim=64、chunk_size=256、dstate=128、ngroups=8、seed=0；fp16 x/C/cb，FP32 dt/dA/states/out，等长 chunk、seq_idx 全零，不启用 D/z/initial_states",
+        "保留 BM/BN/BK=32/64、warps=4/8、stages=2/3 共32组 tiling，三 workload 共96单元；仅部分组合对应公开 Config，不声称全部是上游原单元",
+        "计时完整 wrapper 的检查、stride/meta/grid 准备及单 launch；输入和 out 在闭包外分配，kernel 不读取 out；states/cb/dA 为合成随机输入，dA 不由 dt*A cumsum 构造，不是完整 SSD 模型端到端性能",
+        "保留原 do_bench、舍入统计、最多一次补采、低采样标记、连续切片与 JSONL flush；组合失败跳过、不发 error record，文件关闭无 finally，全部失败仍无显式失败退出，原 timer/退出码不用于独立 CI 成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_scan_fwd_kernel_triton_vllm/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/chunk_scan_fwd_kernel_triton_vllm/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增独立 Torch 数学参考测试；被测 kernel/helper 的 vLLM/Mamba Apache 版权和许可另见 source.py",
+      "changes": [
+        "仅增加固定来源、许可和范围说明，保留完整测试正文、四组 fp16/bf16 × headdim/dstate=32/16、64/64、seed=42、CUDA 和原容差",
+        "保留 nheads=4/ngroups=2/chunk_size=16/nchunks=2、dt*负A 后 cumsum、FP32 states/out、seq_idx 全零；第一个 chunk 零 state，后续同序列使用上一 chunk state 的独立 Torch FP32 参考，不保证与低精度 dot 输入逐位等价",
+        "fp16 atol=rtol=1e-2，bf16 atol=rtol=5e-2；未放宽容差、不追加 skip/xfail/rerun/pytest.main；参考含 D/z 公式但测试未传入，不覆盖 initial_states、序列切换、短尾、大 dstate、override 或 benchmark 大 shape"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "layer_norm_backward_kernel_triton_liger/source.py",
+      "source_path": "tests/model_op/layer_norm_backward_kernel_triton_liger/source.py",
+      "source_header_commit": "e44a5fe",
+      "source_extraction_date": "2026-07-30",
+      "public_comparison_repository": "linkedin/Liger-Kernel",
+      "public_comparison_commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+      "public_comparison_path": "src/liger_kernel/ops/layer_norm.py",
+      "helper_public_comparison_path": "src/liger_kernel/ops/utils.py",
+      "license": "BSD-2-Clause AND Apache-2.0",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "helper_license_file": "licenses/Unsloth-Apache-2.0.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": [
+        "Copyright 2024 LinkedIn Corporation. All Rights Reserved.",
+        "Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved."
+      ],
+      "helper_attribution": "Modifications made by Yanning Chen, 2024.",
+      "license_basis": "保留固定 MR 的 BSD SPDX、Liger 版权和完整真实 NOTICE；calculate_settings 保留 Unsloth Apache 归属，不改标 BSD；已获公开授权的本地统计 helper 另适用仓库根 MIT；未提取 Unsloth RMSNorm 或 Triton tutorial，不扩大其适配条款",
+      "changes": [
+        "增加固定来源、完整公开对照、双许可和修改归属，修正统计同值与行分配说明，保留 kernel/helper/wrapper 执行正文",
+        "MR 内联 HIP 检查、移动 MAX_FUSED_SIZE、改写错误文本；wrapper 增加连续化、可选统计、eps 默认值、B=None dtype 回退及 warps/stages override，不收录 forward/autograd 或 XPU/NPU 路径",
+        "grid=(sm_count,)，每 program 处理 ceil(n_rows/sm_count) 行；单 Triton launch 后仍执行 Torch DW/DB sum 与 dtype 转换，不能称为仅一个设备 kernel",
+        "缺失任一 Mean/RSTD 时重算二者；FP32 数学表达式后转 X.dtype，不保证与公开 forward 逐位相同；B 仅决定 DB 返回 dtype，DX 恢复 dY shape、DW 转 W.dtype",
+        "llm.c/arXiv 仅保留原公式参考链接，没有复制文档；原 Devices 元数据不代表设备兼容或 CI 验收"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "layer_norm_backward_kernel_triton_liger/bench.py",
+      "source_path": "tests/model_op/layer_norm_backward_kernel_triton_liger/bench.py",
+      "license": "BSD-2-Clause",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright 2024 LinkedIn Corporation. All Rights Reserved.",
+      "license_basis": "保留原 BSD SPDX 与 Liger 归属；内部新增计时辅助已获公开授权；所调用 Unsloth 设置 helper 的 Apache 与本地统计 helper 的根 MIT 条款另见 source.py",
+      "changes": [
+        "增加固定来源、许可和完整 wrapper 测量范围，删除内部辅助/数据库说明，修正无条件首项及统计同值声明",
+        "保留 T=1024、D=4096、G=NA、bf16、requires_grad=True、W=ones/B=zeros、eps=1e-6、未固定 seed；warps 按原顺序 8/4/16/32 共四单元，stages 未扫描或覆盖",
+        "计时完整 backward wrapper，含 contiguous/view、设备属性查询、_DW/_DB/DX 分配、设置计算、一个 Triton launch 及 Torch DW/DB 归约和 dtype 转换；输入、统计和 dY 准备在闭包外",
+        "保留原 do_bench、舍入统计、最多一次补采、连续切片、JSONL flush 和组合失败跳过；全部失败仍无显式失败退出，原 timer/退出码不用于独立 CI 成功协议",
+        "公开默认 D=4096/bf16 支持配置归属，但首项 T=1024 以 probe/配置构造成功为前提；公开 autograd backward/grad_to_none/retain_graph 与本地直接 wrapper 范围不同，不声称实际运行结果"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "layer_norm_backward_kernel_triton_liger/test.py",
+      "source_path": "tests/model_op/layer_norm_backward_kernel_triton_liger/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增测试；独立可微 Torch LayerNorm forward/autograd 参考，被测 kernel/helper 的 BSD/Apache 与真实 NOTICE 另见 source.py",
+      "changes": [
+        "增加固定来源、许可和测试范围，修正统计同值、调度和 guard 注释，保留执行正文、seed=0、参数和原容差",
+        "六组2D shape ×fp32/bf16；DX 对照原 dtype autograd，DW/DB 对照 fp64 pass；DX atol=rtol 为 1e-5/2e-2，DW/DB 原 atol=RTOL[dtype]*ref.abs().max()、rtol=RTOL[dtype]，不是本次放宽",
+        "3D 两 dtype 仅比较 DX 数值及 DW/DB shape，DW/DB 数值由2D覆盖；supplied/recomputed 零容差比较同一 Torch helper 两条调用路径，不是对照公开 forward",
+        "保留 warps/stages=(4,None)/(16,2)/(8,4)、atol=rtol=1e-5 及 feature_dim=65537 的 RuntimeError；不新增 skip、xfail、rerun 或 pytest.main，不声明调度覆盖 bitwise 一致或已执行验证"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "triton_rope_triton_liger/source.py",
+      "source_path": "tests/model_op/triton_rope_triton_liger/source.py",
+      "source_header_commit": "e44a5fe",
+      "source_extraction_date": "2026-07-30",
+      "public_comparison_repository": "linkedin/Liger-Kernel",
+      "public_comparison_commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+      "public_comparison_path": "src/liger_kernel/ops/rope.py",
+      "license": "BSD-2-Clause",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright 2024 LinkedIn Corporation. All Rights Reserved.",
+      "license_basis": "保留固定 MR 的 BSD SPDX、Liger 版权与完整真实 NOTICE；已获公开授权的本地 build_cos_sin helper 另适用仓库根 MIT；未提取 calculate_settings、Unsloth RMSNorm 或 Triton layer-norm tutorial，不自动套用其 Apache/MIT 适配条款",
+      "changes": [
+        "仅增加固定来源、完整公开对照、许可、归属和范围说明，保留固定 MR kernel、合并 wrapper 与表生成 helper 正文",
+        "保留一个 kernel 的 forward/backward constexpr 分支、GQA/MQA 和 cos batch 广播；MR 合并两个 wrapper，增加 warps/stages override，不收录上游 autograd Function",
+        "kernel 原地修改连续化缓冲区；transpose 后不连续时 contiguous 会分配副本，不能无条件保证修改调用者原存储；返回实际旋转缓冲区的转置 view",
+        "build_cos_sin 使用本地 base=10000 数学构造，不调用 Transformers/版本分发，不声明上游整文件字节一致或设备/CI 验收"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "triton_rope_triton_liger/bench.py",
+      "source_path": "tests/model_op/triton_rope_triton_liger/bench.py",
+      "license": "BSD-2-Clause",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "copyright": "Copyright 2024 LinkedIn Corporation. All Rights Reserved.",
+      "license_basis": "保留原 BSD SPDX 与 Liger 归属；内部新增计时辅助已获公开授权，所调用本地 helper 的根 MIT 条款另见 source.py",
+      "changes": [
+        "增加固定来源、许可和真实 wrapper 测量范围，删除内部辅助及数据库说明，修正公开 sweep 的无条件声明",
+        "保留 B=1、D=128、H_Q=32/H_KV=8、四组 T ×六组 warps 共24单元、bf16、requires_grad=True、未固定 seed；stages 未覆盖或扫描，BLOCK_SIZE 不是自由 tiling 轴",
+        "计时完整本地 wrapper；输入按 B,T,H,D 分配再 transpose，wrapper 转回后连续化为 no-op，重复旋转同一存储且每样本不重置；输入、表生成与 empty_cache 在闭包外",
+        "保留原 do_bench、舍入统计、一次补采、连续切片、JSONL flush 和失败组合跳过；全部失败仍无显式失败退出，原 timer/退出码不用于独立 CI 成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "triton_rope_triton_liger/test.py",
+      "source_path": "tests/model_op/triton_rope_triton_liger/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增测试；独立编写 Torch 旋转数学参考，不复制 Transformers 文件；被测 kernel 的 BSD 与真实 NOTICE 另见 source.py",
+      "changes": [
+        "增加固定来源、许可和测试范围，删除历史设备误差观测 docstring；保留固定正文、参数、seed=0、原容差与断言",
+        "保留 forward 六组 shape ×两 dtype ×两 cos batch、backward 四组 shape ×两 dtype；独立 rotate_half/reference，表生成共享本地 helper，backward 对照参考 autograd 而不是本地 autograd Function",
+        "保留 fp32 双分支 identity、warps=1/2/8 override 和 MQA；fp32 atol=rtol=1e-5，bf16 atol=1e-1/rtol=1e-5，不追加 skip、xfail、rerun 或 pytest.main",
+        "仅测试偶数 head_dim；测试输入布局不同于 bench，contiguous 可能分配副本，不据此保证原存储行为或 bitwise 一致"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_add_rms_norm_forward_kernel_triton_liger/source.py",
+      "source_path": "tests/model_op/fused_add_rms_norm_forward_kernel_triton_liger/source.py",
+      "source_header_commit": "e44a5fe",
+      "source_extraction_date": "2026-07-30",
+      "public_comparison_repository": "linkedin/Liger-Kernel",
+      "public_comparison_commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+      "public_comparison_path": "src/liger_kernel/ops/fused_add_rms_norm.py",
+      "adaptation_public_comparison_paths": [
+        "src/liger_kernel/ops/rms_norm.py",
+        "src/liger_kernel/ops/utils.py"
+      ],
+      "license": "BSD-2-Clause AND Apache-2.0 AND MIT",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "adaptation_license_files": [
+        "licenses/Unsloth-Apache-2.0.txt",
+        "licenses/Triton-Tutorial-MIT.txt"
+      ],
+      "copyright": [
+        "Copyright 2024 LinkedIn Corporation. All Rights Reserved.",
+        "Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.",
+        "Copyright 2018-2020 Philippe Tillet",
+        "Copyright 2020-2022 OpenAI",
+        "Copyright (c) 2023 OpenAI"
+      ],
+      "adaptation_attribution": "Modifications made by Yanning Chen, 2024.",
+      "changes": [
+        "补齐固定公开对照、三方归属、许可证和真实 NOTICE；保留固定 MR 的 BSD SPDX，不将 Apache/MIT 适配代码改标 BSD",
+        "保留单 forward kernel、casting 常量、内联 calculate_settings 和七项返回 wrapper；MR 改为三级 rsqrt 回退、内联 HIP 检查、移动 MAX_FUSED_SIZE、改写错误文本，wrapper 增加默认值、contiguous、shape 检查及 warps/stages override",
+        "不收录 backward、autograd Function、XPU/NPU 或多块路径；原 Devices 元数据不是设备兼容或 CI 验收证明，不声称上游整文件字节一致"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_add_rms_norm_forward_kernel_triton_liger/bench.py",
+      "source_path": "tests/model_op/fused_add_rms_norm_forward_kernel_triton_liger/bench.py",
+      "license": "BSD-2-Clause",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "license_basis": "保留固定 MR 的 BSD-2-Clause SPDX 和 Liger 版权；内部新增计时辅助已获公开授权；被调用内核及 helper 的 Apache/MIT 适配条款另见 source.py",
+      "changes": [
+        "增加固定来源、许可与完整 wrapper 测量范围，删除内部辅助及数据库说明，修正本地失效行号",
+        "计时包含 contiguous/view、设置计算、Y/S/RSTD 分配与单 launch，不调用上游 autograd Function；X/R 为 bf16、requires_grad=True，W 使用默认浮点 dtype 而非强制 fp32，输入分配和 empty_cache 在闭包外",
+        "保留单 workload 1024×4096、六组 warps、默认 stages=2、未固定 seed、原 do_bench、舍入统计、最多一次补采、连续切片、JSONL flush 和失败组合跳过/退出行为；全部失败仍无显式失败退出，不用于独立 CI 成功协议"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fused_add_rms_norm_forward_kernel_triton_liger/test.py",
+      "source_path": "tests/model_op/fused_add_rms_norm_forward_kernel_triton_liger/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增测试；被测 source 的 BSD/Apache/MIT 适配条款另见 source.py",
+      "changes": [
+        "仅增加固定来源、许可和测试范围说明，保留固定 MR 测试正文、seed=0、原 shape、dtype、容差及 warps/stages override",
+        "保留独立 Torch 三 mode 数学参考、Y/S/RSTD 比较、residual 精确和、Gemma offset、fp32 F.rms_norm 交叉检查及 3D shape；dtype-mix 专门测试显式使用 fp32 weight，不混同 benchmark 默认 dtype",
+        "明确固定公开 Liger 测试的 bf16 none/奇形状 known-edge xfail 及 autograd/backward、flaky rerun、bf16 skip 不在本地固定测试中；不追加标记、不放宽容差、不新增 pytest.main"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_fwd_kernel_h_reduction_triton_fla/source.py",
+      "local_lint_changes": [
+        "任务718：torch 显式同名导出；保留导入求值、顺序和原模块名称。"
+      ],
+      "source_path": "tests/model_op/chunk_fwd_kernel_h_reduction_triton_fla/source.py",
+      "source_header_commit": "15bab370",
+      "public_comparison_repository": "fla-org/flash-linear-attention",
+      "public_comparison_commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+      "public_comparison_path": "fla/ops/common/chunk_h_parallel.py",
+      "helper_public_comparison_path": "fla/ops/utils/op.py",
+      "historical_extraction_sha_claimed": false,
+      "license": "MIT",
+      "license_file": "licenses/flash-linear-attention-MIT.txt",
+      "copyright": [
+        "Copyright (c) 2023-2026, Songlin Yang, Yu Zhang",
+        "Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li"
+      ],
+      "changes": [
+        "增加完整固定公开对照、上游版权和许可路径，保留 MR 原版权及两个 forward kernel 和三个内联数学 helper 的正文",
+        "MR 移除 autotune/heuristics、显式传 constexpr；exp/exp2 对照默认路径，不保留上游环境选择，softplus 在两个 kernel 中未调用且不声称来自 op.py",
+        "不收录 backward、上游 host wrapper 或 varlen 准备 helper；保留 kernel varlen 分支，不声称与上游整文件字节一致；原 launched kernels 元数据仅指 bench"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_fwd_kernel_h_reduction_triton_fla/bench.py",
+      "source_path": "tests/model_op/chunk_fwd_kernel_h_reduction_triton_fla/bench.py",
+      "license": "MIT",
+      "license_file": "licenses/flash-linear-attention-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "license_basis": "保留固定 MR 的 MIT SPDX 和 FLA 版权；内部新增 benchmark/内联计时辅助已获公开授权，不删除或改标原归属",
+      "copyright": "Copyright (c) 2023-2026, Songlin Yang, Yu Zhang",
+      "changes": [
+        "增加固定来源、许可和测量范围；删除内部辅助及数据库说明、历史最佳值和百分比理由，保留配置列表",
+        "修正 kvt 注释：STORE_FINAL_STATE=False 时不访问；开启时 reduction 读取 kvt、写 ht",
+        "明确重复直接 launch 原地修改 h，不重置输入；保留四组 shape、180 组 tiling、BT=64、fp32、未固定 seed、原 do_bench、舍入统计、一次补采、连续切片、JSONL 和失败组合跳过/退出行为，不用于独立 CI 计时"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_fwd_kernel_h_reduction_triton_fla/test.py",
+      "local_lint_changes": [
+        "任务718：仅将无副作用的 TARGET_KERNEL 字符串常量声明放到 source 导入后，消除导入前赋值造成的 E402；导入、设备查询和测试执行顺序不变，无新增 noqa。"
+      ],
+      "source_path": "tests/model_op/chunk_fwd_kernel_h_reduction_triton_fla/test.py",
+      "license": "MIT",
+      "license_file": "licenses/flash-linear-attention-MIT.txt",
+      "internal_additions_license_file": "../../../LICENSE",
+      "license_basis": "保留原 MIT SPDX/FLA 版权及固定 MR 本地 host wrapper 的适配归属；内部新增测试已获公开授权",
+      "copyright": [
+        "Copyright (c) 2023-2026, Songlin Yang, Yu Zhang",
+        "Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li"
+      ],
+      "changes": [
+        "仅增加固定来源、许可、完整公开 wrapper 版权和参考范围说明，保留测试正文",
+        "保留三组 shape、fp32/bf16、BT=64、warps=4、stages=2、FP32 state、原 atol=1e-5/2e-2 和 rtol=1e-3、有限性检查；参考复用相同两 kernel 的定长 wrapper，不是独立 PyTorch 数学参考"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "softmax_single_block_forward_kernel_triton_liger/source.py",
+      "source_path": "tests/model_op/softmax_single_block_forward_kernel_triton_liger/source.py",
+      "source_header_commit": "e44a5fe",
+      "source_extraction_date": "2026-07-30",
+      "public_comparison_repository": "linkedin/Liger-Kernel",
+      "public_comparison_commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+      "public_comparison_path": "src/liger_kernel/ops/softmax.py",
+      "helper_public_comparison_path": "src/liger_kernel/ops/utils.py",
+      "license": "BSD-2-Clause AND Apache-2.0",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "helper_license_file": "licenses/Unsloth-Apache-2.0.txt",
+      "copyright": [
+        "Copyright 2024 LinkedIn Corporation. All Rights Reserved.",
+        "Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved."
+      ],
+      "helper_attribution": "Modifications made by Yanning Chen, 2024.",
+      "changes": [
+        "增加固定公开对照、双来源归属、许可与真实 NOTICE 路径；保留固定 MR 正文",
+        "MR 内联 calculate_settings 和 HIP 检查，移动 MAX_FUSED_SIZE、改写错误文本；wrapper 增加 num_warps/num_stages override，移除多块及 autograd 路径",
+        "只对照选定内核计算与 helper，不声称上游整文件字节一致；保留原 BSD SPDX，不将 Unsloth helper 改标 BSD"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "softmax_single_block_forward_kernel_triton_liger/bench.py",
+      "source_path": "tests/model_op/softmax_single_block_forward_kernel_triton_liger/bench.py",
+      "license": "BSD-2-Clause",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "license_basis": "保留固定 MR 的 BSD-2-Clause SPDX；所调用 Unsloth helper 的 Apache-2.0 另见 source.py",
+      "changes": [
+        "增加固定来源、版权、许可与测量范围；删除内部辅助及数据库说明",
+        "修正 wrapper/provenance 说明：完整本地 forward wrapper 含 contiguous/view、设置计算、输出分配和单 launch，不调用上游 LigerSoftmax autograd Function",
+        "保留 M=1024、N=4096、bf16、requires_grad=True、warps=4/8/16、未设置固定 seed 的原输入、do_bench、舍入统计、最多一次补采、JSONL 与失败组合跳过行为；不用于独立 CI 计时"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "softmax_single_block_forward_kernel_triton_liger/test.py",
+      "source_path": "tests/model_op/softmax_single_block_forward_kernel_triton_liger/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增测试；被测内核及内联 helper 的 BSD/Apache 条款另见 source.py",
+      "changes": [
+        "仅增加固定来源、公开授权与许可路径；保留七组 shape、fp32/bf16、尾部掩码、归一化、有限性、warps override 和超宽拒绝检查及原容差"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_local_cumsum_scalar_kernel_triton_fla/source.py",
+      "source_path": "tests/model_op/chunk_local_cumsum_scalar_kernel_triton_fla/source.py",
+      "source_header_commit": "15bab370",
+      "public_comparison_repository": "fla-org/flash-linear-attention",
+      "public_comparison_commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+      "public_comparison_path": "fla/ops/utils/cumsum.py",
+      "historical_extraction_sha_claimed": false,
+      "license": "MIT",
+      "license_file": "licenses/flash-linear-attention-MIT.txt",
+      "copyright": "Copyright (c) 2023-2026 Songlin Yang, Yu Zhang, Zhiyuan Li",
+      "changes": [
+        "增加完整公开对照、版权与许可路径，保留固定 MR 内核和定长 wrapper 正文",
+        "标明 MR 移除缓存 autotune/heuristics、改写定长 wrapper；不收录 prepare_chunk_indices、dispatch 或其他上游 helper，不声称整文件字节一致",
+        "明确 wrapper 不接收 cu_seqlens，固定 IS_VARLEN=False；BT 是 workload 参数，不是独立 tiling 轴"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_local_cumsum_scalar_kernel_triton_fla/bench.py",
+      "source_path": "tests/model_op/chunk_local_cumsum_scalar_kernel_triton_fla/bench.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增 benchmark 及内联计时辅助正文；所调用 FLA 内核的 MIT 许可另见 source.py",
+      "changes": [
+        "增加固定来源、公开授权与许可路径，删除内部辅助引用和数据库消费说明",
+        "修正测量范围为完整定长 wrapper，包含输出分配、参数准备与单内核 launch；输入分配在闭包外",
+        "保留六组 shape、BT=64、fp32、seed=0、warps=1/2/4/8、原 do_bench、最多一次补采、连续切片、JSONL 与失败组合跳过行为；不用于独立 CI 计时"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "chunk_local_cumsum_scalar_kernel_triton_fla/test.py",
+      "source_path": "tests/model_op/chunk_local_cumsum_scalar_kernel_triton_fla/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增测试；所调用 FLA 内核的 MIT 许可另见 source.py",
+      "changes": [
+        "仅增加固定来源、公开授权与许可路径；保留三组 shape、forward/reverse/scale 变体、非整块尾部、warps 不变性和 atol=rtol=1e-5"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "elementwise_mul_kernel_triton_fla/source.py",
+      "source_path": "tests/model_op/elementwise_mul_kernel_triton_fla/source.py",
+      "source_extraction_date": "2026-06-17",
+      "source_header_commit": null,
+      "public_comparison_repository": "fla-org/flash-linear-attention",
+      "public_comparison_commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+      "public_comparison_path": "fla/modules/fused_linear_cross_entropy.py",
+      "historical_extraction_sha_claimed": false,
+      "license": "MIT",
+      "license_file": "licenses/flash-linear-attention-MIT.txt",
+      "copyright": [
+        "Copyright (c) 2023-2026 Songlin Yang, Yu Zhang, Zhiyuan Li",
+        "Copyright 2024 LinkedIn Corporation. All Rights Reserved."
+      ],
+      "adapted_from": "https://github.com/linkedin/Liger-Kernel/blob/main/src/liger_kernel/ops/fused_linear_cross_entropy.py",
+      "adaptation_license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "adaptation_notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "changes": [
+        "增加固定公开对照、双来源版权、适配许可与原始 NOTICE 路径",
+        "保留固定 MR 的内核正文、MAX_FUSED_SIZE 和 STATIC_WARPS=32；公开对照含额外 docstring/注释及 AMD warps 分支，不声称整文件字节一致"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "elementwise_mul_kernel_triton_fla/bench.py",
+      "source_path": "tests/model_op/elementwise_mul_kernel_triton_fla/bench.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增 benchmark 及计时辅助正文；所调用内核的双来源许可另见 source.py",
+      "changes": [
+        "增加固定来源、许可路径和修改说明",
+        "修正单内核 scope、失效本地 source 行号及 TRIGGER/SHAPE_PROVENANCE 说明文本",
+        "删除内部辅助引用及历史数据库消费说明",
+        "保留输入、参数、g=-1.0、直接 launch、原 do_bench 和 JSONL 行为；不用于独立 CI 计时"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "elementwise_mul_kernel_triton_fla/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/elementwise_mul_kernel_triton_fla/test.py",
+      "license": "MIT",
+      "license_file": "../../../LICENSE",
+      "license_basis": "已获公开授权的内部新增测试；所调用内核的双来源许可另见 source.py",
+      "changes": [
+        "仅增加固定来源、公开授权与许可路径；保留测试正文、参数与容差"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fwd_kernel_triton_sglang_extend_attention/source.py",
+      "local_lint_changes": [
+        "任务718：仅将未使用的 Lk 局部改名为 _unused_Lk；三个 shape 读取、原 RHS 与解包顺序不变，不删除求值或改变 block 选择。"
+      ],
+      "source_path": "tests/model_op/fwd_kernel_triton_sglang_extend_attention/source.py",
+      "source_header_commit": "3306233",
+      "public_comparison_repository": "sgl-project/sglang",
+      "public_comparison_commit": "33062339616b1e09b1cf81e015575799dd4246c2",
+      "public_comparison_path": "python/sglang/srt/layers/attention/triton_ops/extend_attention.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "copyright": "Copyright 2023-2024 SGLang Team",
+      "changes": [
+        "增加公开对照完整提交与许可路径",
+        "保留固定 MR 提取及 BLOCK_M_OVERRIDE、BLOCK_N_OVERRIDE、num_warps、num_stages 修改，不声称上游整文件未修改"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fwd_kernel_triton_sglang_extend_attention/bench.py",
+      "source_path": "tests/model_op/fwd_kernel_triton_sglang_extend_attention/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "删除历史数据库观测与内部辅助说明",
+        "增加固定来源、许可路径与修改通知",
+        "保留固定 MR benchmark 行为，不用于独立 CI 计时"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "fwd_kernel_triton_sglang_extend_attention/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；未使用 num_kv_heads/g 局部仅改名为 _unused_num_kv_heads/_unused_g，原 shape 读取和 HQ // HKV 求值保留；真正使用的参考函数 g、导入与路径初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/fwd_kernel_triton_sglang_extend_attention/test.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "copyright": "Copyright 2023-2024 SGLang Team",
+      "changes": [
+        "仅增加固定来源、许可路径与修改通知，保留测试正文"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "causal_conv1d_fwd_kernel_triton_sglang/source.py",
+      "source_path": "tests/model_op/causal_conv1d_fwd_kernel_triton_sglang/source.py",
+      "source_header_commit": "3306233",
+      "public_comparison_repository": "sgl-project/sglang",
+      "public_comparison_commit": "33062339616b1e09b1cf81e015575799dd4246c2",
+      "public_comparison_path": "python/sglang/srt/layers/attention/mamba/causal_conv1d_triton.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "copyright": [
+        "Copyright contributors to the vLLM project",
+        "Copyright (c) 2024, Tri Dao.",
+        "Copyright 2023-2024 SGLang Team"
+      ],
+      "adapted_from": [
+        "https://github.com/Dao-AILab/causal-conv1d/blob/main/causal_conv1d/causal_conv1d_interface.py",
+        "https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/mamba/ops/causal_conv1d.py"
+      ],
+      "adaptation_license_file": "licenses/causal-conv1d-BSD-3-Clause.txt",
+      "adaptation_authors_file": "licenses/causal-conv1d-AUTHORS.txt",
+      "helper_public_comparison_path": "python/sglang/jit_kernel/utils.py",
+      "changes": [
+        "增加公开对照与许可路径",
+        "保留固定 MR 内核与 wrapper 正文",
+        "明确 helper 内联并修改：MR CUDA major >=10 且捕异常；固定上游 >=9 且 HIP/MUSA False"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "causal_conv1d_fwd_kernel_triton_sglang/bench.py",
+      "source_path": "tests/model_op/causal_conv1d_fwd_kernel_triton_sglang/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "删除内部辅助说明",
+        "修正 wrapper 测量范围，明确包含输出分配与元数据准备",
+        "增加固定来源、许可路径与修改通知",
+        "保留 benchmark 行为，不用于独立 CI 计时"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "causal_conv1d_fwd_kernel_triton_sglang/test.py",
+      "local_lint_changes": [
+        "任务718：拆分 sys/os 多模块 import；原导入及 sys.path 初始化顺序不变。"
+      ],
+      "source_path": "tests/model_op/causal_conv1d_fwd_kernel_triton_sglang/test.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "仅增加固定来源、许可路径与修改通知，保留测试正文"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "bmm_kernel_triton_vllm/source.py",
+      "source_path": "tests/model_op/bmm_kernel_triton_vllm/source.py",
+      "source_header_commit": "51a99565c3",
+      "public_comparison_repository": "vllm-project/vllm",
+      "public_comparison_commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+      "public_comparison_path": "vllm/model_executor/layers/batch_invariant.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "copyright": "Copyright contributors to the vLLM project",
+      "changes": [
+        "仅增加固定公开对照提交与许可路径，保留固定 MR 正文"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "bmm_kernel_triton_vllm/bench.py",
+      "source_path": "tests/model_op/bmm_kernel_triton_vllm/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "删除内部辅助脚本路径说明",
+        "明确 wrapper 测量包含输出分配",
+        "增加固定来源、许可路径与修改通知"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "bmm_kernel_triton_vllm/test.py",
+      "local_lint_changes": [
+        "任务718：按原 os/sys 顺序拆分多模块 import，保留 _os/_sys 名称；导入后原非模块 docstring 的孤立说明字符串改为原文注释，模块 __doc__、sys.path 初始化及后续 import 顺序不变，无新增 E402 noqa。"
+      ],
+      "source_path": "tests/model_op/bmm_kernel_triton_vllm/test.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "仅增加固定收录提交、许可路径与修改通知，保留测试正文"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "mean_kernel_triton_vllm/source.py",
+      "source_path": "tests/model_op/mean_kernel_triton_vllm/source.py",
+      "source_header_commit": "51a99565c3",
+      "public_comparison_repository": "vllm-project/vllm",
+      "public_comparison_commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+      "public_comparison_path": "vllm/model_executor/layers/batch_invariant.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "copyright": "Copyright contributors to the vLLM project",
+      "changes": [
+        "仅增加固定公开对照提交与许可路径，保留固定 MR 正文"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "mean_kernel_triton_vllm/bench.py",
+      "source_path": "tests/model_op/mean_kernel_triton_vllm/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "删除内部辅助脚本路径说明",
+        "明确 wrapper 测量包含输出分配",
+        "增加修改通知"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "mean_kernel_triton_vllm/test.py",
+      "local_lint_changes": [
+        "任务718：按原 os/sys 顺序拆分多模块 import，保留 _os/_sys 名称；导入后原非模块 docstring 的孤立说明字符串改为原文注释，模块 __doc__、sys.path 初始化及后续 import 顺序不变，无新增 E402 noqa。"
+      ],
+      "source_path": "tests/model_op/mean_kernel_triton_vllm/test.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "仅增加固定收录提交、许可路径与修改通知，保留测试正文"
+      ],
+      "ci_accepted": false
+    },
+    {
+      "path": "rms_norm_kernel_triton_vllm/source.py",
+      "source_path": "tests/model_op/rms_norm_kernel_triton_vllm/source.py",
+      "source_header_commit": "51a99565c3",
+      "public_comparison_repository": "vllm-project/vllm",
+      "public_comparison_commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+      "public_comparison_path": "vllm/model_executor/layers/batch_invariant.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "copyright": "Copyright contributors to the vLLM project",
+      "changes": [
+        "增加固定公开对照提交与许可文件路径",
+        "内核及 wrapper 执行正文保留固定 MR 内容；清理失效公开行号、历史 B13 引用及任意2的幂调度合法保证，明确独立 CI 仅启用 BLOCK_SIZE=1024且未执行或验收其他 override"
+      ],
+      "upstream_notice": "固定公开对照的完整递归 tree truncated=false，只有 LICENSE，无 NOTICE"
+    },
+    {
+      "path": "rms_norm_kernel_triton_vllm/bench.py",
+      "source_path": "tests/model_op/rms_norm_kernel_triton_vllm/bench.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "删除内部辅助脚本路径说明",
+        "明确 wrapper 测量包含输出分配",
+        "增加修改通知"
+      ],
+      "ci_uses_this_timer": false
+    },
+    {
+      "path": "rms_norm_kernel_triton_vllm/test.py",
+      "local_lint_changes": [
+        "任务718：按原 os/sys 顺序拆分多模块 import，保留 _os/_sys 名称；导入后原非模块 docstring 的孤立说明字符串改为原文注释，模块 __doc__、sys.path 初始化及后续 import 顺序不变，无新增 E402 noqa。"
+      ],
+      "source_path": "tests/model_op/rms_norm_kernel_triton_vllm/test.py",
+      "license": "Apache-2.0",
+      "license_file": "licenses/Apache-2.0.txt",
+      "changes": [
+        "仅增加固定收录提交、许可路径与修改通知，保留测试正文"
+      ],
+      "ci_uses_this_correctness_configuration": false
+    }
+  ],
+  "independent_additions": [
+    "bench_case.py",
+    "measurement.py",
+    "ci_manifest.json",
+    ".github/ppu-ci/model_op_perf.py",
+    ".github/ppu-ci/tests/test_model_op_perf.py",
+    ".github/workflows/ppu-model-op-perf-bot.yml"
+  ],
+  "independent_measurement_changes": {
+    "measurement.py": "独立编写的固定Torch Event helper；首attempt按rep=100ms收集，只有不足20个有效样本时启动第二独立attempt，同时满足至少100ms和20样本；不合并两组、不挑最佳；保留逐样本缓存清理、预热、10000样本和60秒采集上限、300秒进程上限，schema/timing数值不变",
+    ".github/ppu-ci/tests/test_model_op_perf.py": "保留纯mock事件补采、协议/授权/超时/partial交付错误路径；增加28例84文件库存、逐路径目标SHA-256/审计/许可存在性、84文件AST语法、默认source静态签名/adapter调用/manifest与controller参数一致性、非默认/变参/缺失或链接source拒绝、固定base suite缺默认/链接/包入口拒绝及staged suite身份/正文/manifest摘要/路径错误路径。仅编写并回读，CPU测试不导入84实例source，不构成Torch/PPU兼容或运行验收；Coding未执行测试，交712 Verify。"
+  },
+  "unresolved_origins": [
+    {
+      "repository": "ppu_open_source/triton",
+      "declared_commit": "7d55ea282d0cb5d24a901aa83ef58577fd29d291",
+      "lookup_result": "repo 解析阶段 NOT_FOUND，不能区分不存在与权限不可见，不能断言 commit 缺失",
+      "missing_evidence": [
+        "私有历史固定根 LICENSE/NOTICE 与提取链未直接访问；现已获授权收录正文中的声明、版权与嵌入许可检查不属于此缺口"
+      ],
+      "blocks_source_publication": false,
+      "historical_origin_instance_count": 9,
+      "known_distinct_upstream_file_count": 7,
+      "known_fixed_origin_mapping": [
+        {
+          "upstream_path": "python/tutorials/03-matrix-multiplication.py",
+          "instances": [
+            "matmul_kernel_triton_basic"
+          ]
+        },
+        {
+          "upstream_path": "python/test/unit/ppu/perf/03-matrix-multiplication-aiu.py",
+          "instances": [
+            "matmul_aiu_kernel_triton_basic"
+          ]
+        },
+        {
+          "upstream_path": "python/test/unit/ppu/perf/03-matrix-multiplication-mxfp4-aiu.py",
+          "instances": [
+            "block_scale_fp4_matmul_aiu_triton_basic",
+            "block_scale_fp4_matmul_reshape_aiu_triton_basic"
+          ]
+        },
+        {
+          "upstream_path": "python/test/unit/ppu/perf/03-matrix-multiplication-mxfp4.py",
+          "instances": [
+            "block_scale_fp4_matmul_triton_basic"
+          ]
+        },
+        {
+          "upstream_path": "python/tutorials/06-fused-attention.py",
+          "instances": [
+            "attn_fwd_triton_basic",
+            "attn_bwd_triton_basic"
+          ]
+        },
+        {
+          "upstream_path": "python/test/unit/ppu/perf/06-fused-attention-aiu.py",
+          "instances": [
+            "attn_fwd_aiu_triton_basic"
+          ]
+        },
+        {
+          "upstream_path": "python/tutorials/09-persistent-matmul.py",
+          "instances": [
+            "matmul_kernel_descriptor_persistent_triton_basic"
+          ]
+        }
+      ],
+      "mapping_scope": "原header历史来源9实例/7不同上游路径；固定MR27文件真实完整可读并已收录。私有7d55根仍不可访问，只记录历史证据缺口，不冒称其LICENSE/NOTICE或历史提取链已核验。",
+      "policy": "715与用户已解除现有获授权源码收录门禁：保留MIT声明、已确认真实Triton版权及完整MIT，内部框架/wrapper/bench/test允许公开；不以公开许可冒称私有根验证事实，不造placeholder，不再阻断这九例收录。"
+    }
+  ],
+  "verified_public_comparison": {
+    "sglang_commit": "33062339616b1e09b1cf81e015575799dd4246c2",
+    "license": "Apache-2.0",
+    "copyright": "Copyright 2023-2024 SGLang Team",
+    "two_instances_vendored": true,
+    "verification_scope": "许可、固定上游版权及选定 kernel 正文证据；本次逐文件完整读取与原生转录，尚未机器核验全正文差异",
+    "causal_conv_public_comparison": {
+      "repository": "Dao-AILab/causal-conv1d",
+      "commit": "cd81f0413cad2fc1e6f17e785ac39f59aae690cd",
+      "license_path": "LICENSE",
+      "authors_path": "AUTHORS",
+      "license_file": "licenses/causal-conv1d-BSD-3-Clause.txt",
+      "authors_file": "licenses/causal-conv1d-AUTHORS.txt",
+      "historical_adaptation_sha_claimed": false
+    },
+    "notice_scope": "固定 tree 无 root/python NOTICE；sgl-kernel notices 不自动适用 Python 两例",
+    "causal_conv_adaptation": "需保留 Apache SPDX、vLLM contributors、Tri Dao 2024 及 Adapted from；BSD 公开对照不冒称历史适配 SHA",
+    "helper_changes": "MR 内联 is_arch_support_pdl 使用 cap>=10 并捕异常；固定上游使用 major>=9 且 HIP/MUSA False，应标明内联并修改"
+  },
+  "verified_fla_elementwise_comparison": {
+    "repository": "fla-org/flash-linear-attention",
+    "commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+    "commit_date": "2026-06-27T12:04:46Z",
+    "source_extraction_date": "2026-06-17",
+    "historical_extraction_sha_claimed": false,
+    "verification_scope": "完整读取固定 MR 三文件和公开 FLCE 768 行；选定内核计算正文对照，逐文件原生转录并回读，未机器核验全部差异、未执行测试",
+    "tree_sha": "cbec09894379e85894606838b6088240acb811b1",
+    "tree_entries": 774,
+    "tree_truncated": false,
+    "notice_paths": [],
+    "adaptation_comparison": {
+      "repository": "linkedin/Liger-Kernel",
+      "commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+      "historical_adaptation_sha_claimed": false,
+      "source_path": "src/liger_kernel/ops/fused_linear_cross_entropy.py",
+      "helper_path": "src/liger_kernel/ops/utils.py",
+      "license_path": "LICENSE",
+      "notice_path": "NOTICE",
+      "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+      "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+      "tree_sha": "3110dd384eae7a6b164b26bb2edbf4dbbc7ca703",
+      "tree_entries": 529,
+      "tree_truncated": false,
+      "notice_paths": [
+        "NOTICE"
+      ],
+      "notice_scope": "保留该固定公开对照的完整真实 NOTICE；Elementwise 仅含缩放内核，不含 calculate_settings、Norm/MLP、Linear Cross Entropy 主体、automodel、端到端测试或数据集，不把其他组件说明自动扩展为本提取的适用许可",
+      "verification_scope": "完整读取固定公开 FLCE 427 行、utils.py、LICENSE 和 NOTICE；许可对照不冒称历史 FLA 适配 SHA"
+    }
+  },
+  "verified_fla_cumsum_comparison": {
+    "repository": "fla-org/flash-linear-attention",
+    "commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+    "path": "fla/ops/utils/cumsum.py",
+    "license_file": "licenses/flash-linear-attention-MIT.txt",
+    "historical_extraction_sha_claimed": false,
+    "tree_sha": "cbec09894379e85894606838b6088240acb811b1",
+    "tree_entries": 774,
+    "tree_truncated": false,
+    "notice_paths": [],
+    "verification_scope": "完整读取固定 MR 三文件及公开 cumsum.py；逐文件原生收录并回读，人工核对计算正文、定长 wrapper、bench 参数和测试容差，未机器核验全部差异、未执行测试",
+    "wrapper_scope": "内核保留 varlen 分支，但本地 wrapper 固定 IS_VARLEN=False 且签名不接收 cu_seqlens；不收录上游公共 helper",
+    "test_scope": "原测试保留 CUDA synchronize 和 Triton 调用，不因 DEVICE 含 CPU fallback 就声明可在 CPU 执行；数值不变性不是 bitwise 保证",
+    "adaptation_scope": "该 cumsum 提取未见 Elementwise 的 Liger 适配声明，不把后者 BSD/NOTICE 自动套用于此文件"
+  },
+  "verified_liger_softmax_comparison": {
+    "repository": "linkedin/Liger-Kernel",
+    "commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+    "paths": [
+      "src/liger_kernel/ops/softmax.py",
+      "src/liger_kernel/ops/utils.py"
+    ],
+    "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+    "notice_scope": "沿用固定完整 529 条 tree 的真实根 NOTICE，calculate_settings 的 Unsloth 归属适用于此提取；其他未提取组件的说明不自动扩大许可范围",
+    "verification_scope": "完整读取固定 MR 三文件、固定公开 softmax.py、utils.py 和 Unsloth utils.py/根 LICENSE；原生逐文件收录并回读，未机器核验全部差异、未执行测试",
+    "benchmark_provenance_scope": "保留固定 MR 的公开 benchmark 路径与 shape 归属说明，本轮未重新核验该三份 benchmark 文件全正文；明确本地 wrapper 不调用上游 autograd Function",
+    "helper_origin": {
+      "repository": "unslothai/unsloth",
+      "commit": "fd753fed99ed5f10ef8a9b7139588d9de9ddecfb",
+      "path": "unsloth/kernels/utils.py",
+      "license_path": "LICENSE",
+      "license_file": "licenses/Unsloth-Apache-2.0.txt",
+      "copyright": "Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.",
+      "license_appendix_copyright": "Copyright [2024-] [Unsloth AI, Daniel Han-Chen & Michael Han-Chen]",
+      "tree_entries": 59,
+      "tree_truncated": false,
+      "notice_paths": [],
+      "scope": "只使用 Liger 明确标注的 calculate_settings 归属，不收录 Unsloth 的 bitsandbytes、量化或 LoRA helper"
+    }
+  },
+  "verified_fla_h_reduction_comparison": {
+    "repository": "fla-org/flash-linear-attention",
+    "commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+    "paths": [
+      "fla/ops/common/chunk_h_parallel.py",
+      "fla/ops/utils/op.py"
+    ],
+    "license_file": "licenses/flash-linear-attention-MIT.txt",
+    "historical_extraction_sha_claimed": false,
+    "tree_sha": "cbec09894379e85894606838b6088240acb811b1",
+    "tree_entries": 774,
+    "tree_truncated": false,
+    "notice_paths": [],
+    "verification_scope": "完整读取固定 MR 三文件、公开 chunk_h_parallel.py 和 op.py；逐文件原生收录并完整回读，人工核对两 forward kernel、默认数学 helper、bench 和测试参数，未机器核验全部差异、未执行测试",
+    "launch_scope": "bench 仅直接 reduction，test 使用 parallel/reduction 两阶段；均固定 IS_VARLEN=False，不收录上游 varlen 准备 helper 或 backward",
+    "benchmark_scope": "四组 shape ×180 组 tiling，重复 launch 原地改变 h，不重置输入；kvt 在 final-state 关闭时未被访问，开启时为读入，不将原计时当独立 CI 协议",
+    "benchmark_provenance_scope": "保留固定 MR 的公开 registry.py shape 路径及归属说明，本轮未重新核验该 registry.py 全文，不据此声明 CI 验收",
+    "test_scope": "原参考为相同两 kernel 的本地定长 wrapper，不是独立数学参考；有限性和原容差保留，不代表已执行验证",
+    "adaptation_scope": "未见 Elementwise 的 Liger 适配声明，不把其 BSD/NOTICE 自动套用于此实例；softplus 未调用，未将其声称为公开 op.py 同名实现"
+  },
+  "verified_liger_fused_add_rms_norm_comparison": {
+    "repository": "linkedin/Liger-Kernel",
+    "commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+    "paths": [
+      "src/liger_kernel/ops/fused_add_rms_norm.py",
+      "src/liger_kernel/ops/rms_norm.py",
+      "src/liger_kernel/ops/utils.py"
+    ],
+    "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+    "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+    "notice_scope": "沿用固定完整 529 条、truncated=false 的 tree 与真实根 NOTICE；Norm 的 Unsloth 与 Triton tutorial 归属适用于本次 forward/helper 适配，未提取组件说明不自动扩展为本例许可",
+    "verification_scope": "完整读取固定 MR 三文件、固定公开 Liger 三文件、Unsloth RMSNorm/helper、公开 tutorial 和相关 LICENSE/NOTICE；原生逐文件收录并完整回读，人工核对计算、wrapper、bench 与测试范围，未机器核验全部差异、未执行测试或构建",
+    "unsloth_origin": {
+      "repository": "unslothai/unsloth",
+      "commit": "fd753fed99ed5f10ef8a9b7139588d9de9ddecfb",
+      "paths": [
+        "unsloth/kernels/rms_layernorm.py",
+        "unsloth/kernels/utils.py"
+      ],
+      "license_file": "licenses/Unsloth-Apache-2.0.txt",
+      "copyright": "Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.",
+      "adaptation_attribution": "Modifications made by Yanning Chen, 2024.",
+      "license_appendix_copyright": "Copyright [2024-] [Unsloth AI, Daniel Han-Chen & Michael Han-Chen]",
+      "tree_entries": 59,
+      "tree_truncated": false,
+      "notice_paths": [],
+      "scope": "保留 Liger 明示的 RMSNorm/calculate_settings 适配归属，不收录 bitsandbytes、量化、LoRA 或其他未提取 helper"
+    },
+    "tutorial_comparison": {
+      "repository": "triton-lang/triton",
+      "tag": "v2.1.0",
+      "commit": "da40a1e984bf57c4708daf603eb427442025f99b",
+      "commit_date": "2023-09-01T06:28:27Z",
+      "path": "python/tutorials/05-layer-norm.py",
+      "blob": "1737e7e363454910b2e765051ece53ee171f4464",
+      "license_path": "LICENSE",
+      "license_blob": "1d0238e86b1b43e123c9eb136eb0b2c0e1658d63",
+      "license_file": "licenses/Triton-Tutorial-MIT.txt",
+      "historical_adaptation_sha_claimed": false,
+      "ancestor_trees": [
+        {
+          "path": "",
+          "sha": "5ff0b5a67f57fbe391f3c77800f6c8f49836072c",
+          "truncated": false
+        },
+        {
+          "path": "python",
+          "sha": "a08c2b6f005504e51c1043c34bb8cf0164f4a569",
+          "truncated": false
+        },
+        {
+          "path": "python/tutorials",
+          "sha": "bd788623c7592dfae09b933a11bc4427ea77c619",
+          "truncated": false
+        }
+      ],
+      "notice_scope": "完整读取 tutorial、根 LICENSE 及三个路径祖先 tree；没有覆盖本 tutorial 的其他 LICENSE/NOTICE，不声明全仓递归无 NOTICE；保留 Liger NOTICE 中 Copyright (c) 2023 OpenAI",
+      "scope": "仅作 tutorial 与许可公开对照，不冒称 Liger/Unsloth 历史适配 SHA，不收录 tutorial Apex/backward/测试/benchmark，不作为私有7d55根已直接核验的证据；九例收录依据另见nine_instance_closure"
+    },
+    "benchmark_provenance_scope": "完整读取固定公开 benchmark_fused_add_rms_norm.py、benchmark_model_configs.py 和 utils.py；默认 llama_3_8b hidden_size=4096，token_length 首项 BT=1024 以 probe/配置构造成功为前提，这是静态推导而非实际运行结果；上游 module/autograd 与本地 wrapper 计时范围不同",
+    "test_scope": "本地独立 Torch 数学参考与原容差保留；公开 known-edge xfail/skip/rerun/backward 不追加到固定 MR 测试，收录不代表通过验证"
+  },
+  "verified_liger_rope_comparison": {
+    "repository": "linkedin/Liger-Kernel",
+    "commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+    "path": "src/liger_kernel/ops/rope.py",
+    "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+    "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+    "tree_sha": "3110dd384eae7a6b164b26bb2edbf4dbbc7ca703",
+    "tree_entries": 529,
+    "tree_truncated": false,
+    "notice_paths": [
+      "NOTICE"
+    ],
+    "notice_scope": "沿用已核对的固定完整 tree 与真实根 NOTICE；本例不含 calculate_settings、Unsloth RMSNorm 或 Triton layer-norm tutorial，不将其他组件适配条款自动扩大到 RoPE kernel",
+    "verification_scope": "完整读取固定 MR 三文件和固定公开 RoPE source、benchmark、test；原生逐文件收录并完整回读，人工核对计算、布局、wrapper、配置与原容差，未机器核验全部差异、未执行测试或构建",
+    "wrapper_scope": "合并 forward/backward，增加 warps/stages override 和本地表生成；不收录上游 autograd Function；原地范围是实际连续化缓冲区，可能不是调用者原存储",
+    "benchmark_provenance_paths": [
+      "benchmark/scripts/benchmark_rope.py",
+      "benchmark/scripts/benchmark_model_configs.py",
+      "benchmark/scripts/utils.py"
+    ],
+    "benchmark_provenance_scope": "完整读取固定公开 benchmark 与相关模型配置/计时 helper；默认 Llama-3-8B 参数支持本地四项候选 T，但上游 sweep 受内存 probe 限制，只有配置构造成功且允许最大长度时才含全部四项；这是静态推导，不是实际运行或相同计时范围的证明",
+    "test_scope": "保留内部独立旋转参考及原容差，表生成共享本地 helper；公开 Transformers/版本分发、bf16 skip、额外 functional/class 与奇形状路径不追加到本地固定测试，不声明奇数 head_dim 支持",
+    "ci_accepted": false
+  },
+  "verified_liger_layer_norm_backward_comparison": {
+    "repository": "linkedin/Liger-Kernel",
+    "commit": "e44a5fe86d3ee00def43913329e4c4ff70c3b416",
+    "paths": [
+      "src/liger_kernel/ops/layer_norm.py",
+      "src/liger_kernel/ops/utils.py"
+    ],
+    "license_file": "licenses/Liger-Kernel-BSD-2-Clause.txt",
+    "notice_file": "licenses/Liger-Kernel-NOTICE.txt",
+    "tree_sha": "3110dd384eae7a6b164b26bb2edbf4dbbc7ca703",
+    "tree_entries": 529,
+    "tree_truncated": false,
+    "notice_paths": [
+      "NOTICE"
+    ],
+    "notice_scope": "沿用已核对固定完整 tree 和真实根 NOTICE；本例 calculate_settings 的 Unsloth Apache 归属适用，未提取 Unsloth RMSNorm 或 Triton tutorial，不自动扩大其适配条款",
+    "verification_scope": "完整读取固定 MR 三文件、公开 LayerNorm source/utils、Unsloth helper、公开 benchmark/test 和相关许可；原生逐文件收录并完整回读，人工核对数学、SM 行分配、wrapper 后处理和原测试容差，未机器核验全部差异、未执行测试或构建",
+    "helper_origin": {
+      "repository": "unslothai/unsloth",
+      "commit": "fd753fed99ed5f10ef8a9b7139588d9de9ddecfb",
+      "path": "unsloth/kernels/utils.py",
+      "license_file": "licenses/Unsloth-Apache-2.0.txt",
+      "copyright": "Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.",
+      "adaptation_attribution": "Modifications made by Yanning Chen, 2024.",
+      "tree_entries": 59,
+      "tree_truncated": false,
+      "notice_paths": [],
+      "scope": "仅使用 Liger 明示的 calculate_settings 适配；不收录 RMSNorm、量化、LoRA 或其他未提取 helper，不将 Apache 改标 BSD"
+    },
+    "wrapper_scope": "每 program 处理 SM 分组的一组行；可选 Torch 统计、一个 Triton launch、Torch DW/DB sum 和 dtype 转换，不是纯设备单 kernel；数学表达式及统计存储 dtype 一致不保证跨实现逐位相同",
+    "benchmark_provenance_paths": [
+      "benchmark/scripts/benchmark_layer_norm.py",
+      "benchmark/scripts/benchmark_model_configs.py",
+      "benchmark/scripts/utils.py"
+    ],
+    "benchmark_provenance_scope": "完整读取公开 LayerNorm benchmark 和 utils，并核对共享模型配置相关部分；D=4096、bf16 为默认模型，首项 T=1024 以 probe/配置构造成功为前提；静态推导不是实际运行，公开 autograd backward 与本地完整 wrapper 计时范围不同",
+    "test_scope": "独立 Torch forward/autograd 提供 DX 参考，fp64 pass 提供 DW/DB 参考；保留原幅度缩放容差、3D覆盖范围与共享统计 helper 的零容差检查，不追加公开 functional/class 路径或 skip/xfail/rerun",
+    "ci_accepted": false
+  },
+  "verified_vllm_chunk_scan_comparison": {
+    "repository": "vllm-project/vllm",
+    "commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+    "paths": [
+      "vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py",
+      "vllm/model_executor/layers/mamba/ops/triton_helpers.py"
+    ],
+    "license_file": "licenses/Apache-2.0.txt",
+    "notice_scope": "沿用此前固定完整递归 vLLM tree 的无 NOTICE 证据；本例另外保留公开 source 明示的 Mamba 适配归属，不因同为 Apache 而省略原 LICENSE 附录版权",
+    "verification_scope": "完整读取固定 MR 三文件和固定公开 vLLM source/helper；原生逐文件收录并完整回读，人工核对 kernel、wrapper、bench 参数及测试容差，未机器核验全部差异、未执行测试或构建",
+    "mamba_origin": {
+      "repository": "state-spaces/mamba",
+      "tag": "v2.2.4",
+      "tag_target_type": "commit",
+      "commit": "95d8aba8a8c75aedcaa6143713b11e745e7cd0d9",
+      "path": "mamba_ssm/ops/triton/ssd_chunk_scan.py",
+      "source_blob": "fa5b813a2904fd01ecdd0be072a1014760b12152",
+      "license_path": "LICENSE",
+      "license_blob": "f4abe24eb520fbb077753ae4f34bfaa43cb3b83f",
+      "license_file": "licenses/Mamba-Apache-2.0.txt",
+      "local_license_changes": "任务718：仅去除收录时新增的一行 EOF 空行，正文、附录版权及原来源尾部空白保留；目标 Git blob 摘要与原记录 license_blob 一致，不改变 Mamba source 选段证据范围。",
+      "license_appendix_copyright": "Copyright 2023 Tri Dao, Albert Gu",
+      "source_copyright": "Copyright (c) 2024, Tri Dao, Albert Gu.",
+      "authors_path": "AUTHORS",
+      "authors_blob": "38557a872f8d603ed963a05c211de7032de5926b",
+      "authors_file": "licenses/Mamba-AUTHORS.txt",
+      "tree_truncated": false,
+      "notice_paths": [],
+      "notice_scope": "完整读取固定递归 tree，只有根 LICENSE/AUTHORS，无 NOTICE 或覆盖所选 source 的嵌套许可；未另查根 tree 对象 SHA 或机器统计条目数，不填写猜测值",
+      "verification_scope": "完整读取固定 SHA LICENSE/AUTHORS 并原生保留、完整回读；Mamba source 仅读取选定 forward kernel 范围（1–340行），不声称1830行全文回读或收录"
+    },
+    "wrapper_scope": "固定 MR 单 launch、预分配 out、返回 None；min(dim,64) 与 override 先计算 block 再计算 grid，不是公开 autotune；保留 optional strides 和原 shape 检查，不扩大测试覆盖或版本保证",
+    "benchmark_scope": "96个合成单元、完整 wrapper 时间；原计时/补采/失败跳过及文件关闭行为保留，不用于独立 CI 成功协议",
+    "test_scope": "四组 dtype/shape 的独立 Torch 参考和原容差；只覆盖同序列两个完整等长 chunk；未执行验证，未验收为 CI 实例",
+    "ci_accepted": false
+  },
+  "verified_vllm_gated_delta_comparison": {
+    "repository": "vllm-project/vllm",
+    "commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+    "paths": [
+      "vllm/model_executor/layers/fla/ops/fused_recurrent.py",
+      "vllm/model_executor/layers/fla/ops/op.py"
+    ],
+    "license_file": "licenses/Apache-2.0.txt",
+    "notice_scope": "沿用此前固定完整递归 vLLM tree 的无 NOTICE 证据，保留所选 source/helper 明示 FLA MIT 复制归属，不因 vLLM 根 Apache 而省略 MIT 版权",
+    "verification_scope": "完整读取固定 MR 三文件和公开 vLLM source/helper；逐文件原生收录并完整回读，人工核对计算、wrapper、bench 参数/失败路径和原测试容差，未机器核验全部差异、未执行测试或构建",
+    "fla_comparison": {
+      "repository": "fla-org/flash-linear-attention",
+      "commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+      "path": "fla/ops/gated_delta_rule/fused_recurrent.py",
+      "license_path": "LICENSE",
+      "license_file": "licenses/flash-linear-attention-MIT.txt",
+      "historical_adaptation_sha_claimed": false,
+      "embedded_vllm_copyright": "Copyright (c) 2023-2025, Songlin Yang, Yu Zhang",
+      "comparison_license_copyright": "Copyright (c) 2023-2026 Songlin Yang, Yu Zhang, Zhiyuan Li",
+      "tree_sha": "cbec09894379e85894606838b6088240acb811b1",
+      "tree_entries": 774,
+      "tree_truncated": false,
+      "notice_paths": [],
+      "scope": "完整读取固定 FLA source 与根 MIT LICENSE，沿用此前完整 tree 无 NOTICE 证据；此固定对照不是 vLLM 历史复制 SHA，不替换固定 MR 执行正文，保留 vLLM 原嵌入2023–2025版权和完整 MIT 许可"
+    },
+    "wrapper_scope": "一个 forward launch，每 program 串行循环 T；MR 按总 token 分配非原地 state，直接连续化调用，不等于公开整个 wrapper 原样；缺省 state/原地索引限制未修复或扩大保证",
+    "benchmark_provenance_paths": [
+      "vllm/transformers_utils/configs/qwen3_next.py",
+      "vllm/config/scheduler.py",
+      "vllm/v1/attention/backends/gdn_attn.py"
+    ],
+    "benchmark_provenance_scope": "三个固定公开文件完整读取；只作部分参数和 metadata 对照，不声称全仓无同算子 benchmark、完整 Qwen3-Next 默认头配置或实际 speculative serving；实际配置与 dispatch 不由类内默认或 T 长度单独确定",
+    "benchmark_scope": "四个合成 workload ×80 tiling 共320单元；完整非原地 fwd wrapper，输入在闭包外、初始 state 不累积修改；原计时/失败跳过/原 finally 不用于独立 CI 成功协议",
+    "test_scope": "六项独立 Torch FP32 recurrent 参考，原2e-2容差和原 pytest.main 保留，只比较输出 o；收录不表示通过验证",
+    "ci_accepted": false
+  },
+  "verified_vllm_paged_attention_comparison": {
+    "repository": "vllm-project/vllm",
+    "commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+    "path": "vllm/v1/attention/ops/chunked_prefill_paged_decode.py",
+    "license_file": "licenses/Apache-2.0.txt",
+    "historical_extraction_sha_claimed": false,
+    "notice_scope": "沿用此前固定完整递归 vLLM tree 的无 NOTICE 证据，本例重新完整读取固定公开根 LICENSE；所选文件没有 Chunk Scan 的 Mamba 或 Gated Delta 的 FLA MIT 适配声明，不自动套用其他实例条款",
+    "verification_scope": "完整读取固定 MR 三文件、固定公开 source 489行与根 LICENSE 202行；逐文件原生收录并完整回读，人工核对 kernel、wrapper、bench 参数/失败路径和原测试参考/容差，未机器核验全部差异、未执行测试或构建",
+    "authors": [
+      "Burkhard Ringlein",
+      "Jan van Lunteren",
+      "Chih-Chieh Yang",
+      "Thomas Parnell"
+    ],
+    "wrapper_scope": "decode-only、单 launch、预分配 output且返回 None；FP8 常量/可选 query-length filter/显式 KV heads/override 是本地适配，不等于完整公开 dispatch；无尾部 mask 的加载限制和原 FP8 scale 指针约定保留",
+    "benchmark_provenance_scope": "保留 self_chosen 合成 GQA/MHA，不用公开 source 单独证明生产模型或全仓 benchmark 归属；整除长度和额外表/cache 容量不是任意输入安全证明",
+    "benchmark_scope": "120合成单元、完整本地 wrapper、实际 rep=400ms；原低采样字段不输出、失败跳过/关闭无 finally/全部失败退出行为不用于独立 CI 成功协议",
+    "test_scope": "六项 fp16 的独立 Torch FP32 gather/matmul/softmax 参考和原1e-2容差、原 pytest.main 保留；仅默认 tile/完整物理块，不扩大可选分支或任意尾部覆盖",
+    "ci_accepted": false
+  },
+  "verified_vllm_fused_moe_comparison": {
+    "repository": "vllm-project/vllm",
+    "commit": "51a99565c398c8320de8131e07731c75c52eb87c",
+    "source_header_commit": "51a99565c3",
+    "paths": [
+      "vllm/model_executor/layers/fused_moe/fused_moe.py",
+      "vllm/model_executor/layers/fused_moe/moe_align_block_size.py"
+    ],
+    "license_file": "licenses/Apache-2.0.txt",
+    "notice_scope": "沿用此前固定完整递归 vLLM tree 的无 NOTICE 证据；完整读取固定根 LICENSE 并对照已存全文；主文件两处 SGLang 声明位于未提取配置 helper，不套用其他实例 Mamba/FLA MIT 适配条款",
+    "verification_scope": "完整读取固定 MR 三文件及公开主 source 1795行、alignment和根 LICENSE；逐文件原生收录并完整回读，人工核对计算、参数顺序、wrapper、bench筛选/失败路径和原测试参考/容差；未机器核验全部差异、未执行测试或构建",
+    "source_scope": "只保留 MR 不含 SWAP_AB 的 kernel/写零helper、本地Torch alignment和单GEMM wrapper；不声称整文件字节一致或完整公开dispatch原样；SPLIT_K不拆分K、输出为各slot二维结果而非top-k合并",
+    "benchmark_provenance_paths": [
+      "benchmarks/kernels/benchmark_shapes.py",
+      "benchmarks/kernels/benchmark_cutlass_moe_fp8.py",
+      "benchmarks/kernels/benchmark_cutlass_moe_nvfp4.py",
+      "benchmarks/kernels/benchmark_moe.py"
+    ],
+    "benchmark_provenance_scope": "benchmark_shapes完整读取；FP8表只读1–110行、NVFP4表只读1–100行、benchmark_moe只读1–40/155–310/875–960行及有限搜索，不声称后三文件全文回读；shape表和token ladder支持参数参考，但公开完整fused_topk/fused_experts与CUDA Graph计时不同于本地fp16单launch，未核验全部tuned文件",
+    "benchmark_scope": "保留51 workload和原tiling筛选，人工推导148 tiling/7548单元；直接launch，准备全部在闭包外，原计时/低采样字段/跳过失败/关闭无finally/退出码不用于独立CI成功协议",
+    "test_scope": "四项加权加一项不加权的独立低精度Torch参考，默认wrapper配置、原1e-2容差和原pytest.main；转FP32仅比较，不扩大覆盖或声称通过验证",
+    "ci_accepted": false
+  },
+  "verified_fla_nsa_forward_comparison": {
+    "repository": "fla-org/flash-linear-attention",
+    "commit": "15bab370c7bf372feee445a81dc30f9ca7454786",
+    "source_header_path": "fla/nsa/fla_nsa.py",
+    "historical_extraction_sha_claimed": false,
+    "paths": [
+      "fla/ops/nsa/parallel.py",
+      "fla/ops/utils/op.py",
+      "benchmarks/ops/registry.py",
+      "tests/ops/test_nsa.py"
+    ],
+    "license_file": "licenses/flash-linear-attention-MIT.txt",
+    "bench_test_original_license_file": "licenses/Apache-2.0.txt",
+    "tree_sha": "cbec09894379e85894606838b6088240acb811b1",
+    "tree_entries": 774,
+    "tree_truncated": false,
+    "notice_paths": [],
+    "notice_scope": "沿用此前已核对的同一固定完整 FLA tree 无 NOTICE 证据；本次新获取 tree 响应未全文回读，不将获取成功冒称重新完整核验；本例未见 Liger/Mamba 适配声明，不套用其他实例条款",
+    "verification_scope": "完整读取固定 MR 三文件、公开 NSA source937行、registry549行、test893行、数学helper和根MIT；逐文件原生收录并完整回读，人工核对计算、参数、计时/失败路径、原测试参考和容差；未机器核验全部差异、未执行测试或构建",
+    "source_scope": "保留 MR kernel及默认exp/log、显式constexpr和int32偏移，不追加公开int64/heuristics/autotune/host wrapper；BK覆盖K，无K分块循环，BV重复写lse不是无竞争证明，空选择分母0未修复",
+    "benchmark_provenance_scope": "前两shape参数匹配registry，第三项仅匹配test的shape参数；dtype/scale/seed及输入幅度不同，BV本地sweep不等于公开设备分支或完整autotune，192单元是静态推导而非执行验证",
+    "benchmark_scope": "单kernel直接launch，闭包外准备，原timer/低采样字段/失败跳过/无finally关闭/退出码保留但不用于独立CI成功协议；非完整NSA/dispatch/模型测量",
+    "test_scope": "原14项、三个CUDA skipif、sys.exit入口和原容差保留；独立dense FP32参考及validity mask、五BV同kernel比较和一项BK差异检查，删除错误公开容差与历史设备结果，不扩大覆盖或保证CPU导入",
+    "ci_accepted": false
+  },
+  "verified_triton_kernels_comparison": {
+    "repository": "triton-lang/triton",
+    "commit": "a1afb13b3be67593717bad636d18d5ac70ecd857",
+    "historical_extraction_sha_claimed": false,
+    "instances": [
+      "masked_compaction_triton_triton_kernels",
+      "topk_backward_triton_triton_kernels"
+    ],
+    "license_path": "LICENSE",
+    "license_blob_sha": "1d0238e86b1b43e123c9eb136eb0b2c0e1658d63",
+    "license_file": "licenses/Triton-Tutorial-MIT.txt",
+    "license_scope": "完整读取本公开固定提交真实根MIT，与已存tutorial完整许可一致，复用全文；具体版权不归为内部新增作者，不冒称私有7d55根已直接核验。715与用户已授权九例正文收录，历史根缺口不再是sourcegate",
+    "path_ancestor_trees": {
+      "root": "c24383b5c83f9ed26b02a2c5529e8db8920a063d",
+      "python": "87cd98022b6d22fbbc0ee17223e8b0a789dc754f",
+      "python/triton_kernels": "f45496e10d217b9ac864766fd3cbb447a5d312db",
+      "python/triton_kernels/triton_kernels": "536fe2b1cfa9fbc79455e0c296f36161bb366a9a",
+      "python/triton_kernels/triton_kernels/compaction_details": "8f349507a81213d745a28c2b958452b335b5bab7",
+      "python/triton_kernels/triton_kernels/topk_details": "4140e2e4679fe8fba6917d99efc0e35a968fe93e"
+    },
+    "notice_scope": "此前完整读取所选路径的根/python/triton_kernels/内层包/两个details祖先tree，truncated=false，未见覆盖所选kernel/wrapper的额外LICENSE或NOTICE；非全仓递归无NOTICE声明，未复制公开bench/test文件",
+    "source_blob_shas": {
+      "python/triton_kernels/triton_kernels/compaction_details/_masked_compaction.py": "5a6728ceb70ef5e4c73318aff7bfcf1d575d11e5",
+      "python/triton_kernels/triton_kernels/compaction.py": "821717bab6d4e3e285c8a5d0f46e439cdee65dfc",
+      "python/triton_kernels/triton_kernels/topk_details/_topk_backward.py": "bfa5017b1b4a63a95f2a465d35cf3b275fc5f8fb",
+      "python/triton_kernels/triton_kernels/topk.py": "05dabddf66655e6d621d96804f945490181e7dd2"
+    },
+    "verification_scope": "完整读取固定MR六文件及公开两个kernel/host文件、compaction test、bench_mlp和根MIT；逐文件原生收录并立即完整回读，人工核对计算/参数/真实测量和不同失败路径/原测试参考与容差；祖先tree证据沿用此前完整回读，不声称本轮重新查询全部tree；未机器核验全部正文差异、未执行导入/测试/构建",
+    "masked_source_scope": "kernel计算正文逐行一致，wrapper为本地适配；只取整constexpr不实际padding或加mask，非2的幂K风险保留，不声称整文件字节一致",
+    "topk_source_scope": "保留本地没有active k padding/mask的kernel及本地wrapper接口；不移植公开修复，不声称原样、任意k或indices安全",
+    "masked_benchmark_provenance_scope": "前三项数值保留但改为self_chosen；新固定bench_mlp不支持旧ladder/top-three声明；第四项仅匹配公开test shape参数，fp32/随机mask不等于公开bf16/keep概率输入",
+    "topk_benchmark_provenance_scope": "五个本地self_chosen合成workload；stable argsort构造与公开topk_torch对照，不当作数值/模型或完整forward复现证据",
+    "benchmark_scope": "Masked24/Top-K30静态单元，均直接单kernel launch、输出分配在闭包外；原do_bench/舍入统计/至多一次补采/低采样不输出保留；Masked失败跳过且全部失败无显式失败退出，Top-K异常直接传播，二者关闭无finally，不用于独立CI成功协议",
+    "test_scope": "Masked7项零容差、Top-K9项1e-2原容差；完整本地wrapper，Torch参考独立于kernel；不追加skip/xfail/rerun/pytest.main，不验证CPU导入或扩大benchmark/调度覆盖",
+    "ci_accepted": false
+  },
+  "acceptance": {
+    "inventory": "all_28_instances_84_files_vendored",
+    "non_default_instances": "none_all_28_instances_accepted_for_ci",
+    "default_instances": [
+      "matmul_kernel_triton_basic",
+      "rms_norm_kernel_triton_vllm",
+      "attn_bwd_triton_basic",
+      "attn_fwd_aiu_triton_basic",
+      "attn_fwd_triton_basic",
+      "block_scale_fp4_matmul_aiu_triton_basic",
+      "block_scale_fp4_matmul_reshape_aiu_triton_basic",
+      "block_scale_fp4_matmul_triton_basic",
+      "bmm_kernel_triton_vllm",
+      "causal_conv1d_fwd_kernel_triton_sglang",
+      "chunk_fwd_kernel_h_reduction_triton_fla",
+      "chunk_local_cumsum_scalar_kernel_triton_fla",
+      "chunk_scan_fwd_kernel_triton_vllm",
+      "elementwise_mul_kernel_triton_fla",
+      "fused_add_rms_norm_forward_kernel_triton_liger",
+      "fused_moe_kernel_triton_vllm",
+      "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm",
+      "fwd_kernel_triton_sglang_extend_attention",
+      "kernel_paged_attention_2d_triton_vllm",
+      "layer_norm_backward_kernel_triton_liger",
+      "masked_compaction_triton_triton_kernels",
+      "matmul_aiu_kernel_triton_basic",
+      "matmul_kernel_descriptor_persistent_triton_basic",
+      "mean_kernel_triton_vllm",
+      "parallel_nsa_fwd_kernel_triton_fla",
+      "softmax_single_block_forward_kernel_triton_liger",
+      "topk_backward_triton_triton_kernels",
+      "triton_rope_triton_liger"
+    ],
+    "source_publication_gate": "resolved",
+    "runtime_verification": "not_executed_handoff_to_verify_712",
+    "default_gemm": "source_vendored_interface_matched_manifest_not_runtime_verified",
+    "default_rmsnorm": "source_vendored_interface_matched_manifest_not_runtime_verified",
+    "tests_or_build_executed": false,
+    "deployment": "disabled_pending_image_401_digest_deployment_service_account_shared_area_and_pilot"
+  }
+}
