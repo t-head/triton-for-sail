@@ -34,9 +34,8 @@ def PPUWS_Dialect : Dialect {
     PPU Warp Specialization Dialect.
   }];
 
-  let dependentDialects = [
-    "triton::TritonDialect",
-    "triton::gpu::TritonGPUDialect",
+  let dependentDialects = ["triton::TritonDialect",
+                           "triton::gpu::TritonGPUDialect",
   ];
 
   let useDefaultTypePrinterParser = 1;

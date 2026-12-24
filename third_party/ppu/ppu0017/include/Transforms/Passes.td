@@ -26,7 +26,8 @@
 
 include "mlir/Pass/PassBase.td"
 
-def PPUGPUWarpSpecialization : Pass<"ppugpu-warp-specialization", "mlir::ModuleOp"> {
+def PPUGPUWarpSpecialization
+    : Pass<"ppugpu-warp-specialization", "mlir::ModuleOp"> {
   let summary = "Automatic Warp specialization for PPU GPU";
 
   let description = [{
@@ -43,30 +44,28 @@ def PPUGPUWarpSpecialization : Pass<"ppugpu-warp-specialization", "mlir::ModuleO
                            "mlir::triton::TritonDialect",
                            "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::triton::ppuws::PPUWSDialect"];
-  let options = [
-    Option<"numStages", "num-stages",
-           "int32_t", /*default*/"0",
-           "number of buffers for warp specialization">,
-    Option<"dumpIntermediateSteps", "dump-intermediate-steps",
-           "bool", /*default*/"false",
-           "Dump intermediate steps">
-  ];
+  let options = [Option<"numStages", "num-stages", "int32_t", /*default*/ "0",
+                        "number of buffers for warp specialization">,
+                 Option<"dumpIntermediateSteps", "dump-intermediate-steps",
+                        "bool", /*default*/ "false",
+                        "Dump intermediate steps">];
 }
 
-def PPUGPUTestWSTaskPartition : Pass<"ppugpu-test-ws-task-partition", "mlir::ModuleOp"> {
+def PPUGPUTestWSTaskPartition
+    : Pass<"ppugpu-test-ws-task-partition", "mlir::ModuleOp"> {
   let summary = "test warp specialization task partition";
 
-  let description = "This pass computes a warp schedule partition by annoating anchor operations with async task ids";
+  let description = "This pass computes a warp schedule partition by annoating "
+                    "anchor operations with async task ids";
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect"];
-  let options = [
-    Option<"numWarpGroups", "num-warp-groups",
-           "int32_t", /*default*/"0",
-           "number of warp groups for warp specialization">
-  ];
+  let options = [Option<"numWarpGroups", "num-warp-groups", "int32_t",
+                        /*default*/ "0",
+                        "number of warp groups for warp specialization">];
 }
 
-def PPUGPUTestWSTaskIdPropagate : Pass<"ppugpu-test-taskid-propagate", "mlir::ModuleOp"> {
+def PPUGPUTestWSTaskIdPropagate
+    : Pass<"ppugpu-test-taskid-propagate", "mlir::ModuleOp"> {
   let summary = "test warp specialization task id propagation";
 
   let description = [{
@@ -77,46 +76,43 @@ def PPUGPUTestWSTaskIdPropagate : Pass<"ppugpu-test-taskid-propagate", "mlir::Mo
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect"];
 
-  let options = [
-    Option<"numWarpGroups", "num-warp-groups",
-           "int32_t", /*default*/"0",
-           "number of warp groups for warp specialization">
-  ];
+  let options = [Option<"numWarpGroups", "num-warp-groups", "int32_t",
+                        /*default*/ "0",
+                        "number of warp groups for warp specialization">];
 }
 
-def PPUGPUTestWSDataPartition : Pass<"ppugpu-test-ws-data-partition", "mlir::ModuleOp"> {
+def PPUGPUTestWSDataPartition
+    : Pass<"ppugpu-test-ws-data-partition", "mlir::ModuleOp"> {
   let summary = "test warp specialization data partition";
 
-  let description = "This pass partitions operations into multiple suboperations which operate on smaller data shapes";
+  let description = "This pass partitions operations into multiple "
+                    "suboperations which operate on smaller data shapes";
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect"];
-  let options = [
-    Option<"numWarpGroups", "num-warp-groups",
-           "int32_t", /*default*/"0",
-           "number of warp groups for warp specialization">
-  ];
+  let options = [Option<"numWarpGroups", "num-warp-groups", "int32_t",
+                        /*default*/ "0",
+                        "number of warp groups for warp specialization">];
 }
 
-def PPUGPUTestWSCodePartition: Pass<"ppugpu-test-ws-code-partition", "mlir::ModuleOp"> {
+def PPUGPUTestWSCodePartition
+    : Pass<"ppugpu-test-ws-code-partition", "mlir::ModuleOp"> {
   let summary = "test warp specialization code partition";
 
-  let description = "This pass generates warp specialized code baed on task id attributes.";
+  let description =
+      "This pass generates warp specialized code baed on task id attributes.";
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::TritonDialect",
                            "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::triton::ppuws::PPUWSDialect"];
-  let options = [
-    Option<"numBuffers", "num-buffers",
-           "int32_t", /*default*/"0",
-           "number of buffering for producer-consumer">,
-    Option<"numWarpGroups", "num-warp-groups",
-           "int32_t", /*default*/"0",
-           "number of warp groups for warp specialization">,
-    Option<"requestedRegisters", "requested-registers",
-           "int32_t", /*default*/"232",
-           "number of register requested for computation group">
-  ];
+  let options = [Option<"numBuffers", "num-buffers", "int32_t", /*default*/ "0",
+                        "number of buffering for producer-consumer">,
+                 Option<"numWarpGroups", "num-warp-groups", "int32_t",
+                        /*default*/ "0",
+                        "number of warp groups for warp specialization">,
+                 Option<"requestedRegisters", "requested-registers", "int32_t",
+                        /*default*/ "232",
+                        "number of register requested for computation group">];
 }
 
 #endif // PPU_TRANSFORMS_PASSES

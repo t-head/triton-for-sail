@@ -42,24 +42,22 @@ include "TritonPPUGPUDialect.td"
 include "TritonPPUGPUAttrDefs.td"
 include "TritonPPUGPUOpInterfaces.td"
 
-
-class TT_PPUGPU_Op<string mnemonic, list<Trait> traits = []> :
-    Op<TritonPPUGPU_Dialect, mnemonic, !listconcat(traits, [])>;
+class TT_PPUGPU_Op<string mnemonic, list<Trait> traits = []>
+    : Op<TritonPPUGPU_Dialect, mnemonic, !listconcat(traits, [])>;
 
 // Barrier/TMA ops use the same layout verification as the reference; existing
 // AIU/MMA ops keep their current traits.
-class TT_PPUGPU_TMA_Op<string mnemonic, list<Trait> traits = []> :
-    TT_PPUGPU_Op<mnemonic, !listconcat(traits, [VerifyTensorLayoutsTrait])>;
+class TT_PPUGPU_TMA_Op<string mnemonic, list<Trait> traits = []>
+    : TT_PPUGPU_Op<mnemonic, !listconcat(traits, [VerifyTensorLayoutsTrait])>;
 
 //
 // Interfaces
 //
 def GlobalMemory : Resource<"::mlir::triton::GlobalMemory">;
 
-
-def AsyncAIUCopyGlobalToLocalOp : TT_PPUGPU_Op<"async_aiu_copy_global_to_local", [
-  SameVariadicOperandSize
-]> {
+def AsyncAIUCopyGlobalToLocalOp
+    : TT_PPUGPU_Op<
+          "async_aiu_copy_global_to_local", [SameVariadicOperandSize]> {
   let summary = "copy data from global memory to local memory asynchronously";
 
   let description = [{
@@ -69,16 +67,14 @@ def AsyncAIUCopyGlobalToLocalOp : TT_PPUGPU_Op<"async_aiu_copy_global_to_local",
     operands are the same as tt.load.
   }];
 
-  let arguments = (ins
-    Arg<TT_PtrType, "", [MemRead<GlobalMemory>]>:$src,
-    Variadic<I32>:$coord,
-    Variadic<I64>:$shape,
-    Variadic<I64>:$strides,
-    Arg<TTG_MemDescType, "", GenericSharedWrite>:$result,
-    DefaultValuedAttr<TT_CacheModifierAttr, "triton::CacheModifier::NONE">:$cache,
-    DefaultValuedAttr<TT_EvictionPolicyAttr, "triton::EvictionPolicy::NORMAL">:$evict,
-    DefaultValuedAttr<BoolAttr, "false">:$isVolatile
-  );
+  let arguments = (ins Arg<TT_PtrType, "", [MemRead<GlobalMemory>]>:$src,
+      Variadic<I32>:$coord, Variadic<I64>:$shape, Variadic<I64>:$strides,
+      Arg<TTG_MemDescType, "", GenericSharedWrite>:$result,
+      DefaultValuedAttr<TT_CacheModifierAttr,
+                        "triton::CacheModifier::NONE">:$cache,
+      DefaultValuedAttr<TT_EvictionPolicyAttr,
+                        "triton::EvictionPolicy::NORMAL">:$evict,
+      DefaultValuedAttr<BoolAttr, "false">:$isVolatile);
 
   let results = (outs TTG_AsyncToken:$token);
 
@@ -128,27 +124,25 @@ def TTPG_ClusterBarrierOp : TT_PPUGPU_Op<"cluster_barrier", []> {
 //
 // WarpGroupDot Op
 //
-def TTPG_WarpGroupDotOp : TT_PPUGPU_Op<"warp_group_dot", [
-  DeclareOpInterfaceMethods<InferTypeOpInterface>,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
-  DeclareOpInterfaceMethods<DotOpInterface>,
-  TypesMatchWith<"result's type matches accumulator's type", "d", "c", "$_self">
-]> {
+def TTPG_WarpGroupDotOp
+    : TT_PPUGPU_Op<"warp_group_dot",
+                   [DeclareOpInterfaceMethods<InferTypeOpInterface>,
+                    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
+                    DeclareOpInterfaceMethods<DotOpInterface>,
+                    TypesMatchWith<"result's type matches accumulator's type",
+                                   "d", "c", "$_self">]> {
   let summary = "warp group dot";
 
   let description = [{
     $d = matrix_multiply($a, $b) + $c. For docs on InputPrecisionAttr, see TT_DotOp
   }];
 
-  let arguments = (ins
-    TTG_TensorOrMemDesc:$a,
-    TTG_MemDescType:$b,
-    TT_FpIntTensor:$c,
-    Optional<I1>:$useC,
-    DefaultValuedAttr<TT_InputPrecisionAttr, "::mlir::triton::InputPrecision::IEEE">:$inputPrecision,
-    DefaultValuedAttr<I32Attr, "0">:$maxNumImpreciseAcc,
-    DefaultValuedAttr<BoolAttr, "false">:$isAsync
-  );
+  let arguments = (ins TTG_TensorOrMemDesc:$a, TTG_MemDescType:$b,
+      TT_FpIntTensor:$c, Optional<I1>:$useC,
+      DefaultValuedAttr<TT_InputPrecisionAttr,
+                        "::mlir::triton::InputPrecision::IEEE">:$inputPrecision,
+      DefaultValuedAttr<I32Attr, "0">:$maxNumImpreciseAcc,
+      DefaultValuedAttr<BoolAttr, "false">:$isAsync);
 
   let results = (outs TT_FpIntTensor:$d);
 
@@ -164,17 +158,17 @@ def TTPG_WarpGroupDotOp : TT_PPUGPU_Op<"warp_group_dot", [
   let hasVerifier = 1;
 }
 
-
 //
 // WarpGroupDotScaled Op
 //
-def TTPG_WarpGroupDotScaledOp : TT_PPUGPU_Op<"warp_group_dot_scaled", [
-  DeclareOpInterfaceMethods<InferTypeOpInterface>,
-  DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
-  DeclareOpInterfaceMethods<DotOpInterface, ["verifyDims"]>,
-  TypesMatchWith<"result's type matches accumulator's type", "d", "c", "$_self">,
-  AttrSizedOperandSegments
-]> {
+def TTPG_WarpGroupDotScaledOp
+    : TT_PPUGPU_Op<"warp_group_dot_scaled",
+                   [DeclareOpInterfaceMethods<InferTypeOpInterface>,
+                    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
+                    DeclareOpInterfaceMethods<DotOpInterface, ["verifyDims"]>,
+                    TypesMatchWith<"result's type matches accumulator's type",
+                                   "d", "c", "$_self">,
+                    AttrSizedOperandSegments]> {
   let summary = "warp group scaled dot";
 
   let description = [{
@@ -183,18 +177,12 @@ def TTPG_WarpGroupDotScaledOp : TT_PPUGPU_Op<"warp_group_dot_scaled", [
     This op assumes WGMMA hardware supports block-scaled operations natively.
   }];
 
-  let arguments = (ins
-    TTG_MemDescType:$a,
-    TTG_MemDescType:$b,
-    TT_FpIntTensor:$c,
-    Optional<RankedTensorOf<[TT_Float, I8]>>:$a_scale,
-    Optional<RankedTensorOf<[TT_Float, I8]>>:$b_scale,
-    TT_ScaleDotElemTypeAttr:$a_type,
-    TT_ScaleDotElemTypeAttr:$b_type,
-    Optional<I1>:$useC,
-    DefaultValuedAttr<I32Attr, "0">:$maxNumImpreciseAcc,
-    DefaultValuedAttr<BoolAttr, "false">:$isAsync
-  );
+  let arguments = (ins TTG_MemDescType:$a, TTG_MemDescType:$b,
+      TT_FpIntTensor:$c, Optional<RankedTensorOf<[TT_Float, I8]>>:$a_scale,
+      Optional<RankedTensorOf<[TT_Float, I8]>>:$b_scale,
+      TT_ScaleDotElemTypeAttr:$a_type, TT_ScaleDotElemTypeAttr:$b_type,
+      Optional<I1>:$useC, DefaultValuedAttr<I32Attr, "0">:$maxNumImpreciseAcc,
+      DefaultValuedAttr<BoolAttr, "false">:$isAsync);
 
   let results = (outs TT_FpIntTensor:$d);
 
@@ -212,10 +200,13 @@ def TTPG_WarpGroupDotScaledOp : TT_PPUGPU_Op<"warp_group_dot_scaled", [
   let hasVerifier = 1;
 }
 
-def TTPG_WarpGroupDotWaitOp : TT_PPUGPU_Op<"warp_group_dot_wait", [DeclareOpInterfaceMethods<InferTypeOpInterface>,
-                                                              AllTypesMatch<["inputs", "outputs"]>]> {
+def TTPG_WarpGroupDotWaitOp
+    : TT_PPUGPU_Op<"warp_group_dot_wait",
+                   [DeclareOpInterfaceMethods<InferTypeOpInterface>,
+                    AllTypesMatch<["inputs", "outputs"]>]> {
   let summary = "warp group dot wait";
-  let arguments = (ins Variadic<TTG_TensorOrMemDesc>:$inputs, I32Attr:$pendings, UnitAttr:$warpGroupLocal);
+  let arguments = (ins Variadic<TTG_TensorOrMemDesc>:$inputs, I32Attr:$pendings,
+      UnitAttr:$warpGroupLocal);
   let results = (outs Variadic<TTG_TensorOrMemDesc>:$outputs);
   let description = [{
     Waits until there are $pendings or fewer outstanding async dot operations.
@@ -234,8 +225,10 @@ def TTPG_WarpGroupDotWaitOp : TT_PPUGPU_Op<"warp_group_dot_wait", [DeclareOpInte
   let hasVerifier = 1;
 }
 
-def TTPG_InitBarrierOp : TT_PPUGPU_TMA_Op<"init_barrier", [
-    DeclareOpInterfaceMethods<MBarrierOpInterface, ["getBarrier"]>]> {
+def TTPG_InitBarrierOp
+    : TT_PPUGPU_TMA_Op<
+          "init_barrier", [DeclareOpInterfaceMethods<
+                              MBarrierOpInterface, ["getBarrier"]>]> {
   let summary = "Initialize a barrier in the given shared memory allocation.";
 
   let description = [{
@@ -246,16 +239,17 @@ def TTPG_InitBarrierOp : TT_PPUGPU_TMA_Op<"init_barrier", [
       This lowers to PTX mbarrier.init.shared::cta.b64.
   }];
 
-  let arguments = (ins
-    Arg<TTG_MemDescType, "", GenericSharedWrite>:$alloc,
-    I32Attr:$count
-  );
-  let assemblyFormat = "$alloc `,` $count attr-dict `:` qualified(type($alloc))";
+  let arguments = (ins Arg<TTG_MemDescType, "", GenericSharedWrite>:$alloc,
+      I32Attr:$count);
+  let assemblyFormat =
+      "$alloc `,` $count attr-dict `:` qualified(type($alloc))";
   let hasVerifier = 1;
 }
 
-def TTPG_InvalBarrierOp : TT_PPUGPU_TMA_Op<"inval_barrier", [
-    DeclareOpInterfaceMethods<MBarrierOpInterface, ["getBarrier"]>]> {
+def TTPG_InvalBarrierOp
+    : TT_PPUGPU_TMA_Op<
+          "inval_barrier", [DeclareOpInterfaceMethods<
+                               MBarrierOpInterface, ["getBarrier"]>]> {
   let summary = "Invalidate a barrier allocation.";
 
   let description = [{
@@ -268,9 +262,11 @@ def TTPG_InvalBarrierOp : TT_PPUGPU_TMA_Op<"inval_barrier", [
   let assemblyFormat = "$alloc attr-dict `:` qualified(type($alloc))";
 }
 
-def TTPG_BarrierExpectOp : TT_PPUGPU_TMA_Op<"barrier_expect", [
-    DeclareOpInterfaceMethods<MBarrierOpInterface, ["getBarrier"]>,
-    DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
+def TTPG_BarrierExpectOp
+    : TT_PPUGPU_TMA_Op<
+          "barrier_expect",
+          [DeclareOpInterfaceMethods<MBarrierOpInterface, ["getBarrier"]>,
+           DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
   let summary = "Signal a barrier of an expected number of bytes to be copied.";
 
   let description = [{
@@ -279,21 +275,20 @@ def TTPG_BarrierExpectOp : TT_PPUGPU_TMA_Op<"barrier_expect", [
   }];
 
   let hasVerifier = 1;
-  let arguments = (ins
-    Arg<TTG_MemDescType, "", BarrierSharedWrite>:$alloc,
-    I32Attr:$size,
-    I1:$pred
-  );
+  let arguments = (ins Arg<TTG_MemDescType, "", BarrierSharedWrite>:$alloc,
+      I32Attr:$size, I1:$pred);
 
   let assemblyFormat = [{
     $alloc `,` $size attr-dict `,` $pred `:` qualified(type($alloc))
   }];
 }
 
-def TTPG_WaitBarrierOp : TT_PPUGPU_TMA_Op<"wait_barrier", [
-    AttrSizedOperandSegments,
-    DeclareOpInterfaceMethods<MBarrierOpInterface, ["getBarrier"]>,
-    DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
+def TTPG_WaitBarrierOp
+    : TT_PPUGPU_TMA_Op<
+          "wait_barrier", [AttrSizedOperandSegments,
+                           DeclareOpInterfaceMethods<
+                               MBarrierOpInterface, ["getBarrier"]>,
+                           DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
   let summary = "wait until the mbarrier phase completes.";
 
   let description = [{
@@ -307,24 +302,17 @@ def TTPG_WaitBarrierOp : TT_PPUGPU_TMA_Op<"wait_barrier", [
     dependencies may be accessed until the barrier completes.
   }];
 
-  let arguments = (ins
-    Arg<TTG_MemDescType, "", BarrierSharedReadWrite>:$alloc,
-    I32:$phase,
-    Optional<I1>:$pred,
-    Variadic<TTG_MemDescType>:$deps
-  );
+  let arguments = (ins Arg<TTG_MemDescType, "", BarrierSharedReadWrite>:$alloc,
+      I32:$phase, Optional<I1>:$pred, Variadic<TTG_MemDescType>:$deps);
 
-  let builders = [
-    OpBuilder<(ins "Value":$alloc, "Value":$phase),
-    [{
+  let builders =
+      [OpBuilder<(ins "Value":$alloc, "Value":$phase), [{
     build($_builder, $_state, alloc, phase, /*pred=*/static_cast<mlir::Value>(nullptr), /*deps=*/{});
     }]>,
-    OpBuilder<(ins "Value":$alloc, "Value":$phase, "Value":$pred),
-    [{
+       OpBuilder<(ins "Value":$alloc, "Value":$phase, "Value":$pred), [{
     build($_builder, $_state, alloc, phase, pred, /*deps=*/{});
     }]>,
-    OpBuilder<(ins "Value":$alloc, "Value":$phase, "ValueRange":$deps),
-    [{
+       OpBuilder<(ins "Value":$alloc, "Value":$phase, "ValueRange":$deps), [{
     build($_builder, $_state, alloc, phase, /*pred=*/static_cast<mlir::Value>(nullptr), deps);
     }]>,
   ];
@@ -336,9 +324,11 @@ def TTPG_WaitBarrierOp : TT_PPUGPU_TMA_Op<"wait_barrier", [
   let hasVerifier = 1;
 }
 
-def TTPG_ArriveBarrierOp : TT_PPUGPU_TMA_Op<"arrive_barrier", [
-    DeclareOpInterfaceMethods<MBarrierOpInterface, ["getBarrier"]>,
-    DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
+def TTPG_ArriveBarrierOp
+    : TT_PPUGPU_TMA_Op<
+          "arrive_barrier",
+          [DeclareOpInterfaceMethods<MBarrierOpInterface, ["getBarrier"]>,
+           DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
   let summary = "perform the arrive operation on an mbarrier";
   let description = [{
     The `ttpg.arrive_barrier` operation performs the "arrive" operation on an
@@ -356,41 +346,37 @@ def TTPG_ArriveBarrierOp : TT_PPUGPU_TMA_Op<"arrive_barrier", [
     ```
   }];
 
-  let arguments = (ins
-    Arg<TTG_MemDescType, "", BarrierSharedReadWrite>:$alloc,
-    I32Attr:$count,
-    Optional<I1>:$pred
-  );
+  let arguments = (ins Arg<TTG_MemDescType, "", BarrierSharedReadWrite>:$alloc,
+      I32Attr:$count, Optional<I1>:$pred);
 
   let assemblyFormat = [{
     $alloc `,` $count (`,` $pred^)? attr-dict `:` qualified(type($alloc))
   }];
 
-  let builders = [
-    OpBuilder<(ins "Value":$alloc, "uint32_t":$count), [{
+  let builders = [OpBuilder<(ins "Value":$alloc, "uint32_t":$count), [{
       return build($_builder, $_state, alloc, count, /*pred=*/Value());
-    }]>
-  ];
+    }]>];
 
   let hasVerifier = 1;
 }
 
-def TTPG_AsyncCopyMbarrierArriveOp : TT_PPUGPU_TMA_Op<"async_copy_mbarrier_arrive", [
-    DeclareOpInterfaceMethods<MBarrierOpInterface>]> {
-  let summary = "arrive on mbarrier once all previously issued copies are completed";
-  let arguments = (ins
-    Arg<TTG_MemDescType, "", BarrierSharedWrite>:$barrier,
-    UnitAttr:$noIncrement
-  );
+def TTPG_AsyncCopyMbarrierArriveOp
+    : TT_PPUGPU_TMA_Op<"async_copy_mbarrier_arrive",
+                       [DeclareOpInterfaceMethods<MBarrierOpInterface>]> {
+  let summary =
+      "arrive on mbarrier once all previously issued copies are completed";
+  let arguments = (ins Arg<TTG_MemDescType, "", BarrierSharedWrite>:$barrier,
+      UnitAttr:$noIncrement);
   let assemblyFormat = "$barrier attr-dict `:` qualified(type($barrier))";
 }
 
-
-def TTPG_AsyncTMACopyGlobalToLocalOp : TT_PPUGPU_TMA_Op<"async_tma_copy_global_to_local", [
-    TMALoadLikeOpInterface,
-    DeclareOpInterfaceMethods<MBarrierOpInterface>,
-    DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
-  let summary = "copy data based on descriptor from global memory to local memory asynchronously";
+def TTPG_AsyncTMACopyGlobalToLocalOp
+    : TT_PPUGPU_TMA_Op<"async_tma_copy_global_to_local",
+                       [TMALoadLikeOpInterface,
+                        DeclareOpInterfaceMethods<MBarrierOpInterface>,
+                        DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
+  let summary = "copy data based on descriptor from global memory to local "
+                "memory asynchronously";
 
   let description = [{
     This operation copies data from global memory to local memory
@@ -401,16 +387,16 @@ def TTPG_AsyncTMACopyGlobalToLocalOp : TT_PPUGPU_TMA_Op<"async_tma_copy_global_t
   }];
 
   let hasVerifier = 1;
-  let arguments = (ins
-    Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>]>:$desc,
-    Variadic<I32>:$coord,
-    Arg<TTG_MemDescType, "", BarrierSharedWrite>:$barrier,
-    Arg<TTG_MemDescType, "", AsyncSharedWrite>:$result,
-    I1:$pred,
-    DefaultValuedAttr<TT_CacheModifierAttr, "triton::CacheModifier::NONE">:$cache,
-    DefaultValuedAttr<TT_EvictionPolicyAttr, "triton::EvictionPolicy::NORMAL">:$evict,
-    DefaultValuedAttr<BoolAttr, "false">:$isVolatile
-  );
+  let arguments =
+      (ins Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>]>:$desc,
+          Variadic<I32>:$coord,
+          Arg<TTG_MemDescType, "", BarrierSharedWrite>:$barrier,
+          Arg<TTG_MemDescType, "", AsyncSharedWrite>:$result, I1:$pred,
+          DefaultValuedAttr<TT_CacheModifierAttr,
+                            "triton::CacheModifier::NONE">:$cache,
+          DefaultValuedAttr<TT_EvictionPolicyAttr,
+                            "triton::EvictionPolicy::NORMAL">:$evict,
+          DefaultValuedAttr<BoolAttr, "false">:$isVolatile);
 
   let assemblyFormat = [{
     $desc `[` $coord `]` $result `,` $barrier `,` $pred
@@ -419,9 +405,11 @@ def TTPG_AsyncTMACopyGlobalToLocalOp : TT_PPUGPU_TMA_Op<"async_tma_copy_global_t
   }];
 }
 
-def TTPG_AsyncTMACopyLocalToGlobalOp : TT_PPUGPU_TMA_Op<"async_tma_copy_local_to_global", [
-    DeclareOpInterfaceMethods<TMAOpInterface>]> {
-  let summary = "copy data based on descriptor from local memory to global memory asynchronously";
+def TTPG_AsyncTMACopyLocalToGlobalOp
+    : TT_PPUGPU_TMA_Op<"async_tma_copy_local_to_global",
+                       [DeclareOpInterfaceMethods<TMAOpInterface>]> {
+  let summary = "copy data based on descriptor from local memory to global "
+                "memory asynchronously";
 
   let description = [{
     This operation copies data from local memory to global memory
@@ -431,11 +419,10 @@ def TTPG_AsyncTMACopyLocalToGlobalOp : TT_PPUGPU_TMA_Op<"async_tma_copy_local_to
     by `desc`.
   }];
 
-  let arguments = (ins
-    Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>:$desc,
-    Variadic<I32>:$coord,
-    Arg<TTG_MemDescType, "", AsyncSharedRead>:$src
-  );
+  let arguments =
+      (ins Arg<TT_TensorDescType,
+               "", [MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>:$desc,
+          Variadic<I32>:$coord, Arg<TTG_MemDescType, "", AsyncSharedRead>:$src);
 
   let assemblyFormat = [{
     $desc `[` $coord `]` $src
@@ -443,9 +430,11 @@ def TTPG_AsyncTMACopyLocalToGlobalOp : TT_PPUGPU_TMA_Op<"async_tma_copy_local_to
   }];
 }
 
-def TTPG_AsyncTMAReduceOp : TT_PPUGPU_TMA_Op<"async_tma_reduce", [
-    DeclareOpInterfaceMethods<TMAOpInterface>,
-    MemoryEffects<[MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>]> {
+def TTPG_AsyncTMAReduceOp
+    : TT_PPUGPU_TMA_Op<
+          "async_tma_reduce", [DeclareOpInterfaceMethods<TMAOpInterface>,
+                               MemoryEffects<[MemRead<GlobalMemory>,
+                                              MemWrite<GlobalMemory>]>]> {
   let summary = "reduce result in gmem based on a TMA descriptor";
 
   let description = [{
@@ -455,12 +444,10 @@ def TTPG_AsyncTMAReduceOp : TT_PPUGPU_TMA_Op<"async_tma_reduce", [
     semantics are implied.
   }];
 
-  let arguments = (ins
-    TT_DescriptorReduceKindAttr:$kind,
-    Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>:$desc,
-    Variadic<I32>:$coord,
-    Arg<TTG_MemDescType, "", AsyncSharedRead>:$src
-  );
+  let arguments = (ins TT_DescriptorReduceKindAttr:$kind,
+      Arg<TT_TensorDescType,
+          "", [MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>:$desc,
+      Variadic<I32>:$coord, Arg<TTG_MemDescType, "", AsyncSharedRead>:$src);
 
   let assemblyFormat = [{
     $kind `,` $desc `[` $coord `]` $src
@@ -473,11 +460,13 @@ def TTPG_AsyncTMAReduceOp : TT_PPUGPU_TMA_Op<"async_tma_reduce", [
   let hasVerifier = 1;
 }
 
-def TTPG_AsyncTMAGatherOp : TT_PPUGPU_TMA_Op<"async_tma_gather", [
-    TMALoadLikeOpInterface,
-    DeclareOpInterfaceMethods<MBarrierOpInterface>,
-    DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
-  let summary = "gather data based on descriptor from global memory to local memory asynchronously";
+def TTPG_AsyncTMAGatherOp
+    : TT_PPUGPU_TMA_Op<"async_tma_gather",
+                       [TMALoadLikeOpInterface,
+                        DeclareOpInterfaceMethods<MBarrierOpInterface>,
+                        DeclareOpInterfaceMethods<PredicatedOpInterface>]> {
+  let summary = "gather data based on descriptor from global memory to local "
+                "memory asynchronously";
 
   let description = [{
     This operation gathers multiple rows of data from global memory matrix to
@@ -485,14 +474,11 @@ def TTPG_AsyncTMAGatherOp : TT_PPUGPU_TMA_Op<"async_tma_gather", [
     async_tma_copy_global_to_local except that each row is indexed independently.
   }];
 
-  let arguments = (ins
-    Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>]>:$desc,
-    RankedTensorOf<[I32]>:$x_offsets,
-    I32:$y_offset,
-    Arg<TTG_MemDescType, "", BarrierSharedWrite>:$barrier,
-    Arg<TTG_MemDescType, "", AsyncSharedWrite>:$result,
-    I1:$pred
-  );
+  let arguments =
+      (ins Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>]>:$desc,
+          RankedTensorOf<[I32]>:$x_offsets, I32:$y_offset,
+          Arg<TTG_MemDescType, "", BarrierSharedWrite>:$barrier,
+          Arg<TTG_MemDescType, "", AsyncSharedWrite>:$result, I1:$pred);
 
   let assemblyFormat = [{
     $desc `[` $x_offsets `,` $y_offset `]` $result `,` $barrier `,` $pred
@@ -502,9 +488,11 @@ def TTPG_AsyncTMAGatherOp : TT_PPUGPU_TMA_Op<"async_tma_gather", [
   let hasVerifier = 1;
 }
 
-def TTPG_AsyncTMAScatterOp : TT_PPUGPU_TMA_Op<"async_tma_scatter", [
-    DeclareOpInterfaceMethods<TMAOpInterface>]> {
-  let summary = "scatter data from local memory into global memory based on a descriptor asynchronously";
+def TTPG_AsyncTMAScatterOp
+    : TT_PPUGPU_TMA_Op<
+          "async_tma_scatter", [DeclareOpInterfaceMethods<TMAOpInterface>]> {
+  let summary = "scatter data from local memory into global memory based on a "
+                "descriptor asynchronously";
 
   let description = [{
     The `ttpg.async_tma_scatter` operation scatters multiple separately-indexed
@@ -514,12 +502,11 @@ def TTPG_AsyncTMAScatterOp : TT_PPUGPU_TMA_Op<"async_tma_scatter", [
     memory at a given `y` offset.
   }];
 
-  let arguments = (ins
-    Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>:$desc,
-    RankedTensorOf<[I32]>:$x_offsets,
-    I32:$y_offset,
-    Arg<TTG_MemDescType, "", AsyncSharedRead>:$src
-  );
+  let arguments =
+      (ins Arg<TT_TensorDescType,
+               "", [MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>:$desc,
+          RankedTensorOf<[I32]>:$x_offsets, I32:$y_offset,
+          Arg<TTG_MemDescType, "", AsyncSharedRead>:$src);
 
   let assemblyFormat = [{
     $desc `[` $x_offsets `,` $y_offset `]` $src
@@ -529,7 +516,8 @@ def TTPG_AsyncTMAScatterOp : TT_PPUGPU_TMA_Op<"async_tma_scatter", [
   let hasVerifier = 1;
 }
 
-def TTPG_TMAStoreWaitOp : TT_PPUGPU_TMA_Op<"async_tma_store_wait", [MemWaitOpTrait]> {
+def TTPG_TMAStoreWaitOp
+    : TT_PPUGPU_TMA_Op<"async_tma_store_wait", [MemWaitOpTrait]> {
   let summary = "wait for pending TMA store operations.";
   let arguments = (ins I32Attr:$pendings, UnitAttr:$read_only);
   let description = [{
@@ -538,17 +526,16 @@ def TTPG_TMAStoreWaitOp : TT_PPUGPU_TMA_Op<"async_tma_store_wait", [MemWaitOpTra
     needed before shared memory can be written to again.
   }];
 
-  let builders = [
-    OpBuilder<(ins "int32_t":$pendings), [{
+  let builders = [OpBuilder<(ins "int32_t":$pendings), [{
       build($_builder, $_state, pendings, /*read_only=*/false);
-    }]>
-  ];
+    }]>];
   let assemblyFormat = "attr-dict";
 }
 
-
-def TTPG_ReinterpretTensorDescOp : TT_PPUGPU_TMA_Op<"reinterpret_tensor_descriptor", [Pure]> {
-  let summary = "reinterpret a raw PPU TMA descriptor pointer as a typed tensor descriptor";
+def TTPG_ReinterpretTensorDescOp
+    : TT_PPUGPU_TMA_Op<"reinterpret_tensor_descriptor", [Pure]> {
+  let summary = "reinterpret a raw PPU TMA descriptor pointer as a typed "
+                "tensor descriptor";
   let arguments = (ins TT_Ptr:$rawDesc);
   let results = (outs TT_TensorDescType:$result);
   let assemblyFormat = [{
@@ -556,23 +543,20 @@ def TTPG_ReinterpretTensorDescOp : TT_PPUGPU_TMA_Op<"reinterpret_tensor_descript
   }];
 }
 
-def TTPG_TensormapCreateOp : TT_PPUGPU_TMA_Op<"tensormap_create", [
-  MemoryEffects<[MemRead<GlobalMemory>, MemWrite<GlobalMemory>]>,
-  AttrSizedOperandSegments
-]> {
+def TTPG_TensormapCreateOp
+    : TT_PPUGPU_TMA_Op<
+          "tensormap_create", [MemoryEffects<[MemRead<GlobalMemory>,
+                                              MemWrite<GlobalMemory>]>,
+                               AttrSizedOperandSegments]> {
   let summary = "create a PPU TMA descriptor on device";
-  let arguments = (ins
-    TT_PtrType:$desc_ptr,
-    TT_PtrType:$global_address,
-    Variadic<I32>:$box_dim,
-    Variadic<I32>:$global_dim,
-    Variadic<I64>:$global_stride,
-    Variadic<I32>:$element_stride,
-    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<15>]>:$elem_type,
-    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<2>]>:$interleave_layout,
-    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<3>]>:$swizzle_mode,
-    ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<1>]>:$fill_mode
-  );
+  let arguments = (ins TT_PtrType:$desc_ptr, TT_PtrType:$global_address,
+      Variadic<I32>:$box_dim, Variadic<I32>:$global_dim,
+      Variadic<I64>:$global_stride, Variadic<I32>:$element_stride,
+      ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<15>]>:$elem_type,
+      ConfinedAttr<I32Attr, [IntNonNegative,
+                             IntMaxValue<2>]>:$interleave_layout,
+      ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<3>]>:$swizzle_mode,
+      ConfinedAttr<I32Attr, [IntNonNegative, IntMaxValue<1>]>:$fill_mode);
   let extraClassDeclaration = [{
     int32_t getRank() {
       return getBoxDim().size();
@@ -589,9 +573,9 @@ def TTPG_TensormapCreateOp : TT_PPUGPU_TMA_Op<"tensormap_create", [
   let hasVerifier = 1;
 }
 
-def TTPG_TensormapFenceproxyAcquireOp : TT_PPUGPU_TMA_Op<
-  "tensormap_fenceproxy_acquire", [MemoryEffects<[MemWrite<GlobalMemory>]>]
-> {
+def TTPG_TensormapFenceproxyAcquireOp
+    : TT_PPUGPU_TMA_Op<"tensormap_fenceproxy_acquire",
+                       [MemoryEffects<[MemWrite<GlobalMemory>]>]> {
   let summary = "acquire visibility of a PPU TMA descriptor";
   let arguments = (ins TT_PtrType:$desc_ptr);
   let assemblyFormat = "$desc_ptr attr-dict `:` qualified(type($desc_ptr))";

@@ -28,6 +28,43 @@ from triton.backends.nvidia.compiler import CUDABackend
 from triton.tools.mxfp import MXFP4Tensor, MXScaleTensor
 
 
+def test_global_collection_does_not_query_device_capability(monkeypatch):
+    queries = []
+    monkeypatch.setattr(triton._internal_testing, "is_ppu", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: queries.append(True) or (9, 0))
+    path = Path(__file__).resolve().parents[2] / "conftest.py"
+    spec = importlib.util.spec_from_file_location("global_collection_configuration", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    hook = getattr(module, "pytest_collection_modifyitems", None)
+    if hook is not None:
+        hook([])
+    assert queries == []
+
+
+@pytest.mark.parametrize(("ppu", "capability", "skipped"), [
+    (True, (8, 0), False),
+    (True, (8, 9), False),
+    (True, (9, 0), True),
+    (False, (9, 0), False),
+])
+def test_aiu_runtime_fixture_preserves_device_applicability(monkeypatch, ppu, capability, skipped):
+    queries = []
+    monkeypatch.setattr(triton._internal_testing, "is_ppu", lambda: ppu)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: queries.append(True) or capability)
+    path = Path(__file__).resolve().parents[2] / "unit" / "ppu" / "aiu" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("aiu_runtime_configuration", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert queries == []
+    if skipped:
+        with pytest.raises(pytest.skip.Exception, match="AIU tests currently support"):
+            module._skip_aiu_on_unsupported_ppu.__wrapped__()
+    else:
+        module._skip_aiu_on_unsupported_ppu.__wrapped__()
+    assert queries == ([True] if ppu else [])
+
+
 def test_compile_warmup_only_intercepts_launches():
     launches = []
 

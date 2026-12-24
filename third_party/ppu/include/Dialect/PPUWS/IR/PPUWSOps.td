@@ -26,11 +26,11 @@
 
 include "mlir/IR/OpBase.td"
 include "mlir/IR/EnumAttr.td"
-include "mlir/Interfaces/InferTypeOpInterface.td" // SameOperandsAndResultType
+include "mlir/Interfaces/InferTypeOpInterface.td"  // SameOperandsAndResultType
 include "mlir/Interfaces/ControlFlowInterfaces.td" // RegionBranchOpInterface
 include "mlir/Interfaces/DestinationStyleOpInterface.td"
-include "mlir/Interfaces/InferTypeOpInterface.td"  // SameOperandsAndResultType
-include "mlir/Interfaces/SideEffectInterfaces.td"  // Pure
+include "mlir/Interfaces/InferTypeOpInterface.td" // SameOperandsAndResultType
+include "mlir/Interfaces/SideEffectInterfaces.td" // Pure
 include "mlir/Interfaces/ViewLikeInterface.td"
 include "triton/Dialect/Triton/IR/TritonTypes.td"
 include "triton/Dialect/Triton/IR/TritonAttrDefs.td"
@@ -41,11 +41,11 @@ include "PPUWSTypes.td"
 include "PPUWSAttrDefs.td"
 include "PPUWSOpInterfaces.td"
 
-class PPUWS_Op<string mnemonic, list<Trait> traits = []> :
-    Op<PPUWS_Dialect, mnemonic, traits>;
+class PPUWS_Op<string mnemonic, list<Trait> traits = []>
+    : Op<PPUWS_Dialect, mnemonic, traits>;
 
-def PPUWS_WarpGroupOp : PPUWS_Op<"warp_group", [
-  RecursiveMemoryEffects, RecursivelySpeculatable,
+def PPUWS_WarpGroupOp
+    : PPUWS_Op<"warp_group", [RecursiveMemoryEffects, RecursivelySpeculatable,
 ]> {
   let summary = "Container Op for Warp Specialization";
   let description = [{
@@ -65,14 +65,14 @@ def PPUWS_WarpGroupOp : PPUWS_Op<"warp_group", [
   let arguments = (ins DenseI32ArrayAttr:$numWarps);
   let results = (outs Variadic<AnyType>:$results);
   let regions = (region VariadicRegion<MinSizedRegion<1>>:$partitionRegions);
-  let hasVerifier=1;
+  let hasVerifier = 1;
   let hasCustomAssemblyFormat = 1;
 }
 
-def PPUWS_WarpGroupYieldOp : PPUWS_Op<"warp_group.yield", [
-  Pure, Terminator, ReturnLike, HasParent<"WarpGroupOp">,
-  DeclareOpInterfaceMethods<RegionBranchTerminatorOpInterface>
-]> {
+def PPUWS_WarpGroupYieldOp
+    : PPUWS_Op<"warp_group.yield",
+               [Pure, Terminator, ReturnLike, HasParent<"WarpGroupOp">,
+                DeclareOpInterfaceMethods<RegionBranchTerminatorOpInterface>]> {
   let summary = "yield from the first region of `PPUws.warp_group`";
   let description = [{
     This op is equivalent to ttg.warp_yield op for ttg.warp_specialize op.
@@ -87,9 +87,9 @@ def PPUWS_WarpGroupYieldOp : PPUWS_Op<"warp_group.yield", [
   let assemblyFormat = "($values^)? attr-dict (`:` type($values)^)?";
 }
 
-def PPUWS_WarpGroupReturnOp : PPUWS_Op<"warp_group.return", [
-  Pure, Terminator, HasParent<"WarpGroupOp">
-]> {
+def PPUWS_WarpGroupReturnOp
+    : PPUWS_Op<"warp_group.return", [Pure, Terminator,
+                                     HasParent<"WarpGroupOp">]> {
   let summary = "Terminator for a warp group region";
   let description = [{
     Warp groups are expected to return values via referential modification
@@ -101,8 +101,10 @@ def PPUWS_WarpGroupReturnOp : PPUWS_Op<"warp_group.return", [
 }
 
 def PPUWS_CreateTokenOp : PPUWS_Op<"create_token"> {
-  let summary = "Create a token to be used for synchronizations in communication channels";
-  let description = [{ A token will be used by the producer and consumer to synchronize.
+  let summary = "Create a token to be used for synchronizations in "
+                "communication channels";
+  let description =
+      [{ A token will be used by the producer and consumer to synchronize.
     The producer will acquire and hold the token, until it has filled the buffers,
     and signal the waiting consumer.
     The consumer will hold the token until it has consumed the buffers,
@@ -113,14 +115,16 @@ def PPUWS_CreateTokenOp : PPUWS_Op<"create_token"> {
 
   let arguments = (ins I32Attr:$numBuffers, PPUWS_TokenLoadTypeAttr:$loadType);
 
-  let builders = [OpBuilder<(ins "uint32_t":$numBuffers, "triton::ppuws::TokenLoadType":$loadType)>];
+  let builders = [OpBuilder<(ins "uint32_t":$numBuffers,
+      "triton::ppuws::TokenLoadType":$loadType)>];
 
   let assemblyFormat = "attr-dict `:` type($result)";
 }
 
 def PPUWS_ProducerAcquireOp : PPUWS_Op<"producer_acquire"> {
   let summary = "Producer acquires a token to fill buffers";
-  let description = [{ The producer will try to acquire the token prior to filling
+  let description =
+      [{ The producer will try to acquire the token prior to filling
     the buffers. If the buffers are not ready to be filled, the producer will wait to be
     signalled by the consumer which finishes consuming the buffers and
     releases the token.
@@ -128,12 +132,14 @@ def PPUWS_ProducerAcquireOp : PPUWS_Op<"producer_acquire"> {
 
   let arguments = (ins TensorOf<[PPUWS_TokenType]>:$token, I32:$idx, I1:$phase);
 
-  let assemblyFormat = "$token `,` $idx `,` $phase attr-dict `:` type(operands)";
+  let assemblyFormat =
+      "$token `,` $idx `,` $phase attr-dict `:` type(operands)";
 }
 
 def PPUWS_ProducerCommitOp : PPUWS_Op<"producer_commit"> {
   let summary = "Producer commits the buffer changes";
-  let description = [{ The producer will release the token and signal the consumer
+  let description =
+      [{ The producer will release the token and signal the consumer
     that the buffers are ready to be consumed.
   }];
 
@@ -150,14 +156,16 @@ def PPUWS_ConsumerWaitOp : PPUWS_Op<"consumer_wait"> {
     releases the token.
   }];
 
-  let arguments = (ins TensorOf<[PPUWS_TokenType]>:$token, I32:$idx, I1: $phase);
+  let arguments = (ins TensorOf<[PPUWS_TokenType]>:$token, I32:$idx, I1:$phase);
 
-  let assemblyFormat = "$token `,` $idx `,` $phase attr-dict `:` type(operands)";
+  let assemblyFormat =
+      "$token `,` $idx `,` $phase attr-dict `:` type(operands)";
 }
 
 def PPUWS_ConsumerReleaseOp : PPUWS_Op<"consumer_release"> {
   let summary = "Consumer releases the token";
-  let description = [{ The consumer will release the token and signal the producer
+  let description =
+      [{ The consumer will release the token and signal the producer
     that the buffers are ready to be filled.
   }];
 
@@ -168,20 +176,21 @@ def PPUWS_ConsumerReleaseOp : PPUWS_Op<"consumer_release"> {
 
 def GlobalMemory : Resource<"::mlir::triton::GlobalMemory">;
 
-def PPUWS_DescriptorLoadOp : PPUWS_Op<"descriptor_load", [PPUWS_DescriptorLoadOpInterface]> {
+def PPUWS_DescriptorLoadOp
+    : PPUWS_Op<"descriptor_load", [PPUWS_DescriptorLoadOpInterface]> {
   let summary = "Load from descriptor and store into shared memory";
   let description = [{
     This op behaves exactly like the op with the same name in Triton Dialect, but the result of the load is stored into shared memory.
     The execution is still synchronous.
   }];
-  let arguments = (ins
-    Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>]>:$desc,
-    Variadic<I32>:$indices,
-    I32Attr:$txCount,
-    Arg<TTG_MemDescType, "", GenericSharedWrite>:$result,
-    DefaultValuedAttr<TT_CacheModifierAttr, "::mlir::triton::CacheModifier::NONE">:$cache,
-    DefaultValuedAttr<TT_EvictionPolicyAttr, "::mlir::triton::EvictionPolicy::NORMAL">:$evict
-  );
+  let arguments =
+      (ins Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>]>:$desc,
+          Variadic<I32>:$indices, I32Attr:$txCount,
+          Arg<TTG_MemDescType, "", GenericSharedWrite>:$result,
+          DefaultValuedAttr<TT_CacheModifierAttr,
+                            "::mlir::triton::CacheModifier::NONE">:$cache,
+          DefaultValuedAttr<TT_EvictionPolicyAttr,
+                            "::mlir::triton::EvictionPolicy::NORMAL">:$evict);
 
   let assemblyFormat = [{
     $desc `[` $indices `]` $txCount $result
@@ -193,20 +202,18 @@ def PPUWS_DescriptorLoadOp : PPUWS_Op<"descriptor_load", [PPUWS_DescriptorLoadOp
   }];
 }
 
-def PPUWS_DescriptorGatherOp : PPUWS_Op<"descriptor_gather", [PPUWS_DescriptorLoadOpInterface]> {
+def PPUWS_DescriptorGatherOp
+    : PPUWS_Op<"descriptor_gather", [PPUWS_DescriptorLoadOpInterface]> {
   let summary = "gather multiple rows from a descriptor into shared memory";
   let description = [{
     This op behaves exactly like the op with the same name in Triton Dialect, but the result of the load is stored into shared memory.
     The execution is still synchronous.
   }];
 
-  let arguments = (ins
-    Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>]>:$desc,
-    RankedTensorOf<[I32]>:$x_offsets,
-    I32:$y_offset,
-    I32Attr:$txCount,
-    Arg<TTG_MemDescType, "", GenericSharedWrite>:$result
-  );
+  let arguments =
+      (ins Arg<TT_TensorDescType, "", [MemRead<GlobalMemory>]>:$desc,
+          RankedTensorOf<[I32]>:$x_offsets, I32:$y_offset, I32Attr:$txCount,
+          Arg<TTG_MemDescType, "", GenericSharedWrite>:$result);
 
   let assemblyFormat = [{
     $desc `[` $x_offsets `,` $y_offset `]` $txCount $result

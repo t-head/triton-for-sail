@@ -38,11 +38,9 @@ def PPUWSLowerWarpGroup : Pass<"ppuws-lower-warp-group", "mlir::ModuleOp"> {
     warp groups will become isolated regions.
   }];
 
-  let dependentDialects = [
-    "mlir::triton::ppuws::PPUWSDialect",
-    "mlir::triton::TritonDialect",
-    "mlir::triton::gpu::TritonGPUDialect"
-  ];
+  let dependentDialects = ["mlir::triton::ppuws::PPUWSDialect",
+                           "mlir::triton::TritonDialect",
+                           "mlir::triton::gpu::TritonGPUDialect"];
 }
 
 #endif // PPUWS_PASSES

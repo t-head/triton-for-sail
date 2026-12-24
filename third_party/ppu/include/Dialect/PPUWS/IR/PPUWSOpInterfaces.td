@@ -26,15 +26,15 @@
 
 include "triton/Dialect/Triton/IR/TritonOpInterfaces.td"
 
-def PPUWS_DescriptorLoadOpInterface : OpInterface<"DescriptorLoadOpInterface", [TT_DescriptorOpInterface]> {
+def PPUWS_DescriptorLoadOpInterface
+    : OpInterface<"DescriptorLoadOpInterface", [TT_DescriptorOpInterface]> {
   let cppNamespace = "::mlir::triton::ppuws";
 
-  let methods = [
-    InterfaceMethod<
-      /*desc=*/"Get the transaction counts",
-      /*retType=*/"int",
-      /*methodName=*/"getTxCount",
-      /*args=*/(ins)>,
+  let methods = [InterfaceMethod<
+                     /*desc=*/"Get the transaction counts",
+                     /*retType=*/"int",
+                     /*methodName=*/"getTxCount",
+                     /*args=*/(ins)>,
   ];
 }
 

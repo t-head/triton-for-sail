@@ -29,33 +29,31 @@ include "mlir/IR/EnumAttr.td"
 include "PPUWSDialect.td"
 
 class PPUWS_Attr<string name, list<Trait> traits = [],
-                     string baseCppClass = "::mlir::Attribute">
-  : AttrDef<PPUWS_Dialect, name, traits, baseCppClass> {
-}
+                 string baseCppClass = "::mlir::Attribute">
+    : AttrDef<PPUWS_Dialect, name, traits, baseCppClass> {}
 
-def PPUWS_TypeArray : ArrayOfAttr<PPUWS_Dialect, "TypeArray", "type_array", "Type"> {}
-def PPUWS_IntArray : ArrayOfAttr<PPUWS_Dialect, "IntArray", "int_array", "int"> {}
+def PPUWS_TypeArray
+    : ArrayOfAttr<PPUWS_Dialect, "TypeArray", "type_array", "Type"> {}
+def PPUWS_IntArray
+    : ArrayOfAttr<PPUWS_Dialect, "IntArray", "int_array", "int"> {}
 
 // Type for synchronization tokens.
-def PPUWS_TokenLoadTypeAttr : I32EnumAttr<
-    "TokenLoadType", "",
-    [
-      I32EnumAttrCase<"None", 0, "none">,
-      I32EnumAttrCase<"AsyncLoadOp", 1, "asyncLoadOp">,
-      I32EnumAttrCase<"TMALoadOp", 2, "tmaLoadOp">,
-      I32EnumAttrCase<"LocalStoreOp", 3, "localStoreOp">,
-    ]>{
+def PPUWS_TokenLoadTypeAttr
+    : I32EnumAttr<"TokenLoadType", "",
+                  [I32EnumAttrCase<"None", 0, "none">,
+                   I32EnumAttrCase<"AsyncLoadOp", 1, "asyncLoadOp">,
+                   I32EnumAttrCase<"TMALoadOp", 2, "tmaLoadOp">,
+                   I32EnumAttrCase<"LocalStoreOp", 3, "localStoreOp">,
+]> {
   let cppNamespace = "::mlir::triton::ppuws";
 }
 
-def PPUWS_AsyncOpAttr: I32EnumAttr<
-  "AsyncOp", "",
-  [
-    I32EnumAttrCase<"NONE", 0, "none">,
-    I32EnumAttrCase<"TMALoad", 1, "tma_load">,
-    I32EnumAttrCase<"CpAsync", 4, "cp_async">,
-    I32EnumAttrCase<"WGMMA", 5, "wgmma">,
-  ]> {
+def PPUWS_AsyncOpAttr : I32EnumAttr<"AsyncOp", "",
+                                    [I32EnumAttrCase<"NONE", 0, "none">,
+                                     I32EnumAttrCase<"TMALoad", 1, "tma_load">,
+                                     I32EnumAttrCase<"CpAsync", 4, "cp_async">,
+                                     I32EnumAttrCase<"WGMMA", 5, "wgmma">,
+]> {
   let cppNamespace = "::mlir::triton::ppuws";
   let genSpecializedAttr = 0;
 }
@@ -64,6 +62,7 @@ def PPUWS_AsyncOpEnum : EnumAttr<PPUWS_Dialect, PPUWS_AsyncOpAttr, "async_op"> {
   let assemblyFormat = "`<` $value `>`";
 }
 
-def PPUWS_AsyncOpArrayAttr : TypedArrayAttrBase<PPUWS_AsyncOpEnum, "array of async op attributes">;
+def PPUWS_AsyncOpArrayAttr
+    : TypedArrayAttrBase<PPUWS_AsyncOpEnum, "array of async op attributes">;
 
 #endif

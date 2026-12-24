@@ -12,23 +12,21 @@ def TritonGPUPipeline : Pass<"tritongpu-pipeline", "mlir::ModuleOp"> {
   }];
 
   let dependentDialects = ["mlir::triton::ppu_gpu::TritonPPUGPUDialect",
-"mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
                            "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::scf::SCFDialect",
                            "mlir::arith::ArithDialect"];
 
-  let options = [
-    Option<"numStages", "num-stages",
-           "int32_t", /*default*/"3",
-           "number of pipeline stages">,
-    Option<"dumpIntermediateSteps", "dump-intermediate-steps",
-           "bool", /*default*/"false",
-           "Dump intermediate steps">
-  ];
+  let options = [Option<"numStages", "num-stages", "int32_t", /*default*/ "3",
+                        "number of pipeline stages">,
+                 Option<"dumpIntermediateSteps", "dump-intermediate-steps",
+                        "bool", /*default*/ "false",
+                        "Dump intermediate steps">];
 }
 
-def TritonGPUAssignLatencies : Pass<"tritongpu-assign-latencies", "mlir::ModuleOp"> {
+def TritonGPUAssignLatencies
+    : Pass<"tritongpu-assign-latencies", "mlir::ModuleOp"> {
   let summary = "assign latencies to interesting ops ahead of pipelining";
 
   let description = [{
@@ -36,13 +34,12 @@ def TritonGPUAssignLatencies : Pass<"tritongpu-assign-latencies", "mlir::ModuleO
     on the number of stages.
   }];
 
-  let options = [
-    Option<"numStages", "num-stages", "int32_t", /*default*/"3",
-           "number of pipeline stages">
-  ];
+  let options = [Option<"numStages", "num-stages", "int32_t", /*default*/ "3",
+                        "number of pipeline stages">];
 }
 
-def TritonGPUScheduleLoops : Pass<"tritongpu-schedule-loops", "mlir::ModuleOp"> {
+def TritonGPUScheduleLoops
+    : Pass<"tritongpu-schedule-loops", "mlir::ModuleOp"> {
   let summary = "software pipeline loop scheduling";
 
   let description = [{
@@ -51,8 +48,10 @@ def TritonGPUScheduleLoops : Pass<"tritongpu-schedule-loops", "mlir::ModuleOp"> 
   }];
 }
 
-def TritonGPUHoistTMEMAlloc : Pass<"tritongpu-hoist-tmem-alloc", "mlir::ModuleOp"> {
-  let summary = "Hoist TMEM allocations out of the loop. This is a preparation for the loop lowering.";
+def TritonGPUHoistTMEMAlloc
+    : Pass<"tritongpu-hoist-tmem-alloc", "mlir::ModuleOp"> {
+  let summary = "Hoist TMEM allocations out of the loop. This is a preparation "
+                "for the loop lowering.";
 
   let description = [{
     Hoist TMEM allocations out of the loop. Keep the values in the TMEM as much as possible.
@@ -62,14 +61,13 @@ def TritonGPUHoistTMEMAlloc : Pass<"tritongpu-hoist-tmem-alloc", "mlir::ModuleOp
                            "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
                            "mlir::scf::SCFDialect",
                            "mlir::arith::ArithDialect"];
-  let options = [
-    Option<"postPipeline", "post-pipeline",
-           "bool", /*default*/"false",
-           "Hoist TMEM allocations out of if statements">
-  ];
+  let options = [Option<"postPipeline", "post-pipeline", "bool",
+                        /*default*/ "false",
+                        "Hoist TMEM allocations out of if statements">];
 }
 
-def TritonGPUTestPipelineLowerLoop : Pass<"tritongpu-test-pipeline-lower-loop", "mlir::ModuleOp"> {
+def TritonGPUTestPipelineLowerLoop
+    : Pass<"tritongpu-test-pipeline-lower-loop", "mlir::ModuleOp"> {
   let summary = "test lowering a loop for software pipelining";
 
   let description = [{
@@ -77,14 +75,15 @@ def TritonGPUTestPipelineLowerLoop : Pass<"tritongpu-test-pipeline-lower-loop", 
   }];
 
   let dependentDialects = ["mlir::triton::ppu_gpu::TritonPPUGPUDialect",
-"mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
                            "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::scf::SCFDialect",
                            "mlir::arith::ArithDialect"];
 }
 
-def TritonGPUFuseNestedLoops : Pass<"tritongpu-fuse-nested-loops", "mlir::ModuleOp"> {
+def TritonGPUFuseNestedLoops
+    : Pass<"tritongpu-fuse-nested-loops", "mlir::ModuleOp"> {
   let summary = "fuse nested loops for pipelining";
 
   let description = [{
@@ -93,14 +92,13 @@ def TritonGPUFuseNestedLoops : Pass<"tritongpu-fuse-nested-loops", "mlir::Module
     with the pipeliner to pipeline loop nests.
   }];
 
-  let dependentDialects = [
-    "mlir::triton::gpu::TritonGPUDialect",
-    "mlir::arith::ArithDialect",
-    "mlir::ub::UBDialect",
+  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::arith::ArithDialect", "mlir::ub::UBDialect",
   ];
 }
 
-def TritonGPUAutomaticWarpSpecialization : Pass<"tritongpu-automatic-warp-specialization", "mlir::ModuleOp"> {
+def TritonGPUAutomaticWarpSpecialization
+    : Pass<"tritongpu-automatic-warp-specialization", "mlir::ModuleOp"> {
   let summary = "automatic warp specialization of loops";
 
   let description = [{
@@ -111,21 +109,17 @@ def TritonGPUAutomaticWarpSpecialization : Pass<"tritongpu-automatic-warp-specia
     partition regions.
   }];
 
-  let dependentDialects = [
-    "mlir::triton::gpu::TritonGPUDialect",
-    "mlir::scf::SCFDialect",
-    "mlir::arith::ArithDialect",
-    "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
-    "triton::nvws::NVWSDialect"
-  ];
+  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::scf::SCFDialect", "mlir::arith::ArithDialect",
+                           "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
+                           "triton::nvws::NVWSDialect"];
 
-  let options = [
-    Option<"numStages", "num-stages", "int32_t", /*default*/"3",
-           "number of pipeline stages">
-  ];
+  let options = [Option<"numStages", "num-stages", "int32_t", /*default*/ "3",
+                        "number of pipeline stages">];
 }
 
-def TritonGPUNormalizeWSWhileLoops : Pass<"tritongpu-normalize-ws-while-loops", "mlir::ModuleOp"> {
+def TritonGPUNormalizeWSWhileLoops
+    : Pass<"tritongpu-normalize-ws-while-loops", "mlir::ModuleOp"> {
   let summary = "normalize while loops used by warp specialization";
 
   let description = [{
@@ -135,16 +129,15 @@ def TritonGPUNormalizeWSWhileLoops : Pass<"tritongpu-normalize-ws-while-loops", 
     matching state and result signatures.
   }];
 
-  let dependentDialects = [
-    "mlir::triton::TritonDialect",
-    "mlir::triton::gpu::TritonGPUDialect",
-    "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
-    "mlir::scf::SCFDialect",
-    "mlir::arith::ArithDialect"
-  ];
+  let dependentDialects = ["mlir::triton::TritonDialect",
+                           "mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
+                           "mlir::scf::SCFDialect",
+                           "mlir::arith::ArithDialect"];
 }
 
-def TritonGPUPartitionLoops : Pass<"tritongpu-partition-loops", "mlir::ModuleOp"> {
+def TritonGPUPartitionLoops
+    : Pass<"tritongpu-partition-loops", "mlir::ModuleOp"> {
   let summary = "split scheduled loops into `ttg.warp_specialize`";
 
   let description = [{
@@ -154,13 +147,12 @@ def TritonGPUPartitionLoops : Pass<"tritongpu-partition-loops", "mlir::ModuleOp"
     between any of the partitions.
   }];
 
-  let dependentDialects = [
-    "mlir::triton::gpu::TritonGPUDialect",
-    "triton::nvws::NVWSDialect"
-  ];
+  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "triton::nvws::NVWSDialect"];
 }
 
-def TritonGPUOptimizePartitionWarps : Pass<"tritongpu-optimize-partition-warps", "mlir::ModuleOp"> {
+def TritonGPUOptimizePartitionWarps
+    : Pass<"tritongpu-optimize-partition-warps", "mlir::ModuleOp"> {
   let summary = "optimize the number of warps assigned to partitions";
 
   let description = [{
@@ -170,7 +162,8 @@ def TritonGPUOptimizePartitionWarps : Pass<"tritongpu-optimize-partition-warps",
   }];
 }
 
-def TritonGPUPartitionScheduling : Pass<"tritongpu-partition-scheduling", "mlir::ModuleOp"> {
+def TritonGPUPartitionScheduling
+    : Pass<"tritongpu-partition-scheduling", "mlir::ModuleOp"> {
   let summary = "warp specialization partitioning pass";
 
   let description = [{
@@ -181,7 +174,8 @@ def TritonGPUPartitionScheduling : Pass<"tritongpu-partition-scheduling", "mlir:
 }
 
 def TritonGPUF32DotTC : Pass<"tritongpu-F32DotTC", "mlir::ModuleOp"> {
-  let summary = "Emulate dot-product tensor core precision using TF32s or BF16s";
+  let summary =
+      "Emulate dot-product tensor core precision using TF32s or BF16s";
 
   let description = [{
       Generic pass to emulate/decompose f32 `DotOp` instructions.
@@ -192,11 +186,9 @@ def TritonGPUF32DotTC : Pass<"tritongpu-F32DotTC", "mlir::ModuleOp"> {
   }];
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect"];
-  let options = [
-    Option<"emuTF32", "emu-tf32",
-           "bool", /*default*/"false",
-           "whether to handle InputPrecision TF32xN for Nvidia GPUs">
-  ];
+  let options = [Option<
+      "emuTF32", "emu-tf32", "bool", /*default*/ "false",
+      "whether to handle InputPrecision TF32xN for Nvidia GPUs">];
 }
 
 def TritonGPUPrefetch : Pass<"tritongpu-prefetch", "mlir::ModuleOp"> {
@@ -223,7 +215,8 @@ def TritonGPUPrefetch : Pass<"tritongpu-prefetch", "mlir::ModuleOp"> {
                            "mlir::arith::ArithDialect"];
 }
 
-def TritonGPUAccelerateMatmul : Pass<"tritongpu-accelerate-matmul", "mlir::ModuleOp"> {
+def TritonGPUAccelerateMatmul
+    : Pass<"tritongpu-accelerate-matmul", "mlir::ModuleOp"> {
   let summary = "accelerate matmul";
 
   let description = [{
@@ -237,7 +230,8 @@ def TritonGPUAccelerateMatmul : Pass<"tritongpu-accelerate-matmul", "mlir::Modul
                            "mlir::math::MathDialect"];
 }
 
-def TritonGPUOptimizeDotOperands : Pass<"tritongpu-optimize-dot-operands", "mlir::ModuleOp"> {
+def TritonGPUOptimizeDotOperands
+    : Pass<"tritongpu-optimize-dot-operands", "mlir::ModuleOp"> {
   let summary = "fuse transpositions";
 
   let description = [{
@@ -249,14 +243,13 @@ def TritonGPUOptimizeDotOperands : Pass<"tritongpu-optimize-dot-operands", "mlir
                            "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
                            "mlir::triton::TritonDialect"];
 
-  let options = [
-    Option<"hoistLayoutConversion", "hoist-layout-conversion",
-           "bool", /*default*/"true",
-           "whether to move convert to dot operand earlier pass elementwise ops">
-  ];
+  let options = [Option<
+      "hoistLayoutConversion", "hoist-layout-conversion", "bool",
+      /*default*/ "true",
+      "whether to move convert to dot operand earlier pass elementwise ops">];
 }
 
-def TritonGPUCoalesce: Pass<"tritongpu-coalesce", "mlir::ModuleOp"> {
+def TritonGPUCoalesce : Pass<"tritongpu-coalesce", "mlir::ModuleOp"> {
   let summary = "coalesce";
 
   let description = [{
@@ -270,8 +263,8 @@ def TritonGPUCoalesce: Pass<"tritongpu-coalesce", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect"];
 }
 
-
-def TritonGPURemoveLayoutConversions : Pass<"tritongpu-remove-layout-conversions", "mlir::ModuleOp"> {
+def TritonGPURemoveLayoutConversions
+    : Pass<"tritongpu-remove-layout-conversions", "mlir::ModuleOp"> {
   let summary = "remove superfluous layout conversions";
 
   let description = [{
@@ -285,15 +278,15 @@ def TritonGPURemoveLayoutConversions : Pass<"tritongpu-remove-layout-conversions
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::TritonDialect"];
 
-  let options = [
-    Option<"disableRematSplitting", "disable-remat-splitting",
-           "bool", /*default*/"false",
-           "prevent rematerialization from splitting or duplicating "
-           "convert-layout work">
-  ];
+  let options = [Option<
+      "disableRematSplitting", "disable-remat-splitting", "bool",
+      /*default*/ "false",
+      "prevent rematerialization from splitting or duplicating "
+      "convert-layout work">];
 }
 
-def TritonGPUOptimizeThreadLocality : Pass<"tritongpu-optimize-thread-locality", "mlir::ModuleOp"> {
+def TritonGPUOptimizeThreadLocality
+    : Pass<"tritongpu-optimize-thread-locality", "mlir::ModuleOp"> {
   let summary = "Reduce the cost of synchronization between threads in an SM";
 
   let description = [{
@@ -317,53 +310,69 @@ def TritonGPUOptimizeThreadLocality : Pass<"tritongpu-optimize-thread-locality",
                            "mlir::triton::TritonDialect"];
 }
 
-def TritonGPUReorderInstructions: Pass<"tritongpu-reorder-instructions", "mlir::ModuleOp"> {
+def TritonGPUReorderInstructions
+    : Pass<"tritongpu-reorder-instructions", "mlir::ModuleOp"> {
   let summary = "Reorder instructions";
 
-  let description = "This pass reorder instructions so as to (1) decrease register pressure (e.g., by moving "
-                    "conversions from shared memory before their first use) and (2) promote LLVM instruction "
+  let description = "This pass reorder instructions so as to (1) decrease "
+                    "register pressure (e.g., by moving "
+                    "conversions from shared memory before their first use) "
+                    "and (2) promote LLVM instruction "
                     "order more friendly to `ptxas`.";
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::TritonDialect"];
 }
 
-def TritonGPUReduceDataDuplication: Pass<"tritongpu-reduce-data-duplication", "mlir::ModuleOp"> {
-  let summary = "Reduce data duplication in register by decomposing convert[distributed -> dotOperand] "
+def TritonGPUReduceDataDuplication
+    : Pass<"tritongpu-reduce-data-duplication", "mlir::ModuleOp"> {
+  let summary = "Reduce data duplication in register by decomposing "
+                "convert[distributed -> dotOperand] "
                 "into convert[distributed -> shared -> dotOperand]";
 
-  let description = "Decomposing conversions this way makes it possible to use CSE and reuse #shared tensors";
+  let description = "Decomposing conversions this way makes it possible to use "
+                    "CSE and reuse #shared tensors";
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::TritonDialect"];
 }
 
-def TritonGPUCombineTensorSelectAndIf: Pass<"tritongpu-combine-tensor-select-and-if", "mlir::ModuleOp"> {
+def TritonGPUCombineTensorSelectAndIf
+    : Pass<"tritongpu-combine-tensor-select-and-if", "mlir::ModuleOp"> {
   let summary = "Combine tensor select and if";
 
-  let description = "For select instruction that uses the same condition as the if instruction in the same block "
-                    "this pass combines the select into the if instruction, making the select operands returned by the "
+  let description = "For select instruction that uses the same condition as "
+                    "the if instruction in the same block "
+                    "this pass combines the select into the if instruction, "
+                    "making the select operands returned by the "
                     "then/else yields.";
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::TritonDialect"];
 }
 
-def TritonGPUOptimizeAccumulatorInit: Pass<"tritongpu-optimize-accumulator-init", "mlir::ModuleOp"> {
-  let summary = "Replace accumulator zero-initialization with the flag indicating first use of the accumulator";
+def TritonGPUOptimizeAccumulatorInit
+    : Pass<"tritongpu-optimize-accumulator-init", "mlir::ModuleOp"> {
+  let summary = "Replace accumulator zero-initialization with the flag "
+                "indicating first use of the accumulator";
 
-  let description = "For the dot operations that support accumulator-use flag this pass replaces the zero-initialization "
-                    "of the accumulator with the flag indicating the first use of the accumulator.";
+  let description = "For the dot operations that support accumulator-use flag "
+                    "this pass replaces the zero-initialization "
+                    "of the accumulator with the flag indicating the first use "
+                    "of the accumulator.";
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::TritonDialect"];
 }
 
-def TritonGPUCoalesceAsyncCopy: Pass<"tritongpu-coalesce-async-copy", "mlir::ModuleOp"> {
+def TritonGPUCoalesceAsyncCopy
+    : Pass<"tritongpu-coalesce-async-copy", "mlir::ModuleOp"> {
   let summary = "Improve coalescing for async global to local copies";
 
-  let description = "For AsyncCopyGlobalToLocal ops where the shared encoding's vec is less than "
-                    "the blocked encoding's sizePerThread, this pass improves coalescing by clipping the "
+  let description = "For AsyncCopyGlobalToLocal ops where the shared "
+                    "encoding's vec is less than "
+                    "the blocked encoding's sizePerThread, this pass improves "
+                    "coalescing by clipping the "
                     "sizePerThread value";
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",

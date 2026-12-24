@@ -26,51 +26,47 @@
 
 include "mlir/Pass/PassBase.td"
 
-def ConvertTritonGPUToLLVMPPU : Pass<"convert-triton-gpu-to-llvm-ppu", "mlir::ModuleOp"> {
-    let summary = "Convert TritonGPU to LLVM";
-    let description = [{
+def ConvertTritonGPUToLLVMPPU
+    : Pass<"convert-triton-gpu-to-llvm-ppu", "mlir::ModuleOp"> {
+  let summary = "Convert TritonGPU to LLVM";
+  let description = [{
 
     }];
 
-    let dependentDialects = ["mlir::arith::ArithDialect",
-                             "mlir::math::MathDialect",
-                             "mlir::gpu::GPUDialect",
-                             "mlir::scf::SCFDialect",
-                             "mlir::LLVM::LLVMDialect",
-                             "mlir::triton::TritonDialect",
-                             "mlir::triton::gpu::TritonGPUDialect",
-                             "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
-                             "mlir::triton::ppugpu::PPUGPUDialect",
-                             "mlir::NVVM::NVVMDialect"];
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::math::MathDialect", "mlir::gpu::GPUDialect",
+                           "mlir::scf::SCFDialect", "mlir::LLVM::LLVMDialect",
+                           "mlir::triton::TritonDialect",
+                           "mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
+                           "mlir::triton::ppugpu::PPUGPUDialect",
+                           "mlir::NVVM::NVVMDialect"];
 
-    let options = [
-        Option<"computeCapability", "compute-capability",
-               "int32_t", /*default*/"80",
-               "device compute capability">,
-        Option<"isFpSanInstrumented", "fpsan-instrumented",
-               "bool", /*default*/"false",
-               "whether FpSan instrumentation is enabled">,
-        Option<"bulkReaderPlan", "bulk-reader-plan",
-               "int32_t", /*default*/"0",
-               "PPU0015 bulk reader packet plan (0: legacy, 1: alternate)">,
-    ];
+  let options =
+      [Option<"computeCapability", "compute-capability", "int32_t",
+              /*default*/ "80", "device compute capability">,
+       Option<"isFpSanInstrumented", "fpsan-instrumented", "bool",
+              /*default*/ "false", "whether FpSan instrumentation is enabled">,
+       Option<"bulkReaderPlan", "bulk-reader-plan", "int32_t", /*default*/ "0",
+              "PPU0015 bulk reader packet plan (0: legacy, 1: alternate)">,
+  ];
 }
 
-def AllocateSharedMemoryPPU : Pass<"allocate-shared-memory-ppu", "mlir::ModuleOp"> {
+def AllocateSharedMemoryPPU
+    : Pass<"allocate-shared-memory-ppu", "mlir::ModuleOp"> {
   let summary = "Add metadata for shared memory allocation for PPU";
 
   let description = [{
     See `allocate-shared-memory` for more details.
   }];
 
-  let options = [
-      Option<"computeCapability", "compute-capability",
-             "int32_t", /*default*/"80",
-             "device compute capability">,
+  let options = [Option<"computeCapability", "compute-capability", "int32_t",
+                        /*default*/ "80", "device compute capability">,
   ];
 }
 
-def ConvertWarpSpecializeToLLVMPPU : Pass<"convert-warp-specialize-to-llvm-ppu", "mlir::ModuleOp"> {
+def ConvertWarpSpecializeToLLVMPPU
+    : Pass<"convert-warp-specialize-to-llvm-ppu", "mlir::ModuleOp"> {
   let summary = "lower `ttg.warp_specialize` to LLVM";
   let description = [{
     The `convert-warp-specialize-to-llvm` pass performs codegen for warp
@@ -78,10 +74,12 @@ def ConvertWarpSpecializeToLLVMPPU : Pass<"convert-warp-specialize-to-llvm-ppu",
     warp-specialized kernels by using shared memory and barriers to communicate
     states between the default warpgroup and the worker warps.
   }];
-  let dependentDialects = ["mlir::LLVM::LLVMDialect", "mlir::NVVM::NVVMDialect"];
+  let dependentDialects = ["mlir::LLVM::LLVMDialect",
+                           "mlir::NVVM::NVVMDialect"];
 }
 
-def ConvertLibdeviceFuncToPPU : Pass<"convert-libdevice-func-to-ppu", "mlir::ModuleOp"> {
+def ConvertLibdeviceFuncToPPU
+    : Pass<"convert-libdevice-func-to-ppu", "mlir::ModuleOp"> {
   let summary = "Convert libdevice function calls to __ppu prefixed";
   let description = [{
     This pass walks the module and converts all libdevice function declarations and

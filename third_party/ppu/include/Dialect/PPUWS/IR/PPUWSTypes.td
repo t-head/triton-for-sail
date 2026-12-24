@@ -30,7 +30,7 @@ include "PPUWSDialect.td"
 
 class PPUWS_TypeDef<string name, string _mnemonic, list<Trait> traits = []>
     : TypeDef<PPUWS_Dialect, name, traits> {
-    let mnemonic = _mnemonic;
+  let mnemonic = _mnemonic;
 }
 
 def PPUWS_TokenType : PPUWS_TypeDef<"Token", "token">;

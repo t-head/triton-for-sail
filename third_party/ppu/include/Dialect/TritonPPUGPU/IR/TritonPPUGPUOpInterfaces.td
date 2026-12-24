@@ -32,16 +32,16 @@ def TMAOpInterface : OpInterface<"TMAOpInterface"> {
 
   let cppNamespace = "::mlir::triton::ppu_gpu";
 
-  let methods = [
-    InterfaceMethod<
-      /*desc=*/"Get the tensor descriptor",
-      /*retType=*/"::mlir::Value",
-      /*methodName=*/"getDesc",
-      /*args=*/(ins)>,
+  let methods = [InterfaceMethod<
+                     /*desc=*/"Get the tensor descriptor",
+                     /*retType=*/"::mlir::Value",
+                     /*methodName=*/"getDesc",
+                     /*args=*/(ins)>,
   ];
 }
 
-def TMALoadLikeOpInterface : OpInterface<"TMALoadLikeOpInterface", [TMAOpInterface]> {
+def TMALoadLikeOpInterface
+    : OpInterface<"TMALoadLikeOpInterface", [TMAOpInterface]> {
   let description = [{
     Common interface for asynchronous PPU TMA operations that write shared memory.
   }];

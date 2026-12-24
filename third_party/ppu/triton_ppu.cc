@@ -33,10 +33,10 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/NVVM/NVVMToLLVMIRTranslation.h"
 #include "passes.h"
-#include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "triton/Tools/LayoutUtils.h"
 #include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
 #include "ppu/ppu0017/include/Transforms/Passes.h"
+#include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Tools/LayoutUtils.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/Support/MathExtras.h"
 #include <nanobind/nanobind.h>
