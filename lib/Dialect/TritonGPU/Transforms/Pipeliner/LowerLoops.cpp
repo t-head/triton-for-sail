@@ -511,6 +511,10 @@ bool canPPUWgmmaBeCrossIterAsync(Operation *dot, scf::ForOp forOp) {
   auto dotIface = dyn_cast<DotOpInterface>(dot);
   if (!dotIface)
     return true;
+  // `asyncLaunchDotsPPU` only processes top-level dots in `forOp`, so a
+  // nested dot (e.g. inside `scf.if`) has no guaranteed `wait 0` inserted.
+  if (dot->getParentOp() != forOp)
+    return true;
   if (!cast<RankedTensorType>(dotIface.getD().getType())
            .getElementType()
            .isF32())
@@ -553,6 +557,20 @@ bool canPPUWgmmaBeCrossIterAsync(Operation *dot, scf::ForOp forOp) {
       !canSmemOperandBeMultiBuffered(dotIface.getB()))
     return false;
 
+  // Peel ops that `dotCanBeProperlyAsync` treats as noops or that
+  // `expandLoops -> resolveMaskOp` (arith canonicalization + folding) can
+  // fold away before `asyncLaunchDotsPPU` inspects the loop (e.g.
+  // `arith.select %cond, %dot, %dot` or a foldable condition).
+  auto isPeelableConsumer = [](OpOperand *use) {
+    Operation *user = use->getOwner();
+    if (mlir::isView(user) ||
+        isa<ttg::ConvertLayoutOp, arith::BitcastOp>(user))
+      return true;
+    if (isa<arith::SelectOp>(user) && use->getOperandNumber() != 0)
+      return true;
+    return false;
+  };
+
   SmallVector<OpOperand *> queue;
   for (OpOperand &use : dot->getUses())
     queue.push_back(&use);
@@ -564,9 +582,7 @@ bool canPPUWgmmaBeCrossIterAsync(Operation *dot, scf::ForOp forOp) {
       continue;
     Operation *user = use->getOwner();
     if (user->getParentOp() == forOp) {
-      // Mirror `dotCanBeProperlyAsync`: only peel view/layout-conversion ops
-      // at loop top level; uses inside `scf.if` are synced inside the branch.
-      if (mlir::isView(user) || isa<ttg::ConvertLayoutOp>(user)) {
+      if (isPeelableConsumer(use)) {
         for (OpOperand &nextUse : user->getUses())
           queue.push_back(&nextUse);
         continue;
@@ -585,6 +601,16 @@ bool canPPUWgmmaBeCrossIterAsync(Operation *dot, scf::ForOp forOp) {
           for (OpOperand &nextUse :
                ifOp.getResult(use->getOperandNumber()).getUses())
             queue.push_back(&nextUse);
+        } else if (isa<arith::SelectOp>(user) &&
+                   use->getOperandNumber() != 0 &&
+                   llvm::any_of(user->getUsers(), [](Operation *u) {
+                     return isa<scf::YieldOp>(u);
+                   })) {
+          // A branch-local `arith.select` that feeds `scf.if`'s yield may fold
+          // away before `asyncLaunchDotsPPU`; conservatively retain the extra
+          // buffer without tracing non-yield branch ops that `asyncLaunchDotsPPU`
+          // syncs locally inside the branch.
+          return true;
         }
         continue;
       }
@@ -594,6 +620,34 @@ bool canPPUWgmmaBeCrossIterAsync(Operation *dot, scf::ForOp forOp) {
     return false;
   }
   return reachesLoopYield;
+}
+
+// For a load whose single user is a `ttg.local_alloc` replaced directly by a
+// multi-buffered SMEM view (no register `local_load` at `firstUse`), size the
+// buffer through the latest consumer of that allocation (including transitive
+// descriptor views and cluster ordering).
+int getDirectSmemMaxStageDiff(Operation *loadOp, scf::ForOp forOp,
+                              CoarseSchedule &schedule) {
+  if (mustLoadToRegisters(loadOp))
+    return 0;
+  assert(loadOp->hasOneUse());
+  auto alloc = dyn_cast<ttg::LocalAllocOp>(*loadOp->getUsers().begin());
+  if (!alloc)
+    return 0;
+  int defStage = schedule[loadOp].first;
+  CoarseSchedule::Cluster defCluster = schedule[loadOp].second;
+  int maxStageDiff = 0;
+  for (Operation *topLevelUser : triton::getTopLevelUsersInLoop(alloc, forOp)) {
+    if (!topLevelUser || !schedule.count(topLevelUser))
+      continue;
+    int useStage = schedule[topLevelUser].first;
+    CoarseSchedule::Cluster useCluster = schedule[topLevelUser].second;
+    if (*useCluster > *defCluster ||
+        (useCluster == defCluster && loadOp->isBeforeInBlock(topLevelUser)))
+      useStage++;
+    maxStageDiff = std::max(maxStageDiff, useStage - defStage);
+  }
+  return maxStageDiff;
 }
 
 // Check if load requires additional buffer for a mma pipelining
@@ -689,6 +743,8 @@ lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
       }
 
       if (canUseAsyncCp || isTMALoad(&op) || isAIULoad(&op)) {
+        stageDiff = std::max(stageDiff,
+                             getDirectSmemMaxStageDiff(&op, forOp, schedule));
         if (loadRequiresAdditionalBuffer(&op, forOp)) {
           // Allocate additional buffer required by the wgmma pipelining.
           stageDiff += 1;
