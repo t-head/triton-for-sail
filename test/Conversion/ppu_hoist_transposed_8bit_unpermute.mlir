@@ -837,3 +837,220 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
+
+
+// -----
+
+#mma_v3 = #ttg.ppu_mma<{versionMajor = 3, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16], vecSize = 2}>
+#shared_a = #ttg.swizzled_shared<{vec = 16, perPhase = 2, maxPhase = 4, order = [0, 1]}>
+#smem = #ttg.shared_memory
+
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // Negative: lane-dependent scalar from elementwise_inline_asm splatted as
+  // initializer is not M-uniform and must not hoist.
+  //
+  // PASS-LABEL: tt.func @no_hoist_lane_dependent_splat_init
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  //
+  // LLVM-LABEL: llvm.func @no_hoist_lane_dependent_splat_init
+  // LLVM: nvvm.shfl.sync bfly
+  tt.func @no_hoist_lane_dependent_splat_init(
+      %b: tensor<32x16xf8E4M3FN, #ttg.dot_op<{opIdx = 1, parent = #mma_v3, kWidth = 4}>>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma_v3>,
+      %n: i32) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_a, #smem, mutable>
+    %lane = tt.elementwise_inline_asm "mov.u32 $0, %laneid;" {constraints = "=r", packed_element = 1 : i32, pure = true} -> i32
+    %lane_f = arith.sitofp %lane : i32 to f32
+    %init = tt.splat %lane_f : f32 -> tensor<64x16xf32, #mma_v3>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %init) -> (tensor<64x16xf32, #mma_v3>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_a, #smem, mutable> -> tensor<64x32xf8E4M3FN, #ttg.dot_op<{opIdx = 0, parent = #mma_v3, kWidth = 4}>>
+      %dot = tt.dot %a_reg, %b, %acc {inputPrecision = 0 : i32} : tensor<64x32xf8E4M3FN, #ttg.dot_op<{opIdx = 0, parent = #mma_v3, kWidth = 4}>> * tensor<32x16xf8E4M3FN, #ttg.dot_op<{opIdx = 1, parent = #mma_v3, kWidth = 4}>> -> tensor<64x16xf32, #mma_v3>
+      scf.yield %dot : tensor<64x16xf32, #mma_v3>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma_v3>
+    tt.return
+  }
+}
+
+// -----
+
+#mma_v3 = #ttg.ppu_mma<{versionMajor = 3, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16], vecSize = 2}>
+#shared_a = #ttg.swizzled_shared<{vec = 16, perPhase = 2, maxPhase = 4, order = [0, 1]}>
+#smem = #ttg.shared_memory
+
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // Negative: lane-dependent scalar condition in arith.select inside the loop
+  // is not M-uniform and must not hoist.
+  //
+  // PASS-LABEL: tt.func @no_hoist_lane_dependent_scalar_select
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  //
+  // LLVM-LABEL: llvm.func @no_hoist_lane_dependent_scalar_select
+  // LLVM: nvvm.shfl.sync bfly
+  tt.func @no_hoist_lane_dependent_scalar_select(
+      %b: tensor<32x16xf8E4M3FN, #ttg.dot_op<{opIdx = 1, parent = #mma_v3, kWidth = 4}>>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma_v3>,
+      %n: i32) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %c16 = arith.constant 16 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_a, #smem, mutable>
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma_v3>
+    %lane = tt.elementwise_inline_asm "mov.u32 $0, %laneid;" {constraints = "=r", packed_element = 1 : i32, pure = true} -> i32
+    %cond = arith.cmpi slt, %lane, %c16 : i32
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero) -> (tensor<64x16xf32, #mma_v3>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_a, #smem, mutable> -> tensor<64x32xf8E4M3FN, #ttg.dot_op<{opIdx = 0, parent = #mma_v3, kWidth = 4}>>
+      %dot = tt.dot %a_reg, %b, %acc {inputPrecision = 0 : i32} : tensor<64x32xf8E4M3FN, #ttg.dot_op<{opIdx = 0, parent = #mma_v3, kWidth = 4}>> * tensor<32x16xf8E4M3FN, #ttg.dot_op<{opIdx = 1, parent = #mma_v3, kWidth = 4}>> -> tensor<64x16xf32, #mma_v3>
+      %sel = arith.select %cond, %dot, %zero : tensor<64x16xf32, #mma_v3>
+      scf.yield %sel : tensor<64x16xf32, #mma_v3>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma_v3>
+    tt.return
+  }
+}
+
+// -----
+
+#mma_v3 = #ttg.ppu_mma<{versionMajor = 3, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16], vecSize = 2}>
+#shared_a = #ttg.swizzled_shared<{vec = 16, perPhase = 2, maxPhase = 4, order = [0, 1]}>
+#smem = #ttg.shared_memory
+
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // Negative: unprofitable hoisting — MMA v3 A=64x32, D=64x256xf32, warps=[4,1],
+  // 4 static iterations saves 24 shuffles/warp but adds 192 exit shuffles/warp.
+  //
+  // PASS-LABEL: tt.func @no_hoist_unprofitable_wide_n_4_iters
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  //
+  // LLVM-LABEL: llvm.func @no_hoist_unprofitable_wide_n_4_iters
+  // LLVM: nvvm.shfl.sync bfly
+  tt.func @no_hoist_unprofitable_wide_n_4_iters(
+      %b: tensor<32x256xf8E4M3FN, #ttg.dot_op<{opIdx = 1, parent = #mma_v3, kWidth = 4}>>,
+      %out: tensor<64x256x!tt.ptr<f32>, #mma_v3>) {
+    %c0 = arith.constant 0 : i32
+    %c4 = arith.constant 4 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_a, #smem, mutable>
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x256xf32, #mma_v3>
+    %res = scf.for %iv = %c0 to %c4 step %c1 iter_args(%acc = %zero) -> (tensor<64x256xf32, #mma_v3>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_a, #smem, mutable> -> tensor<64x32xf8E4M3FN, #ttg.dot_op<{opIdx = 0, parent = #mma_v3, kWidth = 4}>>
+      %dot = tt.dot %a_reg, %b, %acc {inputPrecision = 0 : i32} : tensor<64x32xf8E4M3FN, #ttg.dot_op<{opIdx = 0, parent = #mma_v3, kWidth = 4}>> * tensor<32x256xf8E4M3FN, #ttg.dot_op<{opIdx = 1, parent = #mma_v3, kWidth = 4}>> -> tensor<64x256xf32, #mma_v3>
+      scf.yield %dot : tensor<64x256xf32, #mma_v3>
+    }
+    tt.store %out, %res : tensor<64x256x!tt.ptr<f32>, #mma_v3>
+    tt.return
+  }
+}
+
+// -----
+
+#mma1 = #ttg.ppu_mma<{versionMajor = 4, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16, 32], vecSize = 2}>
+#dot_a = #ttg.dot_op<{opIdx = 0, parent = #mma1, kWidth = 4}>
+#ll_reshape = #ttg.linear<{register = [[0, 0, 1], [0, 0, 2], [8, 0, 0], [0, 0, 16], [0, 1, 0]], lane = [[0, 0, 4], [0, 0, 8], [1, 0, 0], [2, 0, 0], [4, 0, 0]], warp = [[16, 0, 0], [32, 0, 0]], block = []}>
+#ll_trans = #ttg.linear<{register = [[0, 1, 0], [0, 2, 0], [8, 0, 0], [0, 16, 0], [0, 0, 1]], lane = [[0, 4, 0], [0, 8, 0], [1, 0, 0], [2, 0, 0], [4, 0, 0]], warp = [[16, 0, 0], [32, 0, 0]], block = []}>
+#ll_split = #ttg.linear<{register = [[0, 1], [0, 2], [8, 0], [0, 16]], lane = [[0, 4], [0, 8], [1, 0], [2, 0], [4, 0]], warp = [[16, 0], [32, 0]], block = []}>
+#shared_t = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = true, elementBitWidth = 8}>
+#shared_b = #ttg.nvmma_shared<{swizzlingByteWidth = 32, transposed = true, elementBitWidth = 8}>
+#smem = #ttg.shared_memory
+
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // Async RS-WGMMA K=64 split chain (reshape -> trans -> split -> convert_layout)
+  // produced by asyncLaunchDotsPPU hoists cleanly with post-loop wait 0.
+  //
+  // PASS-LABEL: tt.func @hoist_wgmma_v4_async_k64_split_chain
+  // PASS: scf.for
+  // PASS: ttg.local_load {{.*}} {ppu.permuted_nonk}
+  // PASS: tt.reshape
+  // PASS: tt.trans
+  // PASS: tt.split
+  // PASS: ttpg.warp_group_dot {{.*}} isAsync = true
+  // PASS: ttpg.warp_group_dot {{.*}} isAsync = true
+  // PASS: %[[WAITED:.*]] = ttpg.warp_group_dot_wait {{.*}} {pendings = 0 : i32}
+  // PASS-NEXT: ttpg.unpermute_mma_rows %[[WAITED]] : tensor<64x16xf32, #mma>
+  //
+  // LLVM-LABEL: llvm.func @hoist_wgmma_v4_async_k64_split_chain
+  // LLVM: ppu.ldmatrix.sync.aligned.m8n8.x4.trans.shared.b16
+  // LLVM-NOT: nvvm.shfl.sync
+  // LLVM: llvm.br ^bb1
+  // LLVM: wgmma.wait_group.sync.aligned 0
+  // LLVM: nvvm.shfl.sync bfly
+  // LLVM: nvvm.shfl.sync idx
+  tt.func @hoist_wgmma_v4_async_k64_split_chain(
+      %b: !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x64xf8E4M3FN, #shared_t, #smem, mutable>
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma1>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x64xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x64xf8E4M3FN, #dot_a>
+      %r = tt.reshape %a_reg : tensor<64x64xf8E4M3FN, #dot_a> -> tensor<64x2x32xf8E4M3FN, #ll_reshape>
+      %t = tt.trans %r {order = array<i32: 0, 2, 1>} : tensor<64x2x32xf8E4M3FN, #ll_reshape> -> tensor<64x32x2xf8E4M3FN, #ll_trans>
+      %s0, %s1 = tt.split %t : tensor<64x32x2xf8E4M3FN, #ll_trans> -> tensor<64x32xf8E4M3FN, #ll_split>
+      %a0 = ttg.convert_layout %s0 : tensor<64x32xf8E4M3FN, #ll_split> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %a1 = ttg.convert_layout %s1 : tensor<64x32xf8E4M3FN, #ll_split> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %b0 = ttg.memdesc_subslice %b[0, 0] : !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable, 64x16>
+      %b1 = ttg.memdesc_subslice %b[32, 0] : !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable, 64x16>
+      %d0 = ttpg.warp_group_dot %a0, %b0, %acc {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable, 64x16> -> tensor<64x16xf32, #mma1>
+      %d1 = ttpg.warp_group_dot %a1, %b1, %d0 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable, 64x16> -> tensor<64x16xf32, #mma1>
+      %w1 = ttpg.warp_group_dot_wait %d1 {pendings = 1 : i32} : tensor<64x16xf32, #mma1>
+      scf.yield %w1 : tensor<64x16xf32, #mma1>
+    }
+    %waited = ttpg.warp_group_dot_wait %res {pendings = 0 : i32} : tensor<64x16xf32, #mma1>
+    tt.store %out, %waited : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+}
+
+// -----
+
+#mma1 = #ttg.ppu_mma<{versionMajor = 4, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16, 32], vecSize = 2}>
+#dot_a = #ttg.dot_op<{opIdx = 0, parent = #mma1, kWidth = 4}>
+#ll_reshape = #ttg.linear<{register = [[0, 0, 1], [0, 0, 2], [8, 0, 0], [0, 0, 16], [0, 1, 0]], lane = [[0, 0, 4], [0, 0, 8], [1, 0, 0], [2, 0, 0], [4, 0, 0]], warp = [[16, 0, 0], [32, 0, 0]], block = []}>
+#ll_trans = #ttg.linear<{register = [[0, 1, 0], [0, 2, 0], [8, 0, 0], [0, 16, 0], [0, 0, 1]], lane = [[0, 4, 0], [0, 8, 0], [1, 0, 0], [2, 0, 0], [4, 0, 0]], warp = [[16, 0, 0], [32, 0, 0]], block = []}>
+#ll_split = #ttg.linear<{register = [[0, 1], [0, 2], [8, 0], [0, 16]], lane = [[0, 4], [0, 8], [1, 0], [2, 0], [4, 0]], warp = [[16, 0], [32, 0]], block = []}>
+#shared_t = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = true, elementBitWidth = 8}>
+#shared_b = #ttg.nvmma_shared<{swizzlingByteWidth = 32, transposed = true, elementBitWidth = 8}>
+#smem = #ttg.shared_memory
+
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // Negative: split chain whose second half escapes to a side store must not
+  // hoist.
+  //
+  // PASS-LABEL: tt.func @no_hoist_split_chain_side_consumer
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  //
+  // LLVM-LABEL: llvm.func @no_hoist_split_chain_side_consumer
+  // LLVM: nvvm.shfl.sync bfly
+  tt.func @no_hoist_split_chain_side_consumer(
+      %b: !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %side_out: tensor<64x32x!tt.ptr<f8E4M3FN>, #ll_split>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x64xf8E4M3FN, #shared_t, #smem, mutable>
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma1>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x64xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x64xf8E4M3FN, #dot_a>
+      %r = tt.reshape %a_reg : tensor<64x64xf8E4M3FN, #dot_a> -> tensor<64x2x32xf8E4M3FN, #ll_reshape>
+      %t = tt.trans %r {order = array<i32: 0, 2, 1>} : tensor<64x2x32xf8E4M3FN, #ll_reshape> -> tensor<64x32x2xf8E4M3FN, #ll_trans>
+      %s0, %s1 = tt.split %t : tensor<64x32x2xf8E4M3FN, #ll_trans> -> tensor<64x32xf8E4M3FN, #ll_split>
+      tt.store %side_out, %s1 : tensor<64x32x!tt.ptr<f8E4M3FN>, #ll_split>
+      %a0 = ttg.convert_layout %s0 : tensor<64x32xf8E4M3FN, #ll_split> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %b0 = ttg.memdesc_subslice %b[0, 0] : !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable, 64x16>
+      %d0 = ttpg.warp_group_dot %a0, %b0, %acc {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable, 64x16> -> tensor<64x16xf32, #mma1>
+      %w = ttpg.warp_group_dot_wait %d0 {pendings = 0 : i32} : tensor<64x16xf32, #mma1>
+      scf.yield %w : tensor<64x16xf32, #mma1>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+}

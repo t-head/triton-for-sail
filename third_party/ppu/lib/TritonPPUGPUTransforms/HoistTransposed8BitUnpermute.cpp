@@ -457,32 +457,62 @@ static bool isSafePureElementwise(Operation *op) {
   return true;
 }
 
-// Conservative check that `v` is uniform along dim 0 (M), so permuting rows
-// along M does not change its value.
+// Conservative check that `v` is uniform along dim 0 (M) (or CTA-uniform for
+// scalars), so permuting rows along M does not change its value.
 static bool isMUniform(Value v, unsigned depth = 0) {
   if (depth > 8)
     return false;
-  auto tensorTy = dyn_cast<RankedTensorType>(v.getType());
-  if (!tensorTy)
-    return true;
-  if (tensorTy.getRank() == 2 && tensorTy.getShape()[0] == 1)
-    return true;
+  if (auto tensorTy = dyn_cast<RankedTensorType>(v.getType())) {
+    if (tensorTy.getRank() == 2 && tensorTy.getShape()[0] == 1) {
+      Operation *defOp = v.getDefiningOp();
+      return !defOp || !isa<triton::ElementwiseInlineAsmOp,
+                            triton::ExternElementwiseOp>(defOp);
+    }
+
+    Operation *defOp = v.getDefiningOp();
+    if (!defOp)
+      return false;
+    if (auto cst = dyn_cast<arith::ConstantOp>(defOp))
+      return isa<SplatElementsAttr>(cst.getValue());
+    if (auto splat = dyn_cast<triton::SplatOp>(defOp))
+      return isMUniform(splat.getSrc(), depth + 1);
+    if (auto bcast = dyn_cast<triton::BroadcastOp>(defOp))
+      return isMUniform(bcast.getSrc(), depth + 1);
+    if (auto cvt = dyn_cast<ConvertLayoutOp>(defOp))
+      return isMUniform(cvt.getSrc(), depth + 1);
+    if (isSafePureElementwise(defOp)) {
+      for (Value opnd : defOp->getOperands()) {
+        if (!isMUniform(opnd, depth + 1))
+          return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // Scalar provenance check: prove CTA-wide uniformity so lane-dependent
+  // scalars (e.g. inline asm or extern calls, even through arithmetic) cannot
+  // leak through tt.splat or scalar arith.select conditions.
+  if (auto arg = dyn_cast<BlockArgument>(v)) {
+    Operation *parentOp = arg.getOwner()->getParentOp();
+    if (isa_and_nonnull<FunctionOpInterface>(parentOp))
+      return true;
+    if (auto forOp = dyn_cast_or_null<scf::ForOp>(parentOp)) {
+      if (arg == forOp.getInductionVar()) {
+        return isMUniform(forOp.getLowerBound(), depth + 1) &&
+               isMUniform(forOp.getUpperBound(), depth + 1) &&
+               isMUniform(forOp.getStep(), depth + 1);
+      }
+    }
+    return false;
+  }
 
   Operation *defOp = v.getDefiningOp();
   if (!defOp)
     return false;
-  if (auto cst = dyn_cast<arith::ConstantOp>(defOp))
-    return isa<SplatElementsAttr>(cst.getValue());
-  if (isa<triton::SplatOp>(defOp))
+  if (isa<arith::ConstantOp, triton::GetProgramIdOp, triton::GetNumProgramsOp>(
+          defOp))
     return true;
-  if (auto bcast = dyn_cast<triton::BroadcastOp>(defOp)) {
-    auto srcTy = cast<RankedTensorType>(bcast.getSrc().getType());
-    if (srcTy.getRank() == 2 && srcTy.getShape()[0] == 1)
-      return true;
-    return isMUniform(bcast.getSrc(), depth + 1);
-  }
-  if (auto cvt = dyn_cast<ConvertLayoutOp>(defOp))
-    return isMUniform(cvt.getSrc(), depth + 1);
   if (isSafePureElementwise(defOp)) {
     for (Value opnd : defOp->getOperands()) {
       if (!isMUniform(opnd, depth + 1))
@@ -497,13 +527,187 @@ static bool hasIdenticalLinearLayout(RankedTensorType a, RankedTensorType b) {
   return toLinearLayout(a) == toLinearLayout(b);
 }
 
+// Trace a dot operand A back to an eligible transposed 8-bit LocalLoadOp
+// inside `forOp`, optionally stepping through a K-only no-op split chain
+// (`tt.reshape -> tt.trans -> tt.split* -> ttg.convert_layout`) emitted by
+// async RS-WGMMA K-splitting. Every intermediate op is recorded in `chainOps`
+// so the closure check rejects any escaping intermediate user.
+static LocalLoadOp traceTransposed8BitOpALoad(
+    Value aVal, scf::ForOp forOp, SmallVectorImpl<Operation *> &chainOps) {
+  chainOps.clear();
+  auto aTy = dyn_cast<RankedTensorType>(aVal.getType());
+  if (!aTy || aTy.getRank() != 2)
+    return nullptr;
+
+  Value cur = aVal;
+  for (unsigned depth = 0; depth < 12; ++depth) {
+    if (auto loadOp = cur.getDefiningOp<LocalLoadOp>()) {
+      if (!forOp->isAncestor(loadOp) ||
+          !isEligibleTransposed8BitOpALoad(loadOp))
+        return nullptr;
+      if (loadOp.getType().getShape()[0] != aTy.getShape()[0])
+        return nullptr;
+      return loadOp;
+    }
+
+    Operation *defOp = cur.getDefiningOp();
+    if (!defOp || !forOp->isAncestor(defOp))
+      return nullptr;
+
+    if (auto cvt = dyn_cast<ConvertLayoutOp>(defOp)) {
+      if (!hasIdenticalLinearLayout(cvt.getType(), cvt.getSrc().getType()))
+        return nullptr;
+      chainOps.push_back(cvt);
+      cur = cvt.getSrc();
+      continue;
+    }
+
+    if (auto split = dyn_cast<triton::SplitOp>(defOp)) {
+      auto srcTy = split.getSrc().getType();
+      auto dstTy = cast<RankedTensorType>(cur.getType());
+      if (srcTy.getRank() < 3 || srcTy.getShape()[0] != dstTy.getShape()[0])
+        return nullptr;
+      auto *ctx = srcTy.getContext();
+      auto kReg = StringAttr::get(ctx, "register");
+      auto dim0 = StringAttr::get(ctx, "dim0");
+      LinearLayout srcL = toLinearLayout(srcTy);
+      LinearLayout dstL = toLinearLayout(dstTy);
+      for (StringAttr dim : srcL.getInDimNames()) {
+        if (dim == kReg)
+          continue;
+        if (!dstL.hasInDim(dim) ||
+            srcL.sublayout({dim}, {dim0}) != dstL.sublayout({dim}, {dim0}))
+          return nullptr;
+      }
+      int splitDim = srcTy.getRank() - 1;
+      const auto &srcReg = srcL.getBases().lookup(kReg);
+      const auto &dstReg = dstL.getBases().lookup(kReg);
+      if (srcReg.size() != dstReg.size() + 1)
+        return nullptr;
+      bool skipped = false;
+      size_t dstIdx = 0;
+      for (const auto &b : srcReg) {
+        if (!skipped && b[splitDim] == 1) {
+          if (b[0] != 0)
+            return nullptr;
+          skipped = true;
+          continue;
+        }
+        if (dstIdx >= dstReg.size() || b[0] != dstReg[dstIdx][0])
+          return nullptr;
+        ++dstIdx;
+      }
+      if (!skipped || dstIdx != dstReg.size())
+        return nullptr;
+      chainOps.push_back(split);
+      cur = split.getSrc();
+      continue;
+    }
+
+    if (auto trans = dyn_cast<triton::TransOp>(defOp)) {
+      auto order = trans.getOrder();
+      if (order.size() < 3 || order[0] != 0)
+        return nullptr;
+      chainOps.push_back(trans);
+      cur = trans.getSrc();
+      continue;
+    }
+
+    if (auto reshape = dyn_cast<triton::ReshapeOp>(defOp)) {
+      if (reshape.getAllowReorder())
+        return nullptr;
+      auto srcTy = reshape.getSrc().getType();
+      auto dstTy = reshape.getType();
+      if (srcTy.getRank() != 2 || dstTy.getRank() < 3 ||
+          srcTy.getShape()[0] != dstTy.getShape()[0] ||
+          isExpensiveView(srcTy, dstTy))
+        return nullptr;
+      auto dim0 = StringAttr::get(srcTy.getContext(), "dim0");
+      LinearLayout srcL = toLinearLayout(srcTy);
+      LinearLayout dstL = toLinearLayout(dstTy);
+      if (srcL.sublayout(llvm::to_vector(srcL.getInDimNames()), {dim0}) !=
+          dstL.sublayout(llvm::to_vector(dstL.getInDimNames()), {dim0}))
+        return nullptr;
+      chainOps.push_back(reshape);
+      cur = reshape.getSrc();
+      continue;
+    }
+
+    return nullptr;
+  }
+  return nullptr;
+}
+
+// Compute static trip count when scf.for bounds and positive step are constant.
+static std::optional<int64_t> getStaticTripCount(scf::ForOp forOp) {
+  auto getConst = [](Value v) -> std::optional<int64_t> {
+    auto cst = v.getDefiningOp<arith::ConstantOp>();
+    if (!cst)
+      return std::nullopt;
+    auto intAttr = dyn_cast<IntegerAttr>(cst.getValue());
+    if (!intAttr)
+      return std::nullopt;
+    return intAttr.getValue().getSExtValue();
+  };
+  auto lb = getConst(forOp.getLowerBound());
+  auto ub = getConst(forOp.getUpperBound());
+  auto step = getConst(forOp.getStep());
+  if (!lb || !ub || !step || *step <= 0)
+    return std::nullopt;
+  if (*ub <= *lb)
+    return 0;
+  uint64_t span = static_cast<uint64_t>(*ub) - static_cast<uint64_t>(*lb);
+  uint64_t s = static_cast<uint64_t>(*step);
+  return static_cast<int64_t>((span - 1) / s + 1);
+}
+
+// Shuffles per warp executed by lowerPPUTransposed8BitLdMatrix for one
+// eligible transposed 8-bit opA local_load (6 shuffles per 16 unique regs).
+static int64_t getLoadUnpermuteShufflesPerWarp(LocalLoadOp loadOp) {
+  RankedTensorType tensorTy = loadOp.getType();
+  auto kReg = StringAttr::get(tensorTy.getContext(), "register");
+  LinearLayout regL = toLinearLayout(tensorTy);
+  LinearLayout uniqueRegL = actionRemoveBroadcastedRegs(regL).apply(regL);
+  int64_t totalUniqueRegs = uniqueRegL.getInDimSize(kReg);
+  return (totalUniqueRegs / 16) * 6;
+}
+
+// Shuffles per warp executed by UnpermuteMmaRowsOpConversion for one
+// accumulator tensor at loop exit (3 shuffles per i32 pair; 16-bit elements
+// pack 2 adjacent N columns when reg[0] == (0, 1) and m8RegBit >= 1).
+static int64_t getExitUnpermuteShufflesPerWarp(RankedTensorType tensorTy) {
+  auto *ctx = tensorTy.getContext();
+  auto kReg = StringAttr::get(ctx, "register");
+  LinearLayout regL = toLinearLayout(tensorTy);
+  LinearLayout uniqueRegL = actionRemoveBroadcastedRegs(regL).apply(regL);
+  const auto &regBases = uniqueRegL.getBases().lookup(kReg);
+
+  auto isBasis = [](ArrayRef<int32_t> b, int mVal, int nVal) {
+    return b.size() == 2 && b[0] == mVal && b[1] == nVal;
+  };
+  int m8RegBit = -1;
+  for (size_t i = 0; i < regBases.size(); ++i) {
+    if (isBasis(regBases[i], 8, 0)) {
+      m8RegBit = static_cast<int>(i);
+      break;
+    }
+  }
+  int64_t totalUniqueRegs = uniqueRegL.getInDimSize(kReg);
+  unsigned elemBits = tensorTy.getElementType().getIntOrFloatBitWidth();
+  bool packTwo16Bit =
+      elemBits == 16 && m8RegBit >= 1 && isBasis(regBases[0], 0, 1);
+  int64_t numPairs =
+      packTwo16Bit ? (totalUniqueRegs / 4) : (totalUniqueRegs / 2);
+  return numPairs * 3;
+}
+
 // Trace a standalone transposed 8-bit opA dot with M-uniform C inside `forOp`
 // (e.g. `acc = acc + dot(V_trans, P, 0)`). Returns every SSA value along the
 // chain so the caller validates all forward uses of the standalone subgraph.
 static bool traceStandalonePermutedDot(
     Value v, scf::ForOp forOp, SmallVectorImpl<LocalLoadOp> &loads,
-    DenseSet<Operation *> &dotUsers, SmallVectorImpl<Value> &chainVals,
-    unsigned depth = 0) {
+    DenseSet<Operation *> &dotUsers, DenseSet<Operation *> &loadChainOps,
+    SmallVectorImpl<Value> &chainVals, unsigned depth = 0) {
   if (depth > 6)
     return false;
   Operation *defOp = v.getDefiningOp();
@@ -515,7 +719,7 @@ static bool traceStandalonePermutedDot(
         !hasIdenticalLinearLayout(cvt.getType(), cvt.getSrc().getType()))
       return false;
     if (!traceStandalonePermutedDot(cvt.getSrc(), forOp, loads, dotUsers,
-                                    chainVals, depth + 1))
+                                    loadChainOps, chainVals, depth + 1))
       return false;
     chainVals.push_back(v);
     return true;
@@ -526,7 +730,8 @@ static bool traceStandalonePermutedDot(
     if (idx >= waitOp->getNumOperands())
       return false;
     if (!traceStandalonePermutedDot(waitOp->getOperand(idx), forOp, loads,
-                                    dotUsers, chainVals, depth + 1))
+                                    dotUsers, loadChainOps, chainVals,
+                                    depth + 1))
       return false;
     chainVals.push_back(v);
     return true;
@@ -535,15 +740,19 @@ static bool traceStandalonePermutedDot(
     if (!isEligibleMmaAccumulatorType(dotOp.getType()) ||
         !isMUniform(dotOp.getC()))
       return false;
-    auto loadOp = dotOp.getA().getDefiningOp<LocalLoadOp>();
-    if (!loadOp || !forOp->isAncestor(loadOp) ||
-        !isEligibleTransposed8BitOpALoad(loadOp))
+    SmallVector<Operation *> aChainOps;
+    LocalLoadOp loadOp =
+        traceTransposed8BitOpALoad(dotOp.getA(), forOp, aChainOps);
+    if (!loadOp)
       return false;
     auto aTy = cast<RankedTensorType>(dotOp.getA().getType());
-    if (!hasMatchingMmaMGeometry(aTy, dotOp.getType()))
+    if (!hasMatchingMmaMGeometry(aTy, dotOp.getType()) ||
+        !hasMatchingMmaMGeometry(loadOp.getType(), dotOp.getType()))
       return false;
     loads.push_back(loadOp);
     dotUsers.insert(dotOp);
+    dotUsers.insert(aChainOps.begin(), aChainOps.end());
+    loadChainOps.insert(aChainOps.begin(), aChainOps.end());
     chainVals.push_back(v);
     return true;
   }
@@ -551,15 +760,19 @@ static bool traceStandalonePermutedDot(
     if (!isEligibleMmaAccumulatorType(wgmmaOp.getType()) ||
         !isMUniform(wgmmaOp.getC()))
       return false;
-    auto loadOp = wgmmaOp.getA().getDefiningOp<LocalLoadOp>();
-    if (!loadOp || !forOp->isAncestor(loadOp) ||
-        !isEligibleTransposed8BitOpALoad(loadOp))
+    SmallVector<Operation *> aChainOps;
+    LocalLoadOp loadOp =
+        traceTransposed8BitOpALoad(wgmmaOp.getA(), forOp, aChainOps);
+    if (!loadOp)
       return false;
     auto aTy = cast<RankedTensorType>(wgmmaOp.getA().getType());
-    if (!hasMatchingMmaMGeometry(aTy, wgmmaOp.getType()))
+    if (!hasMatchingMmaMGeometry(aTy, wgmmaOp.getType()) ||
+        !hasMatchingMmaMGeometry(loadOp.getType(), wgmmaOp.getType()))
       return false;
     loads.push_back(loadOp);
     dotUsers.insert(wgmmaOp);
+    dotUsers.insert(aChainOps.begin(), aChainOps.end());
+    loadChainOps.insert(aChainOps.begin(), aChainOps.end());
     chainVals.push_back(v);
     return true;
   }
@@ -570,6 +783,7 @@ struct HoistCandidate {
   unsigned iterIdx;
   SmallVector<LocalLoadOp> candidateLoads;
   DenseSet<Operation *> allowedLoadUsers;
+  DenseSet<Operation *> candidateChainOps;
   Value targetVal;
   Operation *insertAfterOp;
   bool active = true;
@@ -634,6 +848,7 @@ static void tryHoistForLoop(scf::ForOp forOp) {
     SmallVector<LocalLoadOp> candidateLoads;
     DenseSet<LocalLoadOp> candidateLoadSet;
     DenseSet<Operation *> allowedLoadUsers;
+    DenseSet<Operation *> candidateChainOps;
 
     auto addLoad = [&](LocalLoadOp loadOp) {
       if (candidateLoadSet.insert(loadOp).second)
@@ -669,18 +884,21 @@ static void tryHoistForLoop(scf::ForOp forOp) {
             valid = false;
             break;
           }
-          auto loadOp = dotOp.getA().getDefiningOp<LocalLoadOp>();
-          if (!loadOp || !forOp->isAncestor(loadOp) ||
-              !isEligibleTransposed8BitOpALoad(loadOp) ||
-              !isEligibleMmaAccumulatorType(dotOp.getType()) ||
+          SmallVector<Operation *> aChainOps;
+          LocalLoadOp loadOp =
+              traceTransposed8BitOpALoad(dotOp.getA(), forOp, aChainOps);
+          if (!loadOp || !isEligibleMmaAccumulatorType(dotOp.getType()) ||
               !hasMatchingMmaMGeometry(
                   cast<RankedTensorType>(dotOp.getA().getType()),
-                  dotOp.getType())) {
+                  dotOp.getType()) ||
+              !hasMatchingMmaMGeometry(loadOp.getType(), dotOp.getType())) {
             valid = false;
             break;
           }
           addLoad(loadOp);
           allowedLoadUsers.insert(dotOp);
+          allowedLoadUsers.insert(aChainOps.begin(), aChainOps.end());
+          candidateChainOps.insert(aChainOps.begin(), aChainOps.end());
           validatedOps.insert(dotOp);
           if (permutedVals.insert(dotOp.getResult()).second)
             changed = true;
@@ -694,18 +912,21 @@ static void tryHoistForLoop(scf::ForOp forOp) {
             valid = false;
             break;
           }
-          auto loadOp = wgmmaOp.getA().getDefiningOp<LocalLoadOp>();
-          if (!loadOp || !forOp->isAncestor(loadOp) ||
-              !isEligibleTransposed8BitOpALoad(loadOp) ||
-              !isEligibleMmaAccumulatorType(wgmmaOp.getType()) ||
+          SmallVector<Operation *> aChainOps;
+          LocalLoadOp loadOp =
+              traceTransposed8BitOpALoad(wgmmaOp.getA(), forOp, aChainOps);
+          if (!loadOp || !isEligibleMmaAccumulatorType(wgmmaOp.getType()) ||
               !hasMatchingMmaMGeometry(
                   cast<RankedTensorType>(wgmmaOp.getA().getType()),
-                  wgmmaOp.getType())) {
+                  wgmmaOp.getType()) ||
+              !hasMatchingMmaMGeometry(loadOp.getType(), wgmmaOp.getType())) {
             valid = false;
             break;
           }
           addLoad(loadOp);
           allowedLoadUsers.insert(wgmmaOp);
+          allowedLoadUsers.insert(aChainOps.begin(), aChainOps.end());
+          candidateChainOps.insert(aChainOps.begin(), aChainOps.end());
           validatedOps.insert(wgmmaOp);
           if (permutedVals.insert(wgmmaOp.getResult()).second)
             changed = true;
@@ -756,6 +977,7 @@ static void tryHoistForLoop(scf::ForOp forOp) {
           bool allOperandsValid = true;
           SmallVector<LocalLoadOp> extraLoads;
           DenseSet<Operation *> extraDotUsers;
+          DenseSet<Operation *> extraLoadChainOps;
           SmallVector<Value> extraChainVals;
 
           for (OpOperand &opnd : op.getOpOperands()) {
@@ -769,7 +991,7 @@ static void tryHoistForLoop(scf::ForOp forOp) {
             if (permutedVals.contains(v) || isMUniform(v))
               continue;
             if (traceStandalonePermutedDot(v, forOp, extraLoads, extraDotUsers,
-                                           extraChainVals))
+                                           extraLoadChainOps, extraChainVals))
               continue;
             allOperandsValid = false;
             break;
@@ -781,6 +1003,8 @@ static void tryHoistForLoop(scf::ForOp forOp) {
           for (LocalLoadOp loadOp : extraLoads)
             addLoad(loadOp);
           allowedLoadUsers.insert(extraDotUsers.begin(), extraDotUsers.end());
+          candidateChainOps.insert(extraLoadChainOps.begin(),
+                                   extraLoadChainOps.end());
           for (Value cv : extraChainVals) {
             if (permutedVals.insert(cv).second)
               changed = true;
@@ -927,14 +1151,16 @@ static void tryHoistForLoop(scf::ForOp forOp) {
       continue;
 
     candidates.push_back(HoistCandidate{iterIdx, std::move(candidateLoads),
-                                        std::move(allowedLoadUsers), targetVal,
+                                        std::move(allowedLoadUsers),
+                                        std::move(candidateChainOps), targetVal,
                                         insertAfterOp, /*active=*/true});
   }
 
   // Compute the maximal closed subset of active candidates whose local_loads
-  // are exclusively consumed by hoisted dots within the subset. This allows
-  // shared-LHS multi-accumulator loops (e.g. dual-GEMM) to hoist together while
-  // still rejecting any load with a side consumer.
+  // (and any intermediate K-split chain ops) are exclusively consumed within
+  // the subset. This allows shared-LHS multi-accumulator loops (e.g. dual-GEMM)
+  // to hoist together while rejecting any load or split chain with a side
+  // consumer.
   bool pruned = true;
   while (pruned) {
     pruned = false;
@@ -944,25 +1170,94 @@ static void tryHoistForLoop(scf::ForOp forOp) {
         unionAllowedUsers.insert(c.allowedLoadUsers.begin(),
                                  c.allowedLoadUsers.end());
     }
+    auto hasDisallowedUser = [&](Operation *op) {
+      for (Operation *user : op->getUsers()) {
+        if (!unionAllowedUsers.contains(user))
+          return true;
+      }
+      return false;
+    };
     for (HoistCandidate &c : candidates) {
       if (!c.active)
         continue;
       for (LocalLoadOp loadOp : c.candidateLoads) {
-        if (loadOp->hasAttr(kPermutedNonKAttr)) {
+        if (loadOp->hasAttr(kPermutedNonKAttr) || hasDisallowedUser(loadOp)) {
           c.active = false;
           pruned = true;
           break;
         }
-        for (Operation *loadUser : loadOp->getUsers()) {
-          if (!unionAllowedUsers.contains(loadUser)) {
-            c.active = false;
-            pruned = true;
-            break;
+      }
+      if (!c.active)
+        continue;
+      for (Operation *chainOp : c.candidateChainOps) {
+        if (hasDisallowedUser(chainOp)) {
+          c.active = false;
+          pruned = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Evaluate shuffle profitability per connected component of active candidates
+  // sharing any LocalLoadOp (counting each unique load once). Skip components
+  // whose exit unpermute cost meets or exceeds the saved in-loop load shuffles.
+  constexpr int64_t kDefaultDynamicTripCount = 16;
+  std::optional<int64_t> staticTrips = getStaticTripCount(forOp);
+  int64_t effectiveTrips = staticTrips.value_or(kDefaultDynamicTripCount);
+
+  DenseMap<LocalLoadOp, SmallVector<size_t, 2>> loadToCandidates;
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    if (!candidates[i].active)
+      continue;
+    for (LocalLoadOp loadOp : candidates[i].candidateLoads)
+      loadToCandidates[loadOp].push_back(i);
+  }
+
+  SmallVector<bool> visitedCand(candidates.size(), false);
+  for (size_t i = 0; i < candidates.size(); ++i) {
+    if (!candidates[i].active || visitedCand[i])
+      continue;
+    SmallVector<size_t> comp;
+    SmallVector<size_t> worklist = {i};
+    visitedCand[i] = true;
+    while (!worklist.empty()) {
+      size_t cur = worklist.pop_back_val();
+      comp.push_back(cur);
+      for (LocalLoadOp loadOp : candidates[cur].candidateLoads) {
+        for (size_t neighbor : loadToCandidates[loadOp]) {
+          if (!visitedCand[neighbor]) {
+            visitedCand[neighbor] = true;
+            worklist.push_back(neighbor);
           }
         }
-        if (!c.active)
-          break;
       }
+    }
+
+    DenseSet<LocalLoadOp> compLoads;
+    int64_t savedPerIter = 0;
+    int64_t exitShuffles = 0;
+    for (size_t idx : comp) {
+      const HoistCandidate &c = candidates[idx];
+      for (LocalLoadOp loadOp : c.candidateLoads) {
+        if (compLoads.insert(loadOp).second)
+          savedPerIter += getLoadUnpermuteShufflesPerWarp(loadOp);
+      }
+      if (!c.targetVal.use_empty()) {
+        exitShuffles += getExitUnpermuteShufflesPerWarp(
+            cast<RankedTensorType>(c.targetVal.getType()));
+      }
+    }
+
+    uint64_t savedShuffles =
+        (effectiveTrips > 0 && savedPerIter > 0)
+            ? llvm::SaturatingMultiply<uint64_t>(
+                  static_cast<uint64_t>(savedPerIter),
+                  static_cast<uint64_t>(effectiveTrips))
+            : 0;
+    if (savedShuffles <= static_cast<uint64_t>(exitShuffles)) {
+      for (size_t idx : comp)
+        candidates[idx].active = false;
     }
   }
 
