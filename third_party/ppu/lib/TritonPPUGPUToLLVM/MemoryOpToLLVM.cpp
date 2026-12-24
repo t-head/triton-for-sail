@@ -40,6 +40,7 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "triton/Tools/LayoutUtils.h"
+#include <array>
 
 namespace SharedToDotOperandPPUAIUV1 {
 Value convertLayout(int opIdx, ConversionPatternRewriter &rewriter,
@@ -80,6 +81,9 @@ LogicalResult lowerLdStMatrix(
     SharedMemoryObject smemObj, ConversionPatternRewriter &rewriter,
     const ppu::TargetInfo &targetInfo, const LLVMTypeConverter *typeConverter) {
   bool isStore = !vals.empty();
+  if ((isStore && !targetInfo.supportStMatrix()) ||
+      (!isStore && !targetInfo.supportLdMatrix()))
+    return failure();
 
   // Remove broadcasting from regLayout
   auto removeBroadcast = actionRemoveBroadcastedRegs(regLayout);
@@ -413,11 +417,14 @@ LogicalResult lowerPPULdMatrix(
   return success();
 }
 
-// Prove that the base pointer of a shared-memory memdesc is 16-byte aligned by
-// checking both its SharedEncodingTrait alignment and its allocation/view
-// provenance. Returns false conservatively for unproven producers.
-static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
-                                            llvm::SmallDenseSet<Value> &visited) {
+// Prove that the base pointer of a shared-memory memdesc is aligned to
+// `requiredAlign` bytes (a power of two) by checking both its
+// SharedEncodingTrait alignment and its allocation/view provenance. Returns
+// false conservatively for unproven producers.
+static bool isProvenAlignedMemDescBase(Value memDescVal, uint32_t requiredAlign,
+                                       llvm::SmallDenseSet<Value> &visited) {
+  assert(llvm::isPowerOf2_32(requiredAlign) && "alignment must be power of 2");
+  const uint64_t alignMask = requiredAlign - 1;
   if (!visited.insert(memDescVal).second)
     return true;
 
@@ -428,7 +435,8 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
   if (!sharedEnc)
     return false;
   int32_t encAlign = sharedEnc.getAlignment();
-  if (encAlign < 16 || (encAlign & 15) != 0)
+  if (encAlign < static_cast<int32_t>(requiredAlign) ||
+      (encAlign & alignMask) != 0)
     return false;
 
   if (auto arg = dyn_cast<BlockArgument>(memDescVal)) {
@@ -443,14 +451,20 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
       auto yieldOp = dyn_cast<scf::YieldOp>(forOp.getBody()->getTerminator());
       if (!yieldOp || iterIdx >= yieldOp.getNumOperands())
         return false;
-      return isProven16ByteAlignedMemDescBase(forOp.getInitArgs()[iterIdx],
-                                             visited) &&
-             isProven16ByteAlignedMemDescBase(yieldOp.getOperand(iterIdx),
-                                             visited);
+      return isProvenAlignedMemDescBase(forOp.getInitArgs()[iterIdx],
+                                        requiredAlign, visited) &&
+             isProvenAlignedMemDescBase(yieldOp.getOperand(iterIdx),
+                                        requiredAlign, visited);
     }
-    // Reject entry-block arguments (function parameters, RegionBranchOp
-    // region args, warp_specialize partition captures) whose base alignment
-    // cannot be proven from local provenance; allow non-entry CFG block args.
+    if (auto wsOp = dyn_cast<WarpSpecializePartitionsOp>(parentOp)) {
+      auto captures = wsOp.getParentOp().getExplicitCaptures();
+      if (arg.getArgNumber() >= captures.size())
+        return false;
+      return isProvenAlignedMemDescBase(captures[arg.getArgNumber()],
+                                        requiredAlign, visited);
+    }
+    // Reject unproven entry-block arguments (function parameters, RegionBranchOp
+    // region args, etc.); allow non-entry CFG block args by checking edges.
     if (owner->isEntryBlock())
       return false;
     // CFG block argument (e.g. after scf-to-cf): check all predecessor edges.
@@ -468,8 +482,8 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
         if (arg.getArgNumber() >= operands.size() ||
             operands.isOperandProduced(arg.getArgNumber()))
           return false;
-        if (!isProven16ByteAlignedMemDescBase(operands[arg.getArgNumber()],
-                                             visited))
+        if (!isProvenAlignedMemDescBase(operands[arg.getArgNumber()],
+                                        requiredAlign, visited))
           return false;
         matched = true;
       }
@@ -485,12 +499,13 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
 
   if (auto allocOp = dyn_cast<LocalAllocOp>(defOp)) {
     int32_t allocAlign = allocOp.getAlignmentOrDefault();
-    if (!allocOp.isSharedMemoryAlloc() || allocAlign < 16 ||
-        (allocAlign & 15) != 0)
+    if (!allocOp.isSharedMemoryAlloc() ||
+        allocAlign < static_cast<int32_t>(requiredAlign) ||
+        (allocAlign & alignMask) != 0)
       return false;
     if (auto offAttr =
             allocOp->getAttrOfType<IntegerAttr>("allocation.offset")) {
-      if ((offAttr.getValue().getZExtValue() & 15) != 0)
+      if ((offAttr.getValue().getZExtValue() & alignMask) != 0)
         return false;
     }
     return true;
@@ -498,13 +513,15 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
   if (auto subsliceOp = dyn_cast<MemDescSubsliceOp>(defOp)) {
     // MemDescSubsliceOp preserves smemObj.base; subslice offset alignment is
     // checked separately via getMaskSpanOffsets.
-    return isProven16ByteAlignedMemDescBase(subsliceOp.getSrc(), visited);
+    return isProvenAlignedMemDescBase(subsliceOp.getSrc(), requiredAlign,
+                                      visited);
   }
   if (auto transOp = dyn_cast<MemDescTransOp>(defOp)) {
-    return isProven16ByteAlignedMemDescBase(transOp.getSrc(), visited);
+    return isProvenAlignedMemDescBase(transOp.getSrc(), requiredAlign, visited);
   }
   if (auto reshapeOp = dyn_cast<MemDescReshapeOp>(defOp)) {
-    return isProven16ByteAlignedMemDescBase(reshapeOp.getSrc(), visited);
+    return isProvenAlignedMemDescBase(reshapeOp.getSrc(), requiredAlign,
+                                      visited);
   }
   if (auto indexOp = dyn_cast<MemDescIndexOp>(defOp)) {
     if (isa<PaddedSharedEncodingAttr>(memDescTy.getEncoding()))
@@ -515,9 +532,9 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
     int64_t strideElems = product(
         getAllocationShapePerCTA(memDescTy.getEncoding(), memDescTy.getShape()));
     int64_t strideBytes = strideElems * (elemTy.getIntOrFloatBitWidth() / 8);
-    if ((strideBytes & 15) != 0)
+    if ((strideBytes & alignMask) != 0)
       return false;
-    return isProven16ByteAlignedMemDescBase(indexOp.getSrc(), visited);
+    return isProvenAlignedMemDescBase(indexOp.getSrc(), requiredAlign, visited);
   }
   if (auto reinterpretOp = dyn_cast<MemDescReinterpretOp>(defOp)) {
     MemDescType srcTy = reinterpretOp.getSrc().getType();
@@ -531,13 +548,16 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
     if (!llvm::isPowerOf2_64(srcElemBytes))
       return false;
     uint64_t srcSpanElems = SharedMemoryObject::getMaskSpanOffsets(srcTy);
-    if (((srcSpanElems * srcElemBytes) & 15) != 0)
+    if (((srcSpanElems * srcElemBytes) & alignMask) != 0)
       return false;
-    return isProven16ByteAlignedMemDescBase(reinterpretOp.getSrc(), visited);
+    return isProvenAlignedMemDescBase(reinterpretOp.getSrc(), requiredAlign,
+                                      visited);
   }
   if (auto selectOp = dyn_cast<arith::SelectOp>(defOp)) {
-    return isProven16ByteAlignedMemDescBase(selectOp.getTrueValue(), visited) &&
-           isProven16ByteAlignedMemDescBase(selectOp.getFalseValue(), visited);
+    return isProvenAlignedMemDescBase(selectOp.getTrueValue(), requiredAlign,
+                                      visited) &&
+           isProvenAlignedMemDescBase(selectOp.getFalseValue(), requiredAlign,
+                                      visited);
   }
   if (auto ifOp = dyn_cast<scf::IfOp>(defOp)) {
     if (!ifOp.elseBlock())
@@ -548,10 +568,10 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
     if (!thenYield || !elseYield || resIdx >= thenYield.getNumOperands() ||
         resIdx >= elseYield.getNumOperands())
       return false;
-    return isProven16ByteAlignedMemDescBase(thenYield.getOperand(resIdx),
-                                           visited) &&
-           isProven16ByteAlignedMemDescBase(elseYield.getOperand(resIdx),
-                                           visited);
+    return isProvenAlignedMemDescBase(thenYield.getOperand(resIdx),
+                                      requiredAlign, visited) &&
+           isProvenAlignedMemDescBase(elseYield.getOperand(resIdx),
+                                      requiredAlign, visited);
   }
   if (auto forOp = dyn_cast<scf::ForOp>(defOp)) {
     unsigned resIdx = cast<OpResult>(memDescVal).getResultNumber();
@@ -559,9 +579,10 @@ static bool isProven16ByteAlignedMemDescBase(Value memDescVal,
     if (!yieldOp || resIdx >= forOp.getInitArgs().size() ||
         resIdx >= yieldOp.getNumOperands())
       return false;
-    return isProven16ByteAlignedMemDescBase(forOp.getInitArgs()[resIdx],
-                                           visited) &&
-           isProven16ByteAlignedMemDescBase(yieldOp.getOperand(resIdx), visited);
+    return isProvenAlignedMemDescBase(forOp.getInitArgs()[resIdx],
+                                      requiredAlign, visited) &&
+           isProvenAlignedMemDescBase(yieldOp.getOperand(resIdx), requiredAlign,
+                                      visited);
   }
   return false;
 }
@@ -650,7 +671,8 @@ LogicalResult lowerPPUTransposed8BitLdMatrix(
     return failure();
 
   llvm::SmallDenseSet<Value> visitedMemDescs;
-  if (!isProven16ByteAlignedMemDescBase(memDescVal, visitedMemDescs))
+  if (!isProvenAlignedMemDescBase(memDescVal, /*requiredAlign=*/16,
+                                  visitedMemDescs))
     return failure();
 
   const int kDim = dotEnc.getOpIdx() == 0 ? 1 : 0;
@@ -1063,6 +1085,256 @@ private:
   const ppu::TargetInfo &targetInfo;
 };
 
+// Lower orthogonal 8-bit register -> shared-memory stores via zero-scratch,
+// zero-barrier warp-local butterfly transposes and aligned i32/i16 stores.
+// Swaps lane bits mapping to byte offsets 1 (and 2) with register bits chosen
+// to maximize 32-bank GF(2) rank across all swizzle widths (0/32/64/128).
+LogicalResult lowerPPUVectorized8BitStore(
+    Location loc, RankedTensorType regTy, Value memDescVal,
+    MemDescType memDescType, ArrayRef<Value> inVals, SharedMemoryObject smemObj,
+    ConversionPatternRewriter &rewriter) {
+  Type elemTy = regTy.getElementType();
+  Attribute enc = memDescType.getEncoding();
+  if (triton::gpu::lookupThreadsPerWarp(rewriter) != 32 ||
+      regTy.getRank() != 2 || memDescType.getRank() != 2 ||
+      !elemTy.isIntOrFloat() || elemTy.getIntOrFloatBitWidth() != 8 ||
+      !isa<SharedEncodingTrait>(enc) ||
+      isa<PaddedSharedEncodingAttr, PPUAIUSharedEncodingAttr>(enc))
+    return failure();
+  if (auto nvmma = dyn_cast<NVMMASharedEncodingAttr>(enc))
+    if (nvmma.getFp4Padded())
+      return failure();
+
+  auto *ctx = regTy.getContext();
+  auto S = [ctx](StringRef v) { return StringAttr::get(ctx, v); };
+  auto kReg = S("register"), kLane = S("lane"), kWarp = S("warp");
+  auto kBlock = S("block"), kOffset = S("offset");
+
+  LinearLayout regLayout = toLinearLayout(regTy);
+  LinearLayout sharedLayout = toLinearLayout(memDescType);
+  if ((regLayout.hasInDim(kBlock) && regLayout.getInDimSize(kBlock) > 1) ||
+      (sharedLayout.hasInDim(kBlock) &&
+       sharedLayout.getInDimSize(kBlock) > 1) ||
+      !sharedLayout.isInvertible())
+    return failure();
+
+  LinearLayout cvt = regLayout.invertAndCompose(sharedLayout);
+  if (!cvt.isTrivialOver({kBlock}))
+    return failure();
+  cvt = cvt.sublayout({kReg, kLane, kWarp}, {kOffset});
+  if (cvt.getNumOutDims() != 1 || *cvt.getOutDimNames().begin() != kOffset)
+    return failure();
+
+  SmallVector<Value> vals(inVals.begin(), inVals.end());
+  if (auto rmBcast = actionRemoveBroadcastedRegs(cvt); !rmBcast.isIdentity()) {
+    cvt = rmBcast.apply(cvt);
+    vals = rmBcast.apply(vals);
+  }
+  const auto &regBases = cvt.getBases().lookup(kReg);
+  const auto &laneBases = cvt.getBases().lookup(kLane);
+  const auto &warpBases = cvt.getBases().lookup(kWarp);
+  const int numRegBits = static_cast<int>(regBases.size());
+  if (static_cast<int32_t>(vals.size()) != cvt.getInDimSize(kReg) ||
+      laneBases.size() != 5 || numRegBits < 1)
+    return failure();
+
+  int lBit1 = -1, lBit2 = -1;
+  for (int i = 0; i < 5; ++i) {
+    if (laneBases[i][0] == 1) {
+      if (lBit1 != -1)
+        return failure();
+      lBit1 = i;
+    } else if (laneBases[i][0] == 2) {
+      if (lBit2 != -1)
+        return failure();
+      lBit2 = i;
+    }
+  }
+  if (lBit1 < 0)
+    return failure();
+
+  uint64_t maskSpanAffineOffset = smemObj.getMaskSpanOffsets(memDescType);
+  auto canUseVec = [&](uint32_t v) -> bool {
+    const uint32_t mask = v - 1;
+    const int skipB = v == 4 ? lBit2 : -1;
+    auto unaligned = [mask](const auto &b) { return (b[0] & mask) != 0; };
+    if ((v == 4 && (lBit2 < 0 || numRegBits < 2)) ||
+        (maskSpanAffineOffset & mask) != 0 ||
+        llvm::any_of(regBases, unaligned) || llvm::any_of(warpBases, unaligned))
+      return false;
+    for (int i = 0; i < 5; ++i)
+      if (i != lBit1 && i != skipB && (laneBases[i][0] & mask) != 0)
+        return false;
+    llvm::SmallDenseSet<Value> visited;
+    return isProvenAlignedMemDescBase(memDescVal, v, visited);
+  };
+  const int vec = canUseVec(4) ? 4 : (canUseVec(2) ? 2 : 0);
+  if (vec == 0)
+    return failure();
+
+  // Choose register bit(s) maximizing GF(2) rank of 32-bank index (off>>2)&31.
+  auto evalRank = [&](int i, int j) -> int {
+    int basis[5] = {}, rank = 0;
+    for (int k = 0; k < 5; ++k) {
+      int32_t off = (k == lBit1)             ? regBases[i][0]
+                    : (k == lBit2 && j >= 0) ? regBases[j][0]
+                                             : laneBases[k][0];
+      for (int x = (off >> 2) & 0x1f, bit = 4; bit >= 0 && x; --bit) {
+        if (!(x & (1 << bit)))
+          continue;
+        if (!basis[bit]) {
+          basis[bit] = x;
+          ++rank;
+          break;
+        }
+        x ^= basis[bit];
+      }
+    }
+    return rank;
+  };
+  int rA = 0, rB = -1, bestRank = -1;
+  for (int i = 0; i < numRegBits; ++i)
+    for (int j = vec == 4 ? i + 1 : -1; j < (vec == 4 ? numRegBits : 0); ++j)
+      if (int rank = evalRank(i, j); rank > bestRank)
+        bestRank = rank, rA = i, rB = j;
+
+  std::vector<std::vector<int32_t>> addrLaneBases = laneBases;
+  addrLaneBases[lBit1] = regBases[rA];
+  if (vec == 4)
+    addrLaneBases[lBit2] = regBases[rB];
+
+  LinearLayout addrLayout({{kLane, addrLaneBases}, {kWarp, warpBases}},
+                          cvt.getOutDims(), /*requireSurjective=*/false);
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  auto smemPtrTy = ptr_ty(ctx, 3);
+  Value smemBase = smemObj.getBase();
+  Value affineOffset = smemObj.getShmemOffset(loc, rewriter, memDescType);
+  auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
+  Value regBase = b.xor_(
+      applyLinearLayout(loc, rewriter, addrLayout,
+                        {{kLane, laneId}, {kWarp, warpId}})[0]
+          .second,
+      affineOffset);
+
+  uint64_t dynamicMask = maskSpanAffineOffset;
+  for (const auto &v : addrLaneBases)
+    dynamicMask |= static_cast<uint64_t>(v[0]);
+  for (const auto &v : warpBases)
+    dynamicMask |= static_cast<uint64_t>(v[0]);
+
+  SmallVector<int> remBits;
+  for (int k = 0; k < numRegBits; ++k)
+    if (k != rA && k != rB)
+      remBits.push_back(k);
+  const int numGroups = 1 << remBits.size();
+
+  auto getGroupInfo = [&](int g) -> std::pair<int, Value> {
+    int baseRegIdx = 0;
+    int32_t tileOff = 0;
+    for (auto [bit, rk] : llvm::enumerate(remBits))
+      if ((g >> bit) & 1)
+        baseRegIdx |= (1 << rk), tileOff ^= regBases[rk][0];
+    Value off = regBase;
+    if (tileOff != 0)
+      off = (static_cast<uint64_t>(tileOff) & dynamicMask) == 0
+                ? Value(b.add(regBase, b.i32_val(tileOff)))
+                : Value(b.xor_(regBase, b.i32_val(tileOff)));
+    return {baseRegIdx, b.gep(smemPtrTy, i8_ty, smemBase, off,
+                              LLVM::GEPNoWrapFlags::inbounds)};
+  };
+
+  Type vec4I8Ty = vec_ty(i8_ty, 4);
+  auto pack4 = [&](std::array<Value, 4> bytes) -> Value {
+    Value v = b.undef(vec4I8Ty);
+    for (auto [i, byte] : llvm::enumerate(bytes)) {
+      Value b8 = byte.getType() == i8_ty ? byte : b.bitcast(byte, i8_ty);
+      v = b.insert_element(vec4I8Ty, v, b8, b.i32_val(i));
+    }
+    return b.bitcast(v, i32_ty);
+  };
+  auto selImm = [&](Value p, int32_t t, int32_t f) -> Value {
+    return b.select(p, b.i32_val(t), b.i32_val(f));
+  };
+  auto prmt = [&](Value x, Value y, Value s) {
+    return permute(loc, rewriter, x, y, s);
+  };
+  auto shfl = [&](Value x, int m) { return shuffleXor(loc, rewriter, x, m); };
+
+  const int maskA = 1 << lBit1, bitA = 1 << rA;
+  Value pA = b.icmp_ne(b.and_(laneId, b.i32_val(maskA)), b.i32_val(0));
+
+  if (vec == 4) {
+    const int maskB = 1 << lBit2, bitB = 1 << rB;
+    Value pB = b.icmp_ne(b.and_(laneId, b.i32_val(maskB)), b.i32_val(0));
+    auto packQuad = [&](int r) {
+      return pack4(
+          {vals[r], vals[r | bitA], vals[r | bitB], vals[r | bitA | bitB]});
+    };
+    if (numGroups >= 2) {
+      // Ship-paired 4-byte transpose: 2 shfl.sync.bfly + 6 prmt.b32 per 8B.
+      Value selShipA = selImm(pA, 0x6420, 0x7531);
+      Value selUnpA0 = selImm(pA, 0x3514, 0x5240);
+      Value selUnpA1 = selImm(pA, 0x3716, 0x7260);
+      Value selShipB = selImm(pB, 0x5410, 0x7632);
+      Value selUnpB0 = selImm(pB, 0x3254, 0x5410);
+      Value selUnpB1 = selImm(pB, 0x3276, 0x7610);
+      for (int g = 0; g < numGroups; g += 2) {
+        auto [r0, ptr0] = getGroupInfo(g);
+        auto [r1, ptr1] = getGroupInfo(g + 1);
+        Value v0 = packQuad(r0), v1 = packQuad(r1);
+        Value recvA = shfl(prmt(v0, v1, selShipA), maskA);
+        Value w0 = prmt(v0, recvA, selUnpA0), w1 = prmt(v1, recvA, selUnpA1);
+        Value recvB = shfl(prmt(w0, w1, selShipB), maskB);
+        b.store(prmt(w0, recvB, selUnpB0), ptr0, /*alignment=*/4);
+        b.store(prmt(w1, recvB, selUnpB1), ptr1, /*alignment=*/4);
+      }
+    } else {
+      auto [r0, ptr0] = getGroupInfo(0);
+      Value v0 = packQuad(r0);
+      Value w = prmt(v0, shfl(v0, maskA), selImm(pA, 0x3715, 0x6240));
+      b.store(prmt(w, shfl(w, maskB), selImm(pB, 0x3276, 0x5410)), ptr0,
+              /*alignment=*/4);
+    }
+    return success();
+  }
+
+  // vec == 2: 2-byte aligned stores (i16, align 2).
+  Value selA = selImm(pA, 0x3715, 0x6240);
+  Value zero8 = numGroups == 1 ? b.i8_val(0) : Value();
+  for (int g = 0; g < numGroups; g += 2) {
+    bool hasSecond = (g + 1) < numGroups;
+    auto [r0, ptr0] = getGroupInfo(g);
+    auto [r1, ptr1] =
+        hasSecond ? getGroupInfo(g + 1) : std::pair<int, Value>{0, Value()};
+    Value v = pack4({vals[r0], vals[r0 | bitA], hasSecond ? vals[r1] : zero8,
+                     hasSecond ? vals[r1 | bitA] : zero8});
+    Value w = prmt(v, shfl(v, maskA), selA);
+    b.store(b.trunc(i16_ty, w), ptr0, /*alignment=*/2);
+    if (hasSecond)
+      b.store(b.trunc(i16_ty, b.lshr(w, b.i32_val(16))), ptr1,
+              /*alignment=*/2);
+  }
+  return success();
+}
+
+LogicalResult lowerPPUSharedStore(Location loc, RankedTensorType regTy,
+                                  Value memDescVal, MemDescType memDescType,
+                                  Value llvmSrc, SharedMemoryObject smemObj,
+                                  ConversionPatternRewriter &rewriter,
+                                  const ppu::TargetInfo &targetInfo,
+                                  const LLVMTypeConverter *typeConverter) {
+  auto values = unpackLLElements(loc, llvmSrc, rewriter);
+  Type elemTy = regTy.getElementType();
+  if (elemTy.isIntOrFloat() && elemTy.getIntOrFloatBitWidth() == 8 &&
+      !targetInfo.supportLdStMatrixB8() &&
+      succeeded(lowerPPUVectorized8BitStore(loc, regTy, memDescVal, memDescType,
+                                            values, smemObj, rewriter))) {
+    return success();
+  }
+  return lowerLdStMatrix(loc, toLinearLayout(regTy), memDescType, values,
+                         smemObj, rewriter, targetInfo, typeConverter);
+}
+
 struct LocalAllocOpConversion
     : public ConvertOpToLLVMPattern<triton::gpu::LocalAllocOp> {
   LocalAllocOpConversion(const LLVMTypeConverter &converter,
@@ -1074,7 +1346,7 @@ struct LocalAllocOpConversion
   LogicalResult
   matchAndRewrite(triton::gpu::LocalAllocOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (!op.getSrc())
+    if (!op.getSrc() || !op.isSharedMemoryAlloc())
       return failure();
     MemDescType memDescType = op.getType();
     RankedTensorType regTy = op.getSrc().getType();
@@ -1083,19 +1355,12 @@ struct LocalAllocOpConversion
         LLVM::getSharedMemoryBase(op.getLoc(), rewriter, targetInfo, op);
     auto smemObj = SharedMemoryObject(
         smemBase, llvmElemTy, memDescType.getRank(), op.getLoc(), rewriter);
-
-    auto regLayout = toLinearLayout(regTy);
-    auto values = unpackLLElements(op.getLoc(), adaptor.getSrc(), rewriter);
-    auto result =
-        lowerLdStMatrix(op.getLoc(), regLayout, memDescType, values, smemObj,
-                        rewriter, targetInfo, getTypeConverter());
-    if (failed(result)) {
+    if (failed(lowerPPUSharedStore(op.getLoc(), regTy, op.getResult(),
+                                   memDescType, adaptor.getSrc(), smemObj,
+                                   rewriter, targetInfo, getTypeConverter())))
       return failure();
-    }
-
-    auto retVal =
-        getStructFromSharedMemoryObject(op.getLoc(), smemObj, rewriter);
-    rewriter.replaceOp(op, retVal);
+    rewriter.replaceOp(
+        op, getStructFromSharedMemoryObject(op.getLoc(), smemObj, rewriter));
     return success();
   }
 
@@ -1119,15 +1384,10 @@ struct LocalStoreOpConversion
     Type llvmElemTy = typeConverter->convertType(srcTy.getElementType());
     SharedMemoryObject smemObj = LLVM::getSharedMemoryObjectFromStruct(
         op.getLoc(), adaptor.getDst(), llvmElemTy, rewriter);
-
-    auto regLayout = toLinearLayout(srcTy);
-    auto values = unpackLLElements(op.getLoc(), adaptor.getSrc(), rewriter);
-    auto result =
-        lowerLdStMatrix(op.getLoc(), regLayout, memDescType, values, smemObj,
-                        rewriter, targetInfo, getTypeConverter());
-    if (failed(result)) {
+    if (failed(lowerPPUSharedStore(op.getLoc(), srcTy, op.getDst(), memDescType,
+                                   adaptor.getSrc(), smemObj, rewriter,
+                                   targetInfo, getTypeConverter())))
       return failure();
-    }
     rewriter.eraseOp(op);
     return success();
   }
