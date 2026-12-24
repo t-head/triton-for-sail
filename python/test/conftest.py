@@ -1,7 +1,5 @@
 import pytest
 import tempfile
-import torch
-from triton._internal_testing import is_ppu
 
 
 def pytest_configure(config):
@@ -12,14 +10,6 @@ def pytest_configure(config):
 
 def pytest_addoption(parser):
     parser.addoption("--device", action="store", default="cuda")
-
-
-def pytest_collection_modifyitems(items):
-    if is_ppu() and torch.cuda.get_device_capability() not in ((8, 0), (8, 9)):
-        marker = pytest.mark.skip(reason="AIU tests currently support only PPU1.0 and PPU1.5")
-        for item in items:
-            if "ppu" in item.path.parts and "aiu" in item.path.parts:
-                item.add_marker(marker)
 
 
 @pytest.fixture
