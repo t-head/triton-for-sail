@@ -98,6 +98,17 @@ tt.func @arrive_then_wait_barrier(%phase: i32) {
   ttng.wait_barrier %barrier, %phase : !ttg.memdesc<1xi64, #barrier_shared, #smem, mutable>
   tt.return
 }
+
+// CHECK-LABEL: @ppu_arrive_then_wait_barrier
+tt.func @ppu_arrive_then_wait_barrier(%phase: i32) {
+  %barrier = ttg.local_alloc : () -> !ttg.memdesc<1xi64, #barrier_shared, #smem, mutable>
+  // CHECK: ttpg.arrive_barrier
+  // CHECK-NEXT: ttg.barrier local
+  // CHECK-NEXT: ttpg.wait_barrier
+  ttpg.arrive_barrier %barrier, 1 : !ttg.memdesc<1xi64, #barrier_shared, #smem, mutable>
+  ttpg.wait_barrier %barrier, %phase : !ttg.memdesc<1xi64, #barrier_shared, #smem, mutable>
+  tt.return
+}
 }
 
 // -----

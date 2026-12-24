@@ -1648,6 +1648,7 @@ public:
     StringRef target = targetAttr.strref();
     StringRef key = target.starts_with("cuda:")  ? "nvidia"
                     : target.starts_with("hip:") ? "amd"
+                    : target.starts_with("ppu:") ? "ppu"
                                                  : "";
     if (key.empty()) {
       module.emitError("unsupported ConSan target '") << target << "'";

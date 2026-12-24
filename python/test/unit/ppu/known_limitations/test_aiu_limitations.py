@@ -6,9 +6,9 @@ import pytest
 import torch
 import triton
 import triton.language as tl
-from triton._internal_testing import is_ppu
+from triton._internal_testing import is_ppu, is_ppu_0010, is_ppu_0015
 
-pytestmark = pytest.mark.skipif(not is_ppu(), reason="Requires PPU")
+pytestmark = pytest.mark.skipif(not (is_ppu_0010() or is_ppu_0015()), reason="Requires PPU1.0 or PPU1.5")
 
 
 class _AIULimitation(RuntimeError):

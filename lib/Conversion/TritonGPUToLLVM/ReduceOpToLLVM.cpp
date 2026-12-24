@@ -422,9 +422,19 @@ private:
     Location loc = op.getLoc();
     SmallVector<Value> results(op.getNumOperands());
     for (unsigned i = 0; i < op.getNumOperands(); ++i) {
-      results[i] =
-          packUniqueTensorElements(loc, getTypeConverter(), accs[i], rewriter,
-                                   op.getResult()[i].getType());
+      Type resultTy = op.getResult()[i].getType();
+      if (auto tensorTy = dyn_cast<RankedTensorType>(resultTy)) {
+        auto layout = triton::gpu::toLinearLayout(tensorTy);
+        auto outDims = llvm::to_vector(layout.getOutDimNames());
+        if (layout.sublayoutIsZero({rewriter.getStringAttr("lane")}, outDims)) {
+          for (Value &val : accs[i])
+            val = targetInfo.toUniform(rewriter, loc, val);
+        }
+      } else {
+        accs[i].front() = targetInfo.toUniform(rewriter, loc, accs[i].front());
+      }
+      results[i] = packUniqueTensorElements(loc, getTypeConverter(), accs[i],
+                                            rewriter, resultTy);
     }
     rewriter.replaceOp(op, results);
   }
@@ -472,6 +482,7 @@ private:
               .getResult(0);
       auto cvt =
           triton::gpu::ConvertLayoutOp::create(rewriter, loc, dstTy, srcTensor);
+      cvt->setAttr("ttg.reduce_generated", rewriter.getUnitAttr());
       triton::nvidia_gpu::copyClusterBarrierMbarOffset(op, cvt);
       cvt->setAttr("allocation.offset",
                    IntegerAttr::get(offsetTy, baseOffset + scratch.offsets[i]));
