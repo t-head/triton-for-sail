@@ -1,6 +1,10 @@
 #include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/TypeUtilities.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/AxisInfo.h"
@@ -167,8 +171,9 @@ static int minNumInterleavedCommitOps(Operation *waitOp) {
 // Specifically, this function finds all warp_group_dot ops that elements of
 // `values` depend on.  Then it adds the MemDesc operands of those dots to the
 // wait.
-static void threadValuesThroughWait(ttpg::WarpGroupDotWaitOp wait,
-                                    MutableArrayRef<Value> values) {
+static ttpg::WarpGroupDotWaitOp
+threadValuesThroughWait(ttpg::WarpGroupDotWaitOp wait,
+                        MutableArrayRef<Value> values) {
   IRRewriter builder(wait.getContext());
   builder.setInsertionPoint(wait);
 
@@ -228,6 +233,7 @@ static void threadValuesThroughWait(ttpg::WarpGroupDotWaitOp wait,
       operand.replaceUsesWithIf(newWait.getResult(i), dominatedByNewWait);
   }
   wait->erase();
+  return newWait;
 }
 
 // Split the LHS of a RSWGMMADot operation into multiple
@@ -419,8 +425,8 @@ splitRSDots(const llvm::MapVector<Operation *, int> &dots) {
 // in the loop's iter_args.  (Rule (2) above ensures this is well-defined.)
 //
 template <typename DotOpType>
-static std::optional<int> dotCanBeProperlyAsync(DotOpType dotOp,
-                                                scf::ForOp forOp) {
+static std::optional<int> dotPassesCrossIterRules1And2(DotOpType dotOp,
+                                                       scf::ForOp forOp) {
   LDBG("Considering whether to make MMAv3 dot properly async: " << dotOp);
 
   auto checkOperand = [&](Value operand) {
@@ -515,9 +521,13 @@ static std::optional<int> dotCanBeProperlyAsync(DotOpType dotOp,
   if (!iterArg)
     return std::nullopt;
 
-  // Rule 3a: Check that every use of the dot’s result (iterArg) eventually
-  // reaches a WarpGroupDotOp (with use index 2), possibly after passing through
-  // a chain of noops
+  return iterArgIdx;
+}
+
+// Rule 3a: Check that every use of the dot's result (iterArg) eventually
+// reaches a WarpGroupDotOp/WarpGroupDotScaledOp (with use index 2), possibly
+// after passing through a chain of noops.
+static bool iterArgUsedOnlyAsDotC(Value iterArg) {
   std::function<bool(OpOperand &)> isTransitivelyWarpGroupDot =
       [&](OpOperand &use) -> bool {
     Operation *user = use.getOwner();
@@ -528,14 +538,14 @@ static std::optional<int> dotCanBeProperlyAsync(DotOpType dotOp,
                           isTransitivelyWarpGroupDot);
     return false;
   };
+  return llvm::all_of(iterArg.getUses(), isTransitivelyWarpGroupDot);
+}
 
-  if (llvm::all_of(iterArg.getUses(), isTransitivelyWarpGroupDot))
-    return iterArgIdx;
-
-  // Rule 3b: Are all users of the dot's result from iteration i-1 after the
-  // first `warp_group_dot_wait {pendings=0}` op?  If so, the dot can be
-  // properly async, but we have to thread its result from iteration i-1 through
-  // the wait.
+// Rule 3b: Are all users of the dot's result from iteration i-1 after the
+// first `warp_group_dot_wait {pendings=0}` op?  If so, thread `iterArg` through
+// that wait and return true.
+static bool tryThreadIterArgThroughZeroWait(Operation *dotOp, Value iterArg,
+                                            scf::ForOp forOp) {
   auto waitOps = forOp.getBody()->getOps<ttpg::WarpGroupDotWaitOp>();
   auto firstWaitOpIter = llvm::find_if(
       waitOps, [&](auto waitOp) { return waitOp.getPendings() == 0; });
@@ -551,15 +561,360 @@ static std::optional<int> dotCanBeProperlyAsync(DotOpType dotOp,
          "warp_group_dot_wait "
          "{pendings=0}.\n"
          << "  wait: " << *firstWaitOpIter << "\n"
-         << "  dot: " << dotOp);
+         << "  dot: " << *dotOp);
     threadValuesThroughWait(*firstWaitOpIter, {iterArg});
-    return iterArgIdx;
+    return true;
   }
 
   LDBG("Can't make dot async because its result from i-1 is used by "
        "something other than another MMAv3 dot as the `c` operand.");
-  return std::nullopt;
+  return false;
 }
+
+namespace {
+
+// Underlying shared-memory roots of a MemDesc value for SMEM clobber detection
+// and bounding concurrent loop-local allocations.
+struct SmemRoots {
+  // Resolved LocalAllocOp results and function entry-block arguments.
+  SmallPtrSet<Value, 4> roots;
+  bool hasOpaqueRoot = false;
+  bool hasLoopLocalAlloc = false;
+
+  bool mayAlias(const SmemRoots &other) const {
+    if (hasOpaqueRoot || other.hasOpaqueRoot)
+      return true;
+    bool thisHasArg = false;
+    for (Value r : roots) {
+      if (other.roots.contains(r))
+        return true;
+      thisHasArg |= isa<BlockArgument>(r);
+    }
+    return thisHasArg && llvm::any_of(other.roots, [](Value r) {
+             return isa<BlockArgument>(r);
+           });
+  }
+};
+
+struct InFlightDot {
+  Operation *dotOp;
+  SmemRoots smemRoots;
+};
+
+void addSmemRoots(Value rootVal, scf::ForOp forOp, SmemRoots &res) {
+  if (!isa<ttg::MemDescType>(rootVal.getType()))
+    return;
+  SmallVector<Value, 8> worklist = {rootVal};
+  SmallPtrSet<Value, 8> visited;
+  auto enqueueForIter = [&](scf::ForOp loopOp, unsigned idx) {
+    auto yieldOp = dyn_cast<scf::YieldOp>(loopOp.getBody()->getTerminator());
+    if (!yieldOp || idx >= loopOp.getInitArgs().size() ||
+        idx >= yieldOp.getNumOperands())
+      res.hasOpaqueRoot = true;
+    else {
+      worklist.push_back(loopOp.getInitArgs()[idx]);
+      worklist.push_back(yieldOp.getOperand(idx));
+    }
+  };
+  while (!worklist.empty()) {
+    Value cur = worklist.pop_back_val();
+    if (!visited.insert(cur).second)
+      continue;
+    if (auto arg = dyn_cast<BlockArgument>(cur)) {
+      Block *owner = arg.getOwner();
+      Operation *parentOp = owner->getParentOp();
+      if (auto loopOp = dyn_cast<scf::ForOp>(parentOp)) {
+        if (arg == loopOp.getInductionVar())
+          res.hasOpaqueRoot = true;
+        else
+          enqueueForIter(loopOp,
+                         arg.getArgNumber() - loopOp.getNumInductionVars());
+      } else if (auto wsOp =
+                     dyn_cast<ttg::WarpSpecializePartitionsOp>(parentOp)) {
+        auto captures = wsOp.getParentOp().getExplicitCaptures();
+        if (arg.getArgNumber() < captures.size())
+          worklist.push_back(captures[arg.getArgNumber()]);
+        else
+          res.hasOpaqueRoot = true;
+      } else if (owner->isEntryBlock() &&
+                 isa_and_nonnull<FunctionOpInterface>(parentOp)) {
+        res.roots.insert(cur);
+      } else {
+        res.hasOpaqueRoot = true;
+      }
+      continue;
+    }
+    Operation *defOp = cur.getDefiningOp();
+    if (!defOp) {
+      res.hasOpaqueRoot = true;
+    } else if (auto allocOp = dyn_cast<ttg::LocalAllocOp>(defOp)) {
+      res.roots.insert(cur);
+      res.hasLoopLocalAlloc |= forOp->isAncestor(allocOp);
+    } else if (defOp->hasTrait<OpTrait::MemDescViewTrait>() ||
+               isa<ttg::ConvertLayoutOp>(defOp)) {
+      worklist.push_back(defOp->getOperand(0));
+    } else if (auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(defOp)) {
+      unsigned idx = cast<OpResult>(cur).getResultNumber();
+      if (idx < waitOp->getNumOperands())
+        worklist.push_back(waitOp->getOperand(idx));
+      else
+        res.hasOpaqueRoot = true;
+    } else if (auto sel = dyn_cast<arith::SelectOp>(defOp)) {
+      worklist.push_back(sel.getTrueValue());
+      worklist.push_back(sel.getFalseValue());
+    } else if (auto ifOp = dyn_cast<scf::IfOp>(defOp)) {
+      unsigned idx = cast<OpResult>(cur).getResultNumber();
+      auto ty = ifOp.thenBlock()
+                    ? dyn_cast<scf::YieldOp>(ifOp.thenBlock()->getTerminator())
+                    : scf::YieldOp();
+      auto ey = ifOp.elseBlock()
+                    ? dyn_cast<scf::YieldOp>(ifOp.elseBlock()->getTerminator())
+                    : scf::YieldOp();
+      if (ty && ey && idx < ty.getNumOperands() && idx < ey.getNumOperands()) {
+        worklist.push_back(ty.getOperand(idx));
+        worklist.push_back(ey.getOperand(idx));
+      } else {
+        res.hasOpaqueRoot = true;
+      }
+    } else if (auto loopOp = dyn_cast<scf::ForOp>(defOp)) {
+      enqueueForIter(loopOp, cast<OpResult>(cur).getResultNumber());
+    } else {
+      res.hasOpaqueRoot = true;
+    }
+  }
+}
+
+SmemRoots collectDotSmemRoots(Operation *dotOp, scf::ForOp forOp) {
+  SmemRoots roots;
+  for (Value operand : dotOp->getOperands())
+    addSmemRoots(operand, forOp, roots);
+  return roots;
+}
+
+bool isHardSyncBarrier(Operation *op) {
+  return op->getNumRegions() > 0 ||
+         isa<gpu::BarrierOp, ttg::LocalBarrierOp, ttg::AsyncWaitOp,
+             ttpg::WarpGroupDotWaitOp, ttpg::WaitBarrierOp,
+             ttpg::ArriveBarrierOp, ttpg::InitBarrierOp, ttpg::InvalBarrierOp,
+             ttpg::BarrierExpectOp, ttpg::AsyncCopyMbarrierArriveOp,
+             ttpg::FenceAsyncSharedOp, ttpg::ClusterArriveOp,
+             ttpg::ClusterWaitOp, ttpg::TMAStoreWaitOp>(op);
+}
+
+std::optional<SmemRoots> getOpClobberedSmemRoots(Operation *op,
+                                                 scf::ForOp forOp) {
+  if (isa<ttg::LocalAllocOp, ttg::AsyncCommitGroupOp>(op))
+    return std::nullopt;
+  auto memEffect = dyn_cast<MemoryEffectOpInterface>(op);
+  if (!memEffect) {
+    SmemRoots opaque;
+    opaque.hasOpaqueRoot = true;
+    return opaque;
+  }
+  SmallVector<SideEffects::EffectInstance<MemoryEffects::Effect>> effects;
+  memEffect.getEffects(effects);
+  SmemRoots clobbered;
+  bool anyClobber = false;
+  for (const auto &effect : effects) {
+    if (!isa<MemoryEffects::Write, MemoryEffects::Free>(effect.getEffect()) ||
+        effect.getResource() == tt::GlobalMemory::get())
+      continue;
+    anyClobber = true;
+    if (Value v = effect.getValue(); v && isa<ttg::MemDescType>(v.getType()))
+      addSmemRoots(v, forOp, clobbered);
+    else
+      clobbered.hasOpaqueRoot = true;
+  }
+  return anyClobber ? std::optional<SmemRoots>(std::move(clobbered))
+                    : std::nullopt;
+}
+
+bool isSafeToHoistSliceOp(Operation *op) {
+  if (op->getNumRegions() > 0)
+    return false;
+  if (op->hasTrait<OpTrait::MemDescViewTrait>() || isa<arith::ConstantOp>(op))
+    return true;
+  if (auto splat = dyn_cast<tt::SplatOp>(op))
+    return splat.getSrc().getDefiningOp<arith::ConstantOp>() != nullptr;
+  return mlir::isPure(op) &&
+         !isa<ttg::LocalAllocOp, ttg::ConvertLayoutOp>(op) &&
+         llvm::all_of(op->getResultTypes(), [](Type ty) {
+           return !isa<RankedTensorType, ttg::MemDescType>(ty);
+         });
+}
+
+// Hoist the next independent intra-iteration dot (and its minimal pure/view
+// slice) before `insertBefore` so the wait overlaps (`pendings >= 1`) without
+// inflating steady-state register pressure.
+Operation *tryHoistNextIndependentDot(
+    Operation *insertBefore, scf::ForOp forOp,
+    const SmallPtrSetImpl<Operation *> &intraIterDotSet,
+    const SmallVectorImpl<InFlightDot> &inFlight) {
+  Block *body = forOp.getBody();
+  Operation *terminator = body->getTerminator();
+  constexpr unsigned kMaxHoistScanOps = 64, kMaxHoistSliceOps = 8;
+
+  Operation *candDot = nullptr;
+  unsigned scanned = 0;
+  for (Operation *cur = insertBefore->getNextNode();
+       cur && cur != terminator && scanned < kMaxHoistScanOps;
+       cur = cur->getNextNode(), ++scanned) {
+    if (isHardSyncBarrier(cur))
+      return nullptr;
+    if (isa<ttpg::WarpGroupDotOp, ttpg::WarpGroupDotScaledOp>(cur)) {
+      if (!intraIterDotSet.contains(cur))
+        return nullptr;
+      candDot = cur;
+      break;
+    }
+  }
+  if (!candDot)
+    return nullptr;
+  SmemRoots candRoots = collectDotSmemRoots(candDot, forOp);
+  if (candRoots.hasLoopLocalAlloc)
+    return nullptr;
+  for (Operation *cur = insertBefore; cur != candDot; cur = cur->getNextNode())
+    if (auto clobbered = getOpClobberedSmemRoots(cur, forOp))
+      if (clobbered->mayAlias(candRoots))
+        return nullptr;
+
+  SmallVector<Operation *, 8> sliceOps;
+  SmallPtrSet<Operation *, 16> inSlice;
+  SmallVector<Value, 16> worklist(candDot->operand_begin(),
+                                  candDot->operand_end());
+  while (!worklist.empty()) {
+    Value v = worklist.pop_back_val();
+    if (llvm::any_of(inFlight, [&](const InFlightDot &e) {
+          return e.dotOp->getResult(0) == v;
+        }))
+      return nullptr;
+    Operation *def = v.getDefiningOp();
+    if (!def || def->getBlock() != body || def->isBeforeInBlock(insertBefore))
+      continue;
+    if (def == insertBefore || !isSafeToHoistSliceOp(def))
+      return nullptr;
+    if (!inSlice.insert(def).second)
+      continue;
+    sliceOps.push_back(def);
+    if (sliceOps.size() > kMaxHoistSliceOps)
+      return nullptr;
+    worklist.append(def->operand_begin(), def->operand_end());
+  }
+  llvm::sort(sliceOps, [](Operation *a, Operation *b) {
+    return a->isBeforeInBlock(b);
+  });
+  for (Operation *sliceOp : sliceOps)
+    sliceOp->moveBefore(insertBefore);
+  candDot->moveBefore(insertBefore);
+  return candDot;
+}
+
+void retireInFlightDots(size_t retireEndExclusive, Operation *insertBefore,
+                        SmallVectorImpl<InFlightDot> &inFlight,
+                        Operation *&lastInsertedWait) {
+  assert(retireEndExclusive > 0 && retireEndExclusive <= inFlight.size());
+  OpBuilder builder(insertBefore);
+  auto wait = ttpg::WarpGroupDotWaitOp::create(
+      builder, inFlight[retireEndExclusive - 1].dotOp->getLoc(),
+      ArrayRef<Value>{}, static_cast<int>(inFlight.size() - retireEndExclusive));
+  SmallVector<Value> waitOperands;
+  waitOperands.reserve(retireEndExclusive);
+  for (size_t i = 0; i < retireEndExclusive; ++i)
+    waitOperands.push_back(inFlight[i].dotOp->getResult(0));
+  lastInsertedWait = threadValuesThroughWait(wait, waitOperands);
+  inFlight.erase(inFlight.begin(), inFlight.begin() + retireEndExclusive);
+}
+
+// Overlap independent intra-iteration async WGMMAs inside `forOp` via wait
+// sinking, bounded lookahead dot hoisting, and depth-2 loop-local SMEM caps.
+void optimizeIntraIterWgmmaOverlap(
+    scf::ForOp forOp, const SmallPtrSetImpl<Operation *> &intraIterDotSet) {
+  if (intraIterDotSet.empty())
+    return;
+  // On single-warpgroup (<= 4 warps) CTAs, `wgmma.wait_group.sync.aligned`
+  // syncs the whole CTA, allowing safe depth-2 SMEM reuse across loop-local
+  // `ttg.local_alloc` ops; stay at depth 1 on multi-warpgroup CTAs.
+  unsigned maxLocalAllocDotsInFlight =
+      ttg::maybeLookupNumWarps(forOp).value_or(8) <= 4 ? 2u : 1u;
+
+  Block *body = forOp.getBody();
+  Operation *terminator = body->getTerminator();
+  SmallVector<InFlightDot, 8> inFlight;
+  Operation *lastInsertedWait = nullptr;
+  auto opUsesVal = [](Operation *op, Value v) {
+    return llvm::any_of(v.getUses(),
+                        [&](OpOperand &u) { return op->isAncestor(u.getOwner()); });
+  };
+
+  for (Operation *op = &body->front(); op != terminator;
+       op = op->getNextNode()) {
+    if (intraIterDotSet.contains(op)) {
+      std::optional<size_t> maxDepIdx;
+      for (size_t i = 0; i < inFlight.size(); ++i)
+        if (opUsesVal(op, inFlight[i].dotOp->getResult(0)))
+          maxDepIdx = i;
+      if (maxDepIdx)
+        retireInFlightDots(*maxDepIdx + 1, op, inFlight, lastInsertedWait);
+      inFlight.push_back(InFlightDot{op, collectDotSmemRoots(op, forOp)});
+      continue;
+    }
+    if (inFlight.empty())
+      continue;
+    if (isa<ttpg::WarpGroupDotOp, ttpg::WarpGroupDotScaledOp>(op) ||
+        isHardSyncBarrier(op)) {
+      retireInFlightDots(inFlight.size(), op, inFlight, lastInsertedWait);
+      continue;
+    }
+
+    std::optional<size_t> maxRetireIdx;
+    bool byConsumer = false, byClobber = false;
+    auto clobbered = getOpClobberedSmemRoots(op, forOp);
+    for (size_t i = 0; i < inFlight.size(); ++i) {
+      if (opUsesVal(op, inFlight[i].dotOp->getResult(0))) {
+        maxRetireIdx = i;
+        byConsumer = true;
+      }
+      if (clobbered && clobbered->mayAlias(inFlight[i].smemRoots)) {
+        maxRetireIdx = i;
+        byClobber = true;
+      }
+    }
+    if (maxRetireIdx) {
+      if (byConsumer && !byClobber && *maxRetireIdx + 1 == inFlight.size() &&
+          inFlight.size() <= 2) {
+        if (Operation *hoisted = tryHoistNextIndependentDot(
+                op, forOp, intraIterDotSet, inFlight))
+          inFlight.push_back(
+              InFlightDot{hoisted, collectDotSmemRoots(hoisted, forOp)});
+      }
+      retireInFlightDots(*maxRetireIdx + 1, op, inFlight, lastInsertedWait);
+    }
+
+    if (isa<ttg::LocalAllocOp>(op)) {
+      unsigned localCount = 0;
+      std::optional<size_t> oldestLocalIdx;
+      for (size_t i = 0; i < inFlight.size(); ++i)
+        if (inFlight[i].smemRoots.hasLoopLocalAlloc && ++localCount == 1)
+          oldestLocalIdx = i;
+      if (localCount >= maxLocalAllocDotsInFlight && oldestLocalIdx) {
+        // Retire right after the newest dot (or later wait) so `op`'s producer
+        // chain stays after the wait even after ReorderInstructions.
+        Operation *anchor = inFlight.back().dotOp;
+        if (lastInsertedWait && anchor->isBeforeInBlock(lastInsertedWait))
+          anchor = lastInsertedWait;
+        Operation *insertBefore = anchor->getNextNode();
+        assert(insertBefore &&
+               (insertBefore == op || insertBefore->isBeforeInBlock(op)));
+        retireInFlightDots(*oldestLocalIdx + 1, insertBefore, inFlight,
+                           lastInsertedWait);
+      }
+    }
+  }
+  if (!inFlight.empty())
+    retireInFlightDots(inFlight.size(), terminator, inFlight, lastInsertedWait);
+}
+
+} // namespace
 
 // If necessary, insert a dot-wait inside the loop, waiting for the results of
 // the properly-async dots from iteration i-1 to complete.  (We pipeline to
@@ -705,25 +1060,44 @@ void triton::asyncLaunchDotsPPU(scf::ForOp forOp) {
   // the yield op.
   IRRewriter builder(forOp.getContext());
   llvm::MapVector<Operation *, int /*iterArgIdx*/> properlyAsyncDots;
-  auto processAsyncDot = [&](auto dotOp) {
-    dotOp.setIsAsync(true);
-    if (auto iterArgIdx = dotCanBeProperlyAsync(dotOp, forOp)) {
-      properlyAsyncDots[dotOp] = *iterArgIdx;
+  SmallVector<std::pair<Operation *, int>> rule3bCandidates;
+  SmallPtrSet<Operation *, 8> intraIterDots;
+  for (Operation &op : forOp.getBody()->without_terminator()) {
+    std::optional<int> iterArgIdx;
+    if (auto dotOp = dyn_cast<ttpg::WarpGroupDotOp>(&op)) {
+      dotOp.setIsAsync(true);
+      iterArgIdx = dotPassesCrossIterRules1And2(dotOp, forOp);
+    } else if (auto scaledOp = dyn_cast<ttpg::WarpGroupDotScaledOp>(&op)) {
+      scaledOp.setIsAsync(true);
+      iterArgIdx = dotPassesCrossIterRules1And2(scaledOp, forOp);
     } else {
-      builder.setInsertionPointAfter(dotOp);
-      auto wait = ttpg::WarpGroupDotWaitOp::create(builder, dotOp.getLoc(),
-                                                   ArrayRef<Value>{},
-                                                   /*pendings=*/0);
-      SmallVector<Value> waitOperands = {dotOp.getResult()};
-      threadValuesThroughWait(wait, waitOperands);
+      continue;
     }
-  };
-  for (auto dotOp : forOp.getBody()->getOps<ttpg::WarpGroupDotOp>()) {
-    processAsyncDot(dotOp);
+    if (!iterArgIdx)
+      intraIterDots.insert(&op);
+    else if (iterArgUsedOnlyAsDotC(forOp.getRegionIterArg(*iterArgIdx)))
+      properlyAsyncDots[&op] = *iterArgIdx;
+    else
+      rule3bCandidates.push_back({&op, *iterArgIdx});
   }
-  for (auto dotOp : forOp.getBody()->getOps<ttpg::WarpGroupDotScaledOp>()) {
-    processAsyncDot(dotOp);
+
+  // Overlap definite intra-iteration dots first so Rule 3b candidates can
+  // observe the resulting `pendings = 0` waits.
+  optimizeIntraIterWgmmaOverlap(forOp, intraIterDots);
+
+  SmallPtrSet<Operation *, 8> remainingIntraIterDots;
+  for (auto [dotOp, iterArgIdx] : rule3bCandidates) {
+    if (tryThreadIterArgThroughZeroWait(
+            dotOp, forOp.getRegionIterArg(iterArgIdx), forOp))
+      properlyAsyncDots[dotOp] = iterArgIdx;
+    else
+      remainingIntraIterDots.insert(dotOp);
   }
+  optimizeIntraIterWgmmaOverlap(forOp, remainingIntraIterDots);
+
+  llvm::stable_sort(properlyAsyncDots, [](const auto &lhs, const auto &rhs) {
+    return lhs.first->isBeforeInBlock(rhs.first);
+  });
 
   if (properlyAsyncDots.empty()) {
     LDBG("No properly async dots.");
