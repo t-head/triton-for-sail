@@ -1279,9 +1279,19 @@ static void tryHoistForLoop(scf::ForOp forOp, const UniformityContext &uctx) {
                                  c.allowedLoadUsers.end());
     }
     auto hasDisallowedUser = [&](Operation *op) {
-      for (Operation *user : op->getUsers()) {
-        if (!unionAllowedUsers.contains(user))
-          return true;
+      for (OpOperand &use : op->getUses()) {
+        Operation *user = use.getOwner();
+        if (unionAllowedUsers.contains(user))
+          continue;
+        // Allow WarpGroupDotWaitOp as a pure live-range pin for RS-WGMMA
+        // operand A when its corresponding wait result is unused.
+        if (auto waitOp = dyn_cast<WarpGroupDotWaitOp>(user)) {
+          unsigned idx = use.getOperandNumber();
+          if (idx < waitOp->getNumResults() &&
+              waitOp->getResult(idx).use_empty())
+            continue;
+        }
+        return true;
       }
       return false;
     };
