@@ -86,6 +86,8 @@ void init_triton_ppu_passes_ttppugpuir(py::module &&m) {
                      mlir::createTritonPPUGPUOptimizeDescriptorEncodingPass);
   ADD_PASS_WRAPPER_0("add_hoist_transposed_8bit_unpermute",
                      mlir::createTritonPPUGPUHoistTransposed8BitUnpermutePass);
+  ADD_PASS_WRAPPER_0("add_early_async_copy",
+                     mlir::createTritonPPUGPUEarlyAsyncCopyPass);
 }
 
 void init_triton_ppu_passes_ppuws(py::module &&m) {
