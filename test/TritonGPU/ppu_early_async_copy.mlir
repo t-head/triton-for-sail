@@ -6,6 +6,8 @@
 #shared_a = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = false, elementBitWidth = 8}>
 #shared_sc = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
 #blocked_kv = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [4, 8], warpsPerCTA = [4, 1], order = [1, 0]}>
+#blocked_rs = #ttg.blocked<{sizePerThread = [1, 2, 4], threadsPerWarp = [4, 1, 8], warpsPerCTA = [4, 1, 1], order = [1, 2, 0]}>
+#blocked_split = #ttg.blocked<{sizePerThread = [1, 4, 2], threadsPerWarp = [4, 8, 1], warpsPerCTA = [4, 1, 1], order = [2, 1, 0]}>
 #blocked_sc = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
 #smem = #ttg.shared_memory
 
@@ -404,5 +406,136 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
       scf.yield %pv0_w, %nidx, %g : tensor<64x16xf32, #mma>, i32, !ttg.async.token
     }
     tt.return %res#0, %res#2 : tensor<64x16xf32, #mma>, !ttg.async.token
+  }
+
+  // 10. Partial dot wait (pendings = 1) retires only the oldest dot in FIFO
+  // order; a second dot reading the same root stays in flight until its own
+  // result-only wait retires it, keeping async_copy(kv0) after that wait.
+  // CHECK-LABEL: tt.func @partial_dot_wait_two_dots_same_root
+  // CHECK: scf.for
+  // CHECK:   %[[D0:.*]] = ttpg.warp_group_dot
+  // CHECK:   %[[D1:.*]] = ttpg.warp_group_dot
+  // CHECK:   ttpg.warp_group_dot_wait %[[D0]], {{.*}} {pendings = 1 : i32}
+  // CHECK:   %[[D2:.*]] = ttpg.warp_group_dot
+  // CHECK:   ttpg.warp_group_dot_wait %[[D1]] {pendings = 1 : i32}
+  // CHECK:   ttpg.warp_group_dot_wait %[[D2]] {pendings = 0 : i32}
+  // CHECK:   ttg.async_copy_global_to_local
+  // CHECK:   ttg.async_commit_group
+  // CHECK:   scf.yield
+  tt.func @partial_dot_wait_two_dots_same_root(
+      %kv0_ptr: tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv>,
+      %kv2_smem: !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>,
+      %b0: !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>,
+      %b1: !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>,
+      %init_tok: !ttg.async.token, %n: i32)
+      -> (tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %z = arith.constant dense<0.0> : tensor<64x16xf32, #mma>
+    %kv0_alloc = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %res:5 = scf.for %iv = %c0 to %n step %c1 iter_args(
+        %acc0 = %z, %acc1 = %z, %acc2 = %z, %idx = %c0, %tok = %init_tok)
+        -> (tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, i32, !ttg.async.token) : i32 {
+      %w = ttg.async_wait %tok {num = 0 : i32}
+      %kv0_v = ttg.memdesc_index %kv0_alloc[%idx] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %d0 = ttpg.warp_group_dot %kv0_v, %b0, %acc0 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %d1 = ttpg.warp_group_dot %kv0_v, %b1, %acc1 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %w0:3 = ttpg.warp_group_dot_wait %d0, %kv0_v, %b0 {pendings = 1 : i32} : tensor<64x16xf32, #mma>, !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>, !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>
+      %d2 = ttpg.warp_group_dot %kv2_smem, %b0, %acc2 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %w1 = ttpg.warp_group_dot_wait %d1 {pendings = 1 : i32} : tensor<64x16xf32, #mma>
+      %w2 = ttpg.warp_group_dot_wait %d2 {pendings = 0 : i32} : tensor<64x16xf32, #mma>
+      %nidx = arith.xori %idx, %c1 : i32
+      %kv0_i = ttg.memdesc_index %kv0_alloc[%nidx] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %cp_kv0 = ttg.async_copy_global_to_local %kv0_ptr, %kv0_i : tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %g_kv0 = ttg.async_commit_group tokens %cp_kv0
+      scf.yield %w0#0, %w1, %w2, %nidx, %g_kv0 : tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, i32, !ttg.async.token
+    }
+    tt.return %res#0, %res#1, %res#2 : tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>
+  }
+
+  // 11. Tokenless post-loop async_wait {num > 0} before any wait 0 drains
+  // commits blocks reordering commits inside the loop.
+  // CHECK-LABEL: tt.func @blocked_by_post_loop_tokenless_async_wait
+  // CHECK: scf.for
+  // CHECK:   ttg.local_load {{.*}} : !ttg.memdesc<64xf32,
+  // CHECK:   ttpg.warp_group_dot
+  // CHECK:   ttg.async_copy_global_to_local {{.*}} -> <64x64xf8E4M3FN,
+  // CHECK:   ttg.async_commit_group
+  // CHECK:   ttg.async_copy_global_to_local {{.*}} -> <64xf32,
+  // CHECK:   ttg.async_commit_group
+  // CHECK:   scf.yield
+  // CHECK: ttg.async_wait {num = 1 : i32}
+  tt.func @blocked_by_post_loop_tokenless_async_wait(
+      %sc_ptr: tensor<64x!tt.ptr<f32>, #blocked_sc>, %kv_ptr: tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv>,
+      %p0: !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>, %init_tok: !ttg.async.token, %n: i32) -> tensor<64x16xf32, #mma> {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %z = arith.constant dense<0.0> : tensor<64x16xf32, #mma>
+    %sc_alloc = ttg.local_alloc : () -> !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable>
+    %kv_alloc = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN, #shared_t, #smem, mutable>
+    %res:6 = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %z, %idx = %c0, %t_kv_0 = %init_tok, %t_kv_1 = %init_tok, %t_sc_0 = %init_tok, %t_sc_1 = %init_tok)
+        -> (tensor<64x16xf32, #mma>, i32, !ttg.async.token, !ttg.async.token, !ttg.async.token, !ttg.async.token) : i32 {
+      %w = ttg.async_wait %t_kv_0, %t_sc_0 {num = 2 : i32}
+      %sc_v = ttg.memdesc_index %sc_alloc[%idx] : !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable> -> !ttg.memdesc<64xf32, #shared_sc, #smem, mutable>
+      %sc_val = ttg.local_load %sc_v token %w : !ttg.memdesc<64xf32, #shared_sc, #smem, mutable> -> tensor<64xf32, #blocked_sc>
+      %kv_v = ttg.memdesc_index %kv_alloc[%idx] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_t, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_t, #smem, mutable>
+      %kv_r = ttg.local_load %kv_v token %w : !ttg.memdesc<64x64xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x64xf8E4M3FN, #dot_a>
+      %pv0 = ttpg.warp_group_dot %kv_r, %p0, %acc {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %pv0_w = ttpg.warp_group_dot_wait %pv0 {pendings = 0 : i32} : tensor<64x16xf32, #mma>
+      %nidx = arith.xori %idx, %c1 : i32
+      %kv_i = ttg.memdesc_index %kv_alloc[%nidx] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_t, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_t, #smem, mutable>
+      %cp_kv = ttg.async_copy_global_to_local %kv_ptr, %kv_i : tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x64xf8E4M3FN, #shared_t, #smem, mutable>
+      %g_kv = ttg.async_commit_group tokens %cp_kv
+      %sc_i = ttg.memdesc_index %sc_alloc[%nidx] : !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable> -> !ttg.memdesc<64xf32, #shared_sc, #smem, mutable>
+      %cp_sc = ttg.async_copy_global_to_local %sc_ptr, %sc_i : tensor<64x!tt.ptr<f32>, #blocked_sc> -> <64xf32, #shared_sc, #smem, mutable>
+      %g_sc = ttg.async_commit_group tokens %cp_sc
+      scf.yield %pv0_w, %nidx, %t_kv_1, %g_kv, %t_sc_1, %g_sc : tensor<64x16xf32, #mma>, i32, !ttg.async.token, !ttg.async.token, !ttg.async.token, !ttg.async.token
+    }
+    ttg.async_wait {num = 1 : i32}
+    tt.return %res#0 : tensor<64x16xf32, #mma>
+  }
+
+  // 12. Single-dot split RS-WGMMA chain (reshape -> trans -> split ->
+  // convert_layout -> dots) is left untouched; refill copy stays after both dots.
+  // CHECK-LABEL: tt.func @single_dot_split_rs_wgmma_untouched
+  // CHECK: scf.for
+  // CHECK:   ttg.local_load
+  // CHECK:   tt.reshape
+  // CHECK:   tt.trans
+  // CHECK:   tt.split
+  // CHECK:   ttpg.warp_group_dot
+  // CHECK:   ttpg.warp_group_dot
+  // CHECK:   ttpg.warp_group_dot_wait
+  // CHECK:   ttg.async_copy_global_to_local
+  // CHECK:   ttg.async_commit_group
+  // CHECK:   scf.yield
+  tt.func @single_dot_split_rs_wgmma_untouched(
+      %a_ptr: tensor<64x128x!tt.ptr<f8E4M3FN>, #blocked_kv>,
+      %b0: !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>,
+      %b1: !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>,
+      %init_tok: !ttg.async.token, %n: i32) -> tensor<64x16xf32, #mma> {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %z = arith.constant dense<0.0> : tensor<64x16xf32, #mma>
+    %a_alloc = ttg.local_alloc : () -> !ttg.memdesc<2x64x128xf8E4M3FN, #shared_a, #smem, mutable>
+    %res:3 = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %z, %idx = %c0, %tok = %init_tok) -> (tensor<64x16xf32, #mma>, i32, !ttg.async.token) : i32 {
+      %w = ttg.async_wait %tok {num = 0 : i32}
+      %a_v = ttg.memdesc_index %a_alloc[%idx] : !ttg.memdesc<2x64x128xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x128xf8E4M3FN, #shared_a, #smem, mutable>
+      %a_r = ttg.local_load %a_v token %w : !ttg.memdesc<64x128xf8E4M3FN, #shared_a, #smem, mutable> -> tensor<64x128xf8E4M3FN, #blocked_kv>
+      %a_rs = tt.reshape %a_r allow_reorder : tensor<64x128xf8E4M3FN, #blocked_kv> -> tensor<64x2x64xf8E4M3FN, #blocked_rs>
+      %a_tr = tt.trans %a_rs {order = array<i32: 0, 2, 1>} : tensor<64x2x64xf8E4M3FN, #blocked_rs> -> tensor<64x64x2xf8E4M3FN, #blocked_split>
+      %a0, %a1 = tt.split %a_tr : tensor<64x64x2xf8E4M3FN, #blocked_split> -> tensor<64x64xf8E4M3FN, #blocked_kv>
+      %a0_d = ttg.convert_layout %a0 : tensor<64x64xf8E4M3FN, #blocked_kv> -> tensor<64x64xf8E4M3FN, #dot_a>
+      %d0 = ttpg.warp_group_dot %a0_d, %b0, %acc {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %a1_d = ttg.convert_layout %a1 : tensor<64x64xf8E4M3FN, #blocked_kv> -> tensor<64x64xf8E4M3FN, #dot_a>
+      %d1 = ttpg.warp_group_dot %a1_d, %b1, %d0 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %dw:3 = ttpg.warp_group_dot_wait %d1, %b0, %b1 {pendings = 0 : i32} : tensor<64x16xf32, #mma>, !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>, !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>
+      %nidx = arith.xori %idx, %c1 : i32
+      %a_i = ttg.memdesc_index %a_alloc[%nidx] : !ttg.memdesc<2x64x128xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x128xf8E4M3FN, #shared_a, #smem, mutable>
+      %cp_a = ttg.async_copy_global_to_local %a_ptr, %a_i : tensor<64x128x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x128xf8E4M3FN, #shared_a, #smem, mutable>
+      %g_a = ttg.async_commit_group tokens %cp_a
+      scf.yield %dw#0, %nidx, %g_a : tensor<64x16xf32, #mma>, i32, !ttg.async.token
+    }
+    tt.return %res#0 : tensor<64x16xf32, #mma>
   }
 }

@@ -29,7 +29,6 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
-#include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
@@ -217,15 +216,17 @@ static Operation *findImmediateDotConsumer(ttg::LocalLoadOp load,
   Block *body = forOp.getBody();
   SmallVector<Value, 4> worklist{load.getResult()};
   SmallPtrSet<Value, 8> visited{load.getResult()};
+  SmallPtrSet<Operation *, 4> consumerDots;
   Operation *latestDot = nullptr;
   while (!worklist.empty()) {
     for (Operation *user : worklist.pop_back_val().getUsers()) {
       if (user->getBlock() != body || !user->isBeforeInBlock(limitOp))
         return nullptr;
-      if (isa<tt::DotOpInterface>(user))
+      if (isa<tt::DotOpInterface>(user)) {
+        consumerDots.insert(user);
         latestDot = laterInBlock(latestDot, user);
-      else if (isa<ttg::ConvertLayoutOp, tt::TransOp, tt::ReshapeOp,
-                   tt::SplitOp, tt::JoinOp>(user))
+      } else if (isa<ttg::ConvertLayoutOp, tt::TransOp, tt::ReshapeOp,
+                     tt::SplitOp, tt::JoinOp>(user))
         for (Value res : user->getResults()) {
           if (visited.insert(res).second)
             worklist.push_back(res);
@@ -236,9 +237,71 @@ static Operation *findImmediateDotConsumer(ttg::LocalLoadOp load,
   }
   for (Operation *cur = latestDot ? load->getNextNode() : nullptr;
        cur && cur != latestDot; cur = cur->getNextNode())
-    if (isHeavyComputeOp(cur))
+    if (!consumerDots.contains(cur) && isHeavyComputeOp(cur))
       return nullptr;
   return latestDot;
+}
+
+static bool containsPartialAsyncWaitOrCall(Operation *op) {
+  return op->walk([](Operation *n) {
+             if (auto w = dyn_cast<ttg::AsyncWaitOp>(n))
+               return w.getNum() > 0 ? WalkResult::interrupt()
+                                     : WalkResult::advance();
+             return isa<tt::CallOp>(n) ? WalkResult::interrupt()
+                                       : WalkResult::advance();
+           }).wasInterrupted();
+}
+
+static bool hasReachablePostLoopPartialAsyncWait(scf::ForOp forOp) {
+  Operation *curOp = forOp;
+  while (curOp) {
+    Block *blk = curOp->getBlock();
+    bool drained = false;
+    for (Operation *next = curOp->getNextNode(); next;
+         next = next->getNextNode()) {
+      if (auto w = dyn_cast<ttg::AsyncWaitOp>(next)) {
+        if (w.getNum() > 0)
+          return true;
+        drained = true;
+        break;
+      }
+      if (containsPartialAsyncWaitOrCall(next))
+        return true;
+    }
+    if (drained)
+      return false;
+    Operation *term = blk->getTerminator();
+    if (term && term->getNumSuccessors() > 0)
+      return true;
+    Operation *parent = blk->getParentOp();
+    if (!parent || isa<tt::FuncOp, ttg::WarpSpecializePartitionsOp>(parent))
+      return false;
+    if (isa<scf::IfOp>(parent)) {
+      curOp = parent;
+      continue;
+    }
+    if (isa<scf::ForOp>(parent)) {
+      bool drainedBefore = false;
+      for (Operation &op : blk->without_terminator()) {
+        if (&op == curOp)
+          break;
+        if (auto w = dyn_cast<ttg::AsyncWaitOp>(&op)) {
+          if (w.getNum() > 0)
+            return true;
+          drainedBefore = true;
+          break;
+        }
+        if (containsPartialAsyncWaitOrCall(&op))
+          return true;
+      }
+      if (!drainedBefore && containsPartialAsyncWaitOrCall(curOp))
+        return true;
+      curOp = parent;
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 struct WaitSpec {
@@ -334,12 +397,16 @@ static void runOnForOp(scf::ForOp forOp) {
   if (!body || body->empty())
     return;
 
-  // Bail out if any yielded async token escapes to anything other than wait 0.
+  // Bail out if any yielded async token escapes to anything other than wait 0,
+  // or if a partial async_wait (including tokenless waits) is reachable after
+  // the loop before a wait 0 drains all groups.
   for (OpResult res : forOp.getResults())
     if (isa<ttg::AsyncTokenType>(res.getType()))
       for (Operation *user : res.getUsers())
         if (auto w = dyn_cast<ttg::AsyncWaitOp>(user); !w || w.getNum() > 0)
           return;
+  if (hasReachablePostLoopPartialAsyncWait(forOp))
+    return;
 
   SmallVector<WaitSpec, 4> waitSpecs;
   SmallPtrSet<Operation *, 16> openCopyAfter;
@@ -388,11 +455,6 @@ static void runOnForOp(scf::ForOp forOp) {
   if (copyEntries.empty())
     return;
 
-  auto usesTracked = [](Operation *op, ArrayRef<Value> vals) {
-    return llvm::any_of(op->getOperands(),
-                        [&](Value v) { return llvm::is_contained(vals, v); });
-  };
-
   SmallVector<HoistCandidate, 16> candidates;
   for (auto [copyOp, root] : copyEntries) {
     if (rootWriteCount[root] != 1)
@@ -416,55 +478,53 @@ static void runOnForOp(scf::ForOp forOp) {
       continue;
 
     Operation *lastAccess = nullptr, *lastHardBarrier = nullptr;
-    DenseMap<Operation *, SmallVector<Value, 3>> unwaitedDots;
+    // Track in-flight async dots in FIFO emission order; each entry records
+    // whether that dot accesses `root`.
+    SmallVector<bool, 8> inFlightDots;
     for (Operation &op : body->without_terminator()) {
       if (&op == copyOp.getOperation())
         break;
       if (isHardBarrierOp(&op))
         lastHardBarrier = &op;
-      if (op.getNumRegions() == 0 && op.getNumResults() == 1 &&
-          op.getNumOperands() >= 1 &&
-          (isNoop(&op) || isa<ttg::ConvertLayoutOp>(&op)))
-        for (auto &[dot, vals] : unwaitedDots)
-          if (llvm::is_contained(vals, op.getOperand(0)))
-            vals.push_back(op.getResult(0));
-      // Only unconditional top-level waits may retire unwaited async dots.
+      // Only unconditional top-level waits may retire in-flight async dots,
+      // retiring strictly from the front of the FIFO queue until <= pendings
+      // remain.
       if (auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(&op)) {
         if (singleOpAccessesRoot(waitOp, root))
           lastAccess = &op;
-        SmallVector<Operation *, 4> retired;
-        for (auto &[dot, vals] : unwaitedDots)
-          if (usesTracked(waitOp, vals)) {
+        size_t pendings =
+            static_cast<size_t>(std::max<int64_t>(0, waitOp.getPendings()));
+        if (inFlightDots.size() > pendings) {
+          size_t retireCount = inFlightDots.size() - pendings;
+          if (llvm::any_of(ArrayRef<bool>(inFlightDots).take_front(retireCount),
+                           [](bool accessesRoot) { return accessesRoot; }))
             lastAccess = &op;
-            retired.push_back(dot);
-          }
-        for (Operation *dot : retired)
-          unwaitedDots.erase(dot);
-        if (waitOp.getPendings() == 0 && !unwaitedDots.empty()) {
-          lastAccess = &op;
-          unwaitedDots.clear();
+          inFlightDots.erase(inFlightDots.begin(),
+                             inFlightDots.begin() + retireCount);
         }
         continue;
       }
+      if (isAsyncDotOp(&op)) {
+        bool accessesRoot = singleOpAccessesRoot(&op, root);
+        if (accessesRoot)
+          lastAccess = &op;
+        inFlightDots.push_back(accessesRoot);
+        continue;
+      }
+      bool nestedAsyncDotAccessesRoot = false;
       op.walk<WalkOrder::PreOrder>([&](Operation *nested) {
         if (isAsyncDotOp(nested) && singleOpAccessesRoot(nested, root)) {
           lastAccess = &op;
-          auto &vals = unwaitedDots[nested];
-          if (nested->getNumResults() > 0)
-            vals.push_back(nested->getResult(0));
-          for (Value v : nested->getOperands())
-            if (memDescTracesToRoot(v, root))
-              vals.push_back(v);
-        } else if (singleOpAccessesRoot(nested, root) ||
-                   (isa<ttpg::WarpGroupDotWaitOp>(nested) &&
-                    llvm::any_of(unwaitedDots, [&](const auto &kv) {
-                      return usesTracked(nested, kv.second);
-                    }))) {
+          nestedAsyncDotAccessesRoot = true;
+        } else if (singleOpAccessesRoot(nested, root)) {
           lastAccess = &op;
         }
       });
+      if (nestedAsyncDotAccessesRoot)
+        inFlightDots.push_back(true);
     }
-    if (!unwaitedDots.empty())
+    if (llvm::any_of(inFlightDots,
+                     [](bool accessesRoot) { return accessesRoot; }))
       continue;
 
     if (auto load = dyn_cast_or_null<ttg::LocalLoadOp>(lastAccess))
