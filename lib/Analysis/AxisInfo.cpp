@@ -723,6 +723,14 @@ public:
 
     AxisInfo::DimVectorT contiguity, divisibility, constancy;
     std::optional<int64_t> constantValue;
+    if (auto known = compareKnownRange(getPredicate(op), op.getLhs(),
+                                       op.getRhs(), lhsInfo, rhsInfo, shape)) {
+      return AxisInfo(/*contiguity=*/AxisInfo::DimVectorT(rank, 1),
+                      /*divisibility=*/AxisInfo::DimVectorT(rank, 1),
+                      /*constancy=*/AxisInfo::DimVectorT(shape.begin(),
+                                                         shape.end()),
+                      known);
+    }
     for (short d = 0; d < rank; ++d) {
       int64_t constHint;
       if (lhsInfo.getConstantValue().has_value() &&
@@ -779,6 +787,65 @@ public:
   }
 
 private:
+  // A comparison between a statically known contiguous range and a splat
+  // constant is uniform whenever the predicate cannot change truth value inside
+  // the range. Reporting it as a constant lets SelectOp keep the operand's
+  // contiguity instead of dropping it to gcd(..., 1).
+  std::optional<int64_t>
+  compareKnownRange(arith::CmpIPredicate predicate, Value lhs, Value rhs,
+                    const AxisInfo &lhsInfo, const AxisInfo &rhsInfo,
+                    ArrayRef<int64_t> shape) {
+    if (shape.size() != 1)
+      return {};
+    auto fromRange = [&](Value rangeVal, const AxisInfo &constInfo,
+                         bool rangeIsLhs) -> std::optional<int64_t> {
+      auto range = rangeVal.getDefiningOp<MakeRangeOp>();
+      if (!range)
+        return {};
+      auto rangeTy = dyn_cast<RankedTensorType>(range.getType());
+      if (!rangeTy || rangeTy.getShape() != shape)
+        return {};
+      if (!constInfo.getConstantValue().has_value() ||
+          !AxisInfoVisitor::isConstantDim(constInfo, shape, 0))
+        return {};
+      int64_t start = range.getStart(), last = range.getEnd() - 1;
+      int64_t other = constInfo.getConstantValue().value();
+      auto at = [&](int64_t v) {
+        return rangeIsLhs ? compare(predicate, v, other)
+                          : compare(predicate, other, v);
+      };
+      switch (predicate) {
+      case arith::CmpIPredicate::eq:
+      case arith::CmpIPredicate::ne:
+        // eq/ne are not monotone: a constant inside the range is hit by exactly
+        // one element, so the result is not uniform.
+        if (other >= start && other <= last)
+          return {};
+        return at(start) ? 1 : 0;
+      case arith::CmpIPredicate::ult:
+      case arith::CmpIPredicate::ule:
+      case arith::CmpIPredicate::ugt:
+      case arith::CmpIPredicate::uge:
+        // Unsigned order only matches the range order when it does not wrap
+        // around zero.
+        if (start < 0)
+          return {};
+        break;
+      default:
+        break;
+      }
+      // Remaining predicates are monotone, so equal endpoints imply a uniform
+      // result across the whole range.
+      bool first = at(start), lastResult = at(last);
+      if (first != lastResult)
+        return {};
+      return first ? 1 : 0;
+    };
+    if (auto result = fromRange(lhs, rhsInfo, /*rangeIsLhs=*/true))
+      return result;
+    return fromRange(rhs, lhsInfo, /*rangeIsLhs=*/false);
+  }
+
   static arith::CmpIPredicate getPredicate(arith::CmpIOp op) {
     return op.getPredicate();
   }
