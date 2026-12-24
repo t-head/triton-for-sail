@@ -207,44 +207,131 @@ struct WarpGroupDotWaitOpConversion
     auto pendings = op.getPendings();
     Location loc = op.getLoc();
     ValueRange inputs = adaptor.getInputs();
-    if (inputs.size() == 1) {
-      rewriter.replaceOpWithNewOp<triton::ppugpu::WGMMAWaitGroupOp>(
-          op, inputs.front(), pendings);
-      return success();
-    }
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    Type i32Ty = rewriter.getI32Type();
+
+    // Pack homogeneous 8-bit / 16-bit register structs into i32 words matching
+    // WGMMA.cpp::loadReg so LLVM CSEs with packed operand-A registers and
+    // WGMMAWaitGroupOpPattern never sees unsupported sub-16-bit elements.
+    auto getSub32PackCount = [](LLVM::LLVMStructType structType) -> unsigned {
+      ArrayRef<Type> body = structType.getBody();
+      if (body.empty())
+        return 0;
+      Type elemTy = body.front();
+      if (!elemTy.isIntOrFloat())
+        return 0;
+      unsigned bits = elemTy.getIntOrFloatBitWidth();
+      if (bits != 8 && bits != 16)
+        return 0;
+      unsigned packCount = 32 / bits;
+      if (body.size() % packCount != 0)
+        return 0;
+      if (!llvm::all_of(body, [&](Type t) { return t == elemTy; }))
+        return 0;
+      return packCount;
+    };
+
+    SmallVector<unsigned> packCounts;
+    packCounts.reserve(inputs.size());
+    bool anyPacked = false;
     SmallVector<Type> types;
-    // Pack the inputs into a single struct.
     for (Type type : inputs.getTypes()) {
       auto structType = dyn_cast<LLVM::LLVMStructType>(type);
       if (!structType)
         return failure();
-      llvm::append_range(types, structType.getBody());
+      unsigned packCount = getSub32PackCount(structType);
+      packCounts.push_back(packCount);
+      if (packCount > 0) {
+        anyPacked = true;
+        types.append(structType.getBody().size() / packCount, i32Ty);
+      } else {
+        llvm::append_range(types, structType.getBody());
+      }
     }
+
+    if (inputs.size() == 1 && !anyPacked) {
+      rewriter.replaceOpWithNewOp<triton::ppugpu::WGMMAWaitGroupOp>(
+          op, inputs.front(), pendings);
+      return success();
+    }
+
     auto packedType =
         LLVM::LLVMStructType::getLiteral(rewriter.getContext(), types);
     Value packed = LLVM::UndefOp::create(rewriter, loc, packedType);
     unsigned outputStructIndex = 0;
-    for (Value input : inputs) {
-      for (auto [i, type] : llvm::enumerate(
-               cast<LLVM::LLVMStructType>(input.getType()).getBody())) {
-        Value value = LLVM::ExtractValueOp::create(rewriter, loc, input, i);
-        packed = LLVM::InsertValueOp::create(rewriter, loc, packedType, packed,
-                                             value, outputStructIndex++);
+    for (auto [inputIdx, input] : llvm::enumerate(inputs)) {
+      auto structType = cast<LLVM::LLVMStructType>(input.getType());
+      ArrayRef<Type> body = structType.getBody();
+      unsigned packCount = packCounts[inputIdx];
+      if (packCount > 0) {
+        Type elemTy = body.front();
+        Type vecTy = vec_ty(elemTy, packCount);
+        for (size_t i = 0; i < body.size(); i += packCount) {
+          Value vec = LLVM::UndefOp::create(rewriter, loc, vecTy);
+          for (unsigned j = 0; j < packCount; ++j) {
+            Value elem = LLVM::ExtractValueOp::create(
+                rewriter, loc, input, static_cast<int64_t>(i + j));
+            vec = b.insert_element(vecTy, vec, elem, b.i32_val(j));
+          }
+          Value word = b.bitcast(vec, i32Ty);
+          packed = LLVM::InsertValueOp::create(rewriter, loc, packedType,
+                                               packed, word,
+                                               outputStructIndex++);
+        }
+      } else {
+        for (size_t i = 0; i < body.size(); ++i) {
+          Value value = LLVM::ExtractValueOp::create(
+              rewriter, loc, input, static_cast<int64_t>(i));
+          packed = LLVM::InsertValueOp::create(rewriter, loc, packedType,
+                                               packed, value,
+                                               outputStructIndex++);
+        }
       }
     }
+
     Value packedOutput = triton::ppugpu::WGMMAWaitGroupOp::create(
         rewriter, loc, packed, pendings);
     // Unpack the output into the original struct types.
     SmallVector<Value> outputs;
+    outputs.reserve(inputs.size());
     outputStructIndex = 0;
-    for (Type type : inputs.getTypes()) {
+    for (auto [inputIdx, type] : llvm::enumerate(inputs.getTypes())) {
       auto structType = cast<LLVM::LLVMStructType>(type);
+      ArrayRef<Type> body = structType.getBody();
+      unsigned packCount = packCounts[inputIdx];
+      unsigned numWords =
+          packCount > 0 ? static_cast<unsigned>(body.size() / packCount)
+                        : static_cast<unsigned>(body.size());
+      if (op.getResult(static_cast<unsigned>(inputIdx)).use_empty()) {
+        // Pure liveness pin (MemDesc or RS-WGMMA register A): skip dead
+        // unpacking while keeping the tied wait inputs live.
+        outputs.push_back(LLVM::UndefOp::create(rewriter, loc, structType));
+        outputStructIndex += numWords;
+        continue;
+      }
       Value unpacked = LLVM::UndefOp::create(rewriter, loc, structType);
-      for (auto [i, type] : llvm::enumerate(structType.getBody())) {
-        Value value = LLVM::ExtractValueOp::create(rewriter, loc, packedOutput,
-                                                   outputStructIndex++);
-        unpacked = LLVM::InsertValueOp::create(rewriter, loc, structType,
-                                               unpacked, value, i);
+      if (packCount > 0) {
+        Type elemTy = body.front();
+        Type vecTy = vec_ty(elemTy, packCount);
+        for (size_t i = 0; i < body.size(); i += packCount) {
+          Value word = LLVM::ExtractValueOp::create(
+              rewriter, loc, packedOutput, outputStructIndex++);
+          Value vec = b.bitcast(word, vecTy);
+          for (unsigned j = 0; j < packCount; ++j) {
+            Value elem = b.extract_element(elemTy, vec, b.i32_val(j));
+            unpacked = LLVM::InsertValueOp::create(
+                rewriter, loc, structType, unpacked, elem,
+                static_cast<int64_t>(i + j));
+          }
+        }
+      } else {
+        for (size_t i = 0; i < body.size(); ++i) {
+          Value value = LLVM::ExtractValueOp::create(
+              rewriter, loc, packedOutput, outputStructIndex++);
+          unpacked = LLVM::InsertValueOp::create(
+              rewriter, loc, structType, unpacked, value,
+              static_cast<int64_t>(i));
+        }
       }
       outputs.push_back(unpacked);
     }
