@@ -24,6 +24,7 @@
 #include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "TritonPPUGPUTransforms/Utility.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Support/LLVM.h"
@@ -31,8 +32,11 @@
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Attributes.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/IR/TritonGPUInterfaces.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+#include "triton/Tools/LayoutUtils.h"
+#include "triton/Tools/LinearLayout.h"
 #include "llvm/Support/ErrorHandling.h"
 
 using namespace mlir::triton::gpu;
@@ -344,6 +348,10 @@ LogicalResult UnpermuteMmaRowsOp::verify() {
   auto tensorTy = cast<RankedTensorType>(getType());
   if (tensorTy.getRank() != 2)
     return emitOpError("expected a 2D ranked tensor");
+  if (auto mod = getOperation()->getParentOfType<ModuleOp>()) {
+    if (gpu::TritonGPUDialect::getThreadsPerWarp(mod) != 32)
+      return emitOpError("expected threads-per-warp to be 32");
+  }
   Type elemTy = tensorTy.getElementType();
   if (!elemTy.isIntOrFloat())
     return emitOpError("expected integer or floating-point element type");
@@ -354,6 +362,40 @@ LogicalResult UnpermuteMmaRowsOp::verify() {
   if (!mmaEnc || !(mmaEnc.isPPU0015() || mmaEnc.isPPU0017() ||
                    mmaEnc.isPPU0017Wgmma()))
     return emitOpError("expected PPU0015/PPU0017/PPU0017Wgmma encoding");
+
+  auto *ctx = tensorTy.getContext();
+  auto S = [ctx](StringRef v) { return StringAttr::get(ctx, v); };
+  auto kReg = S("register");
+  auto kLane = S("lane");
+  auto kBlock = S("block");
+
+  LinearLayout regL = toLinearLayout(tensorTy);
+  if (regL.hasInDim(kBlock) && regL.getInDimSize(kBlock) > 1)
+    return emitOpError("multi-CTA layouts are not supported");
+
+  auto removeBroadcast = actionRemoveBroadcastedRegs(regL);
+  LinearLayout uniqueRegL = removeBroadcast.apply(regL);
+
+  const auto &regBases = uniqueRegL.getBases().lookup(kReg);
+  const auto &laneBases = uniqueRegL.getBases().lookup(kLane);
+  if (laneBases.size() != 5)
+    return emitOpError("expected 32-lane warp layout");
+
+  auto isBasis = [](ArrayRef<int32_t> b, int mVal, int nVal) {
+    return b.size() == 2 && b[0] == mVal && b[1] == nVal;
+  };
+  if (!isBasis(laneBases[2], 1, 0) || !isBasis(laneBases[3], 2, 0) ||
+      !isBasis(laneBases[4], 4, 0))
+    return emitOpError("expected lane[2..4] to map to M-row offsets {1, 2, 4}");
+
+  int m8Count = 0;
+  for (const auto &rb : regBases) {
+    if (isBasis(rb, 8, 0))
+      ++m8Count;
+  }
+  if (m8Count != 1)
+    return emitOpError("expected a unique M=8 register basis");
+
   return success();
 }
 
