@@ -1,8 +1,10 @@
 #include "ReduceScanCommon.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
 using namespace mlir::triton;
@@ -56,6 +58,12 @@ public:
     storeWarpReduceToSharedMemory(helper, accs, indices, smemBases, rewriter);
 
     sync(rewriter, loc, op);
+
+    if (shouldUseSingleBarrierInterWarpReduce(helper, accs.size())) {
+      loadAndReduceAcrossWarpsAndPackResult(helper, smemShape, smemBases,
+                                            rewriter);
+      return success();
+    }
 
     // The second round of shuffle reduction
     //   now the problem size: sizeInterWarps, s1, s2, .. , sn
@@ -265,6 +273,210 @@ private:
     }
   }
 
+  // Compute the linearized shared-memory offset (with `axis == 0`) for a
+  // single output element of a ranked-tensor reduction result.
+  Value computeSmemReadOffset(Location loc, ConversionPatternRewriter &rewriter,
+                              unsigned axis, ArrayRef<Value> resultIdxVals,
+                              ArrayRef<int64_t> resultShape,
+                              ArrayRef<unsigned> smemShape,
+                              ArrayRef<unsigned> smemOrder) const {
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    SmallVector<Value> readIdx(resultIdxVals.begin(), resultIdxVals.end());
+    readIdx.insert(readIdx.begin() + axis, b.i32_val(0));
+    for (size_t resultIdx = 0, resultDim = resultShape.size();
+         resultIdx < resultDim; ++resultIdx) {
+      unsigned smemIdx = resultIdx < axis ? resultIdx : resultIdx + 1;
+      if (resultShape[resultIdx] > static_cast<int64_t>(smemShape[smemIdx])) {
+        // When srcShape smaller than src sizePerThread, only srcShape
+        // elements is accumulated in smem. Modulo smemShape effectively
+        // replicates srcShape elements to src sizePerThread.
+        readIdx[smemIdx] =
+            b.urem(readIdx[smemIdx], b.i32_val(smemShape[smemIdx]));
+      }
+    }
+    return linearize(rewriter, loc, readIdx, smemShape, smemOrder);
+  }
+
+  // Decide whether inter-warp reduction can avoid the second CTA barrier and
+  // shared-memory write-back by having every thread directly load all
+  // `sizeInterWarps` warp partial results for its output element(s) and combine
+  // them in registers.
+  bool shouldUseSingleBarrierInterWarpReduce(ReduceOpHelper &helper,
+                                             size_t uniqueResultElems) const {
+    constexpr unsigned kMaxInterWarps = 8;
+    constexpr uint64_t kMaxPartialLoadsPerThread = 64;
+    constexpr unsigned kMaxCombineOps = 16;
+
+    unsigned sizeInterWarps = helper.getInterWarpSizeWithUniqueData();
+    if (sizeInterWarps <= 1 || sizeInterWarps > kMaxInterWarps ||
+        !llvm::isPowerOf2_32(sizeInterWarps))
+      return false;
+
+    triton::ReduceOp op = helper.getOperation();
+    Region &combineOp = op.getCombineOp();
+    if (!combineOp.hasOneBlock())
+      return false;
+
+    unsigned numCombineOps = 0;
+    for (Operation &nestedOp : combineOp.front()) {
+      if (nestedOp.getNumRegions() > 0 || !isPure(&nestedOp))
+        return false;
+      if (!nestedOp.hasTrait<OpTrait::IsTerminator>())
+        ++numCombineOps;
+    }
+    if (numCombineOps > kMaxCombineOps)
+      return false;
+
+    // Bound per-thread shared-memory loads and register combine ops to avoid
+    // code bloat when a thread owns many output elements.
+    uint64_t partialLoads = static_cast<uint64_t>(uniqueResultElems) *
+                            sizeInterWarps * op.getNumOperands();
+    return partialLoads <= kMaxPartialLoadsPerThread;
+  }
+
+  // Load `sizeInterWarps` contiguous warp-partial values starting at `basePtr`.
+  // Because `smemOrder[0] == axis` and `basePtr` corresponds to `axis == 0`,
+  // the `sizeInterWarps` partials are contiguous and aligned to
+  // `vec * sizeof(elemTy)` whenever `allocOffset` is aligned.
+  SmallVector<Value> loadWarpPartials(Location loc,
+                                      ConversionPatternRewriter &rewriter,
+                                      Value basePtr, Type elemTy,
+                                      unsigned sizeInterWarps,
+                                      uint64_t allocOffset) const {
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    unsigned elemBitwidth =
+        elemTy.isIntOrFloat() ? elemTy.getIntOrFloatBitWidth() : 0;
+    unsigned vec = 1;
+    if (elemBitwidth >= 8 && elemBitwidth <= 64 &&
+        llvm::isPowerOf2_32(elemBitwidth)) {
+      vec = std::min<unsigned>(sizeInterWarps, 128 / elemBitwidth);
+      while (vec > 1 && (allocOffset % (vec * (elemBitwidth / 8)) != 0))
+        vec >>= 1;
+    }
+
+    SmallVector<Value> vals;
+    vals.reserve(sizeInterWarps);
+    for (unsigned w = 0; w < sizeInterWarps; w += vec) {
+      Value ptr =
+          w == 0 ? basePtr
+                 : b.gep(basePtr.getType(), elemTy, basePtr, b.i32_val(w));
+      if (vec > 1) {
+        Value vecVal = targetInfo.loadShared(rewriter, loc, ptr,
+                                             vec_ty(elemTy, vec),
+                                             /*pred=*/b.true_val());
+        llvm::append_range(vals, unpackLLVector(loc, vecVal, rewriter));
+      } else {
+        vals.push_back(b.load(elemTy, ptr));
+      }
+    }
+    return vals;
+  }
+
+  // Load `sizeInterWarps` warp partials for every operand at `baseOffset`
+  // (where `axis == 0`) and reduce them in registers via a balanced strided
+  // binary tree matching the butterfly shuffle pairing order.
+  SmallVector<Value>
+  loadAndReduceElementFromShared(Location loc,
+                                 ConversionPatternRewriter &rewriter,
+                                 triton::ReduceOp op,
+                                 SmallVector<Value> &smemBases,
+                                 Value baseOffset, unsigned sizeInterWarps,
+                                 uint64_t allocOffset) const {
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    unsigned numOperands = op.getNumOperands();
+
+    SmallVector<SmallVector<Value>> partials(sizeInterWarps,
+                                             SmallVector<Value>(numOperands));
+    for (unsigned i = 0; i < numOperands; ++i) {
+      auto elemTy = getElementType(op, i);
+      Value basePtr =
+          baseOffset
+              ? b.gep(smemBases[i].getType(), elemTy, smemBases[i], baseOffset)
+              : smemBases[i];
+      SmallVector<Value> warpVals = loadWarpPartials(
+          loc, rewriter, basePtr, elemTy, sizeInterWarps, allocOffset);
+      for (unsigned w = 0; w < sizeInterWarps; ++w)
+        partials[w][i] = warpVals[w];
+    }
+
+    for (unsigned step = sizeInterWarps / 2; step > 0; step >>= 1) {
+      for (unsigned k = 0; k < step; ++k) {
+        accumulate(loc, rewriter, op.getCombineOp(), partials[k],
+                   partials[k + step]);
+      }
+    }
+
+    return partials[0];
+  }
+
+  // Single-barrier inter-warp reduction: after the CTA barrier following
+  // `storeWarpReduceToSharedMemory`, each thread loads all `sizeInterWarps`
+  // warp partial results for its output element(s) directly from shared memory
+  // and combines them in registers.
+  void loadAndReduceAcrossWarpsAndPackResult(
+      ReduceOpHelper &helper, SmallVector<unsigned> smemShape,
+      SmallVector<Value> &smemBases,
+      ConversionPatternRewriter &rewriter) const {
+    triton::ReduceOp op = helper.getOperation();
+    Location loc = op.getLoc();
+    unsigned axis = op.getAxis();
+    unsigned numOperands = op.getNumOperands();
+    unsigned sizeInterWarps = helper.getInterWarpSizeWithUniqueData();
+    auto smemOrder = helper.getOrderWithAxisAtBeginning();
+    uint64_t allocOffset = 0;
+    if (auto offsetAttr = op->getAttrOfType<IntegerAttr>("allocation.offset"))
+      allocOffset = offsetAttr.getValue().getZExtValue();
+
+    if (auto resultTy0 =
+            dyn_cast<RankedTensorType>(op.getResult()[0].getType())) {
+      // nd-tensor where n >= 1. All results share the same shape and encoding.
+      auto resultLayout = cast<SliceEncodingAttr>(resultTy0.getEncoding());
+      unsigned resultElems = getTotalElemsPerThread(resultTy0);
+      auto resultOffsets = emitOffsetForLayout(resultLayout, resultTy0);
+      auto resultIndices = emitIndices(loc, rewriter, targetInfo, resultLayout,
+                                       resultTy0, /*withCTAOffset=*/true);
+      auto resultShape = resultTy0.getShape();
+      assert(resultIndices.size() == resultElems);
+      assert(resultOffsets.size() == resultElems);
+
+      SmallVector<SmallVector<Value>> resultVals(
+          numOperands, SmallVector<Value>(resultElems));
+      // Deduplicate broadcasted registers within a thread so we only load and
+      // combine once per unique output element.
+      std::map<SmallVector<unsigned>, SmallVector<Value>> computedByOffset;
+
+      for (size_t j = 0; j < resultElems; ++j) {
+        auto it = computedByOffset.find(resultOffsets[j]);
+        if (it == computedByOffset.end()) {
+          Value readOffset =
+              computeSmemReadOffset(loc, rewriter, axis, resultIndices[j],
+                                    resultShape, smemShape, smemOrder);
+          SmallVector<Value> reduced = loadAndReduceElementFromShared(
+              loc, rewriter, op, smemBases, readOffset, sizeInterWarps,
+              allocOffset);
+          it = computedByOffset.emplace(resultOffsets[j], std::move(reduced))
+                   .first;
+        }
+        for (unsigned i = 0; i < numOperands; ++i)
+          resultVals[i][j] = it->second[i];
+      }
+
+      SmallVector<Value> results(numOperands);
+      for (unsigned i = 0; i < numOperands; ++i) {
+        auto resultTy = cast<RankedTensorType>(op.getResult()[i].getType());
+        results[i] = packLLElements(loc, getTypeConverter(), resultVals[i],
+                                    rewriter, resultTy);
+      }
+      rewriter.replaceOp(op, results);
+    } else {
+      // 0d-tensor -> scalar
+      SmallVector<Value> results = loadAndReduceElementFromShared(
+          loc, rewriter, op, smemBases, /*baseOffset=*/Value(), sizeInterWarps,
+          allocOffset);
+      rewriter.replaceOp(op, results);
+    }
+  }
+
   // Load the reduction of each warp and accumulate them to a final value and
   // store back to shared memory.
   void accumulatePartialReductions(ReduceOpHelper &helper,
@@ -352,21 +564,9 @@ private:
 
         SmallVector<Value> resultVals(resultElems);
         for (size_t j = 0; j < resultElems; ++j) {
-          SmallVector<Value> readIdx = resultIndices[j];
-          readIdx.insert(readIdx.begin() + op.getAxis(), b.i32_val(0));
-          for (size_t resultIdx = 0, resultDim = resultShape.size();
-               resultIdx < resultDim; ++resultIdx) {
-            auto smemIdx = resultIdx < op.getAxis() ? resultIdx : resultIdx + 1;
-            if (resultShape[resultIdx] > smemShape[smemIdx]) {
-              // When srcShape smaller than src sizePerThread, only srcShape
-              // elements is accumulated in smem. Modulo smemShape effectively
-              // replicates srcShape elements to src sizePerThread.
-              readIdx[smemIdx] =
-                  b.urem(readIdx[smemIdx], b.i32_val(smemShape[smemIdx]));
-            }
-          }
           Value readOffset =
-              linearize(rewriter, loc, readIdx, smemShape, smemOrder);
+              computeSmemReadOffset(loc, rewriter, axis, resultIndices[j],
+                                    resultShape, smemShape, smemOrder);
           Value readPtr =
               b.gep(smemBases[i].getType(), elemTy, smemBases[i], readOffset);
           resultVals[j] = b.load(elemTy, readPtr);
