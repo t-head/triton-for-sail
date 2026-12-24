@@ -327,8 +327,8 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_prefetch(pm)
         passes.ttgpuir.add_optimize_dot_operands(pm, capability >= 80)
         passes.ttgpuir.add_coalesce_async_copy(pm)
-        ppu.passes.ttppugpuir.add_early_async_copy(pm)
         if capability // 10 >= 9:
+            ppu.passes.ttppugpuir.add_early_async_copy(pm)
             ppu.passes.ttppugpuir.add_tma_lowering(pm)
         ppu.passes.ttppugpuir.add_aiu_lowering(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
