@@ -208,3 +208,50 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, "ttg.thr
     tt.return %0 : tensor<16xi32, #ttg.slice<{dim = 0, parent = #blocked_impure}>>
   }
 }
+
+// -----
+
+// Fallback test 4: combiner capturing an external runtime SSA value (which may
+// be thread- or warp-dependent) falls back cleanly to the 2-barrier shuffle
+// reduction path.
+#blocked_capture = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [8, 4], warpsPerCTA = [4, 1], order = [1, 0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @reduce_captured_value_fallback_2bar
+  // CHECK: nvvm.barrier0
+  // CHECK: nvvm.shfl.sync bfly
+  // CHECK: nvvm.barrier0
+  // CHECK: llvm.return
+  tt.func private @reduce_captured_value_fallback_2bar(%arg0: tensor<64x16xf32, #blocked_capture>, %bias: f32) -> tensor<16xf32, #ttg.slice<{dim = 0, parent = #blocked_capture}>> {
+    %0 = "tt.reduce"(%arg0) <{axis = 0 : i32}> ({
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      %r = arith.addf %s, %bias : f32
+      tt.reduce.return %r : f32
+    }) : (tensor<64x16xf32, #blocked_capture>) -> tensor<16xf32, #ttg.slice<{dim = 0, parent = #blocked_capture}>>
+    tt.return %0 : tensor<16xf32, #ttg.slice<{dim = 0, parent = #blocked_capture}>>
+  }
+}
+
+// -----
+
+// Fallback test 5: combiner containing a pure thread-dependent op
+// (nvvm.read.ptx.sreg.tid.x) falls back cleanly to the 2-barrier shuffle
+// reduction path instead of evaluating per-warp.
+#blocked_non_uniform = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [8, 4], warpsPerCTA = [4, 1], order = [1, 0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @reduce_non_uniform_op_fallback_2bar
+  // CHECK: nvvm.barrier0
+  // CHECK: nvvm.shfl.sync bfly
+  // CHECK: nvvm.barrier0
+  // CHECK: llvm.return
+  tt.func private @reduce_non_uniform_op_fallback_2bar(%arg0: tensor<64x16xi32, #blocked_non_uniform>) -> tensor<16xi32, #ttg.slice<{dim = 0, parent = #blocked_non_uniform}>> {
+    %0 = "tt.reduce"(%arg0) <{axis = 0 : i32}> ({
+    ^bb0(%a: i32, %b: i32):
+      %tid = nvvm.read.ptx.sreg.tid.x : i32
+      %s = arith.addi %a, %b : i32
+      %r = arith.addi %s, %tid : i32
+      tt.reduce.return %r : i32
+    }) : (tensor<64x16xi32, #blocked_non_uniform>) -> tensor<16xi32, #ttg.slice<{dim = 0, parent = #blocked_non_uniform}>>
+    tt.return %0 : tensor<16xi32, #ttg.slice<{dim = 0, parent = #blocked_non_uniform}>>
+  }
+}
