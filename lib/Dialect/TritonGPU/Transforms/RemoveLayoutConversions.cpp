@@ -19,10 +19,12 @@
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/IR/TritonGPUInterfaces.h"
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/TritonGPUConversion.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+#include "llvm/ADT/bit.h"
 #include <deque>
 
 namespace mlir::triton::gpu {
@@ -348,24 +350,174 @@ void LayoutPropagation::propagateLayout() {
   }
 }
 
+static bool isDirectDotAccumulator(Value v) {
+  return llvm::any_of(v.getUses(), [](OpOperand &use) {
+    return isa<DotOpInterface>(use.getOwner()) && use.getOperandNumber() == 2;
+  });
+}
+
+// Check whether `v` (or any tied loop-carried value for scf.for/scf.while)
+// directly feeds a dot accumulator. Keeping tied loop values consistent
+// ensures rewriteForOp/rewriteWhileOp assign matching encodings to tied loop
+// args and results (`scf.for` iter_arg <-> result; `scf.while` afterArg <->
+// result).
+static bool isDotAccumulatorValue(Value v) {
+  if (isDirectDotAccumulator(v))
+    return true;
+  if (auto res = dyn_cast<OpResult>(v)) {
+    if (auto forOp = dyn_cast<scf::ForOp>(res.getOwner()))
+      return isDirectDotAccumulator(
+          forOp.getRegionIterArg(res.getResultNumber()));
+    if (auto whileOp = dyn_cast<scf::WhileOp>(res.getOwner()))
+      return isDirectDotAccumulator(
+          whileOp.getAfterArguments()[res.getResultNumber()]);
+  } else if (auto arg = dyn_cast<BlockArgument>(v)) {
+    Operation *parentOp = arg.getOwner()->getParentOp();
+    if (auto forOp = dyn_cast<scf::ForOp>(parentOp)) {
+      if (arg.getArgNumber() >= forOp.getNumInductionVars())
+        return isDirectDotAccumulator(
+            forOp.getResult(arg.getArgNumber() - forOp.getNumInductionVars()));
+    } else if (auto whileOp = dyn_cast<scf::WhileOp>(parentOp)) {
+      if (arg.getOwner() == &whileOp.getAfter().front())
+        return isDirectDotAccumulator(whileOp.getResult(arg.getArgNumber()));
+    }
+  }
+  return false;
+}
+
+static std::optional<unsigned>
+getWarpFreeBitCount(RankedTensorType tensorType, Attribute encoding) {
+  if (!isa<DistributedEncodingTrait>(encoding))
+    return std::nullopt;
+  LinearLayout ll = toLinearLayout(tensorType.getShape(), encoding);
+  StringAttr kWarp = StringAttr::get(tensorType.getContext(), "warp");
+  if (!ll.hasInDim(kWarp) || ll.getTotalInDimSizeLog2() > 64)
+    return std::nullopt;
+  return llvm::popcount(
+      static_cast<uint32_t>(ll.getFreeVariableMasks().lookup(kWarp)));
+}
+
 void LayoutPropagation::resolveConflicts() {
+  // Phase 1: Resolve conflicts using local criteria:
+  //  - Loads/stores/atomics prefer blocked encodings for coalesced memory ops.
+  //  - Non-dot-accumulator values prefer encodings with minimal warp-level
+  //    duplication (free warp basis bits) so we avoid forcing cross-warp
+  //    all-gather conversions through shared memory + CTA barriers (e.g., when
+  //    a warp-distributed slice/linear tensor meets a broadcast MMA layout on
+  //    a small tensor whose shape is smaller than the MMA tile).
+  //  - Ties prefer MMA encodings (preserving full-tile MMA preference); non-MMA
+  //    ties are deferred to Phase 2 for operand-consistency resolution.
+  DenseSet<Value> narrowedByWarpDup;
   for (auto &it : layouts) {
-    Operation *op = it.first.getDefiningOp();
+    Value val = it.first;
+    Operation *op = val.getDefiningOp();
     LayoutInfo &info = it.second;
     if (info.encodings.size() <= 1)
       continue;
-    // Hacky resolve, prefer block encoding.
-    // TODO: add a proper heuristic.
-    Attribute encoding = *info.encodings.begin();
+
     bool isLoadOrStore =
         op && isa<LoadOp, StoreOp, AtomicRMWOp, AtomicCASOp>(op);
-    for (Attribute e : info.encodings) {
-      if ((isLoadOrStore && isa<BlockedEncodingAttr>(e)) ||
-          (!isLoadOrStore && isa<MmaEncodingTrait>(e))) {
-        encoding = e;
+    if (isLoadOrStore) {
+      Attribute encoding = *info.encodings.begin();
+      for (Attribute e : info.encodings) {
+        if (isa<BlockedEncodingAttr>(e)) {
+          encoding = e;
+          break;
+        }
+      }
+      info.encodings.clear();
+      info.encodings.insert(encoding);
+      continue;
+    }
+
+    SmallVector<Attribute, 8> candidates(info.encodings.begin(),
+                                         info.encodings.end());
+    if (!isDotAccumulatorValue(val)) {
+      if (auto tensorType = dyn_cast<RankedTensorType>(val.getType())) {
+        SmallVector<unsigned, 8> warpFreeBits;
+        warpFreeBits.reserve(candidates.size());
+        for (Attribute e : candidates) {
+          auto freeBits = getWarpFreeBitCount(tensorType, e);
+          if (!freeBits) {
+            warpFreeBits.clear();
+            break;
+          }
+          warpFreeBits.push_back(*freeBits);
+        }
+        if (!warpFreeBits.empty()) {
+          unsigned minWarpFree =
+              *std::min_element(warpFreeBits.begin(), warpFreeBits.end());
+          SmallVector<Attribute, 8> filtered;
+          for (auto [e, freeBits] : llvm::zip(candidates, warpFreeBits)) {
+            if (freeBits == minWarpFree)
+              filtered.push_back(e);
+          }
+          if (filtered.size() < candidates.size()) {
+            narrowedByWarpDup.insert(val);
+            candidates = std::move(filtered);
+          }
+        }
+      }
+    }
+
+    Attribute mmaEncoding;
+    for (Attribute e : candidates) {
+      if (isa<MmaEncodingTrait>(e)) {
+        mmaEncoding = e;
         break;
       }
     }
+    info.encodings.clear();
+    if (mmaEncoding) {
+      info.encodings.insert(mmaEncoding);
+    } else if (candidates.size() == 1) {
+      info.encodings.insert(candidates.front());
+    } else {
+      for (Attribute e : candidates)
+        info.encodings.insert(e);
+    }
+  }
+
+  // Phase 2a: Propagate operand-encoding consistency to a fixed point for
+  // non-MMA ties downstream of values narrowed by warp-duplication filtering
+  // (order-independent wrt DFS insertion order in `layouts`).
+  // Skip scf.for/scf.while results so they always match their tied iter_args.
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (auto &it : layouts) {
+      Value val = it.first;
+      Operation *op = val.getDefiningOp();
+      LayoutInfo &info = it.second;
+      if (info.encodings.size() <= 1 || !op ||
+          isa<scf::ForOp, scf::WhileOp>(op))
+        continue;
+      for (Value operand : op->getOperands()) {
+        if (!narrowedByWarpDup.contains(operand))
+          continue;
+        auto opIt = layouts.find(operand);
+        if (opIt == layouts.end() || opIt->second.encodings.size() != 1)
+          continue;
+        Attribute srcEnc = *opIt->second.encodings.begin();
+        Attribute expected =
+            isa<ConvertLayoutOp>(op) ? srcEnc : inferDstEncoding(op, srcEnc);
+        if (expected && info.encodings.contains(expected)) {
+          info.encodings.clear();
+          info.encodings.insert(expected);
+          narrowedByWarpDup.insert(val);
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Phase 2b: Collapse any remaining unresolved ties using default order.
+  for (auto &it : layouts) {
+    LayoutInfo &info = it.second;
+    if (info.encodings.size() <= 1)
+      continue;
+    Attribute encoding = *info.encodings.begin();
     info.encodings.clear();
     info.encodings.insert(encoding);
   }
@@ -850,7 +1002,7 @@ void LayoutRematerialization::rewriteSlice(SetVector<Value> &slice,
   SmallVector<std::tuple<Value, Value>> replacements;
 
   SmallVector<Operation *> deadOps;
-  IRRewriter builder(slice.begin()->getContext());
+  IRRewriter builder(convertOp.getContext());
   for (Operation *op : opsToRewrite) {
     if (auto forOp = dyn_cast<scf::ForOp>(op)) {
       // Keep a mapping of the operands index to the new operands index.
