@@ -1,5 +1,6 @@
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Dominance.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Analysis/Utility.h"
@@ -26,6 +27,7 @@ using namespace mlir;
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 
 namespace mlir {
 namespace triton {
@@ -67,11 +69,19 @@ bool mustLoadToRegisters(Operation *op) {
 
   Attribute loadEncoding;
   if (auto descLoad = dyn_cast<DescriptorLoadOp>(op)) {
-    loadEncoding = nvidia_gpu::getEncodingFromDescriptor(op, descLoad.getType(),
-                                                         descLoad.getDesc());
+    if (ttpg::isPPUTarget(op))
+      loadEncoding = ttpg::getEncodingFromDescriptor(op, descLoad.getType(),
+                                                     descLoad.getDesc());
+    else
+      loadEncoding = nvidia_gpu::getEncodingFromDescriptor(
+          op, descLoad.getType(), descLoad.getDesc());
   } else if (auto descGather = dyn_cast<DescriptorGatherOp>(op)) {
-    loadEncoding = nvidia_gpu::getEncodingFromDescriptor(
-        op, descGather.getType(), descGather.getDesc());
+    if (ttpg::isPPUTarget(op))
+      loadEncoding = ttpg::getEncodingFromDescriptor(op, descGather.getType(),
+                                                     descGather.getDesc());
+    else
+      loadEncoding = nvidia_gpu::getEncodingFromDescriptor(
+          op, descGather.getType(), descGather.getDesc());
   }
   return loadEncoding && (loadEncoding != alloc.getType().getEncoding());
 }
@@ -102,7 +112,7 @@ int getDefUseStageDiff(Operation *op, scf::ForOp forOp,
   }
   DenseSet<Operation *> topLevelWaitUsers;
   for (Operation *topLevelUser : topLevelUsers) {
-    if (isa<ttng::WaitBarrierOp>(topLevelUser)) {
+    if (isa<ttng::WaitBarrierOp, ttpg::WaitBarrierOp>(topLevelUser)) {
       topLevelWaitUsers.insert(topLevelUser);
     }
   }
@@ -242,29 +252,45 @@ void createTMAAsyncLoad(scf::ForOp forOp, tt::DescriptorLoadOp loadOp,
                         Value alloc, Value insertIdx, Value extractIdx,
                         Value barrier, Operation *waitOp,
                         CoarseSchedule &schedule) {
-  return createTMAAsyncCopy(forOp, loadOp, loadOp.getDesc(), alloc, insertIdx,
-                            extractIdx, barrier, waitOp, schedule,
-                            [&](OpBuilderForStage &builder, Value desc,
-                                Value barrier, Value view, Value pred) {
-                              ttng::AsyncTMACopyGlobalToLocalOp::create(
-                                  builder, loadOp.getLoc(), desc,
-                                  loadOp.getIndices(), barrier, view, pred);
-                            });
+  return createTMAAsyncCopy(
+      forOp, loadOp, loadOp.getDesc(), alloc, insertIdx, extractIdx, barrier,
+      waitOp, schedule,
+      [&](OpBuilderForStage &builder, Value desc, Value barrier, Value view,
+          Value pred) {
+        if (ttpg::isPPUTarget(loadOp)) {
+          auto indices = ttpg::translateTMAIndices(
+              builder, loadOp.getLoc(),
+              loadOp.getDesc().getType().getBlockType().getEncoding(),
+              loadOp.getIndices());
+          ttpg::AsyncTMACopyGlobalToLocalOp::create(
+              builder, loadOp.getLoc(), desc, indices, barrier, view, pred);
+          return;
+        }
+        ttng::AsyncTMACopyGlobalToLocalOp::create(builder, loadOp.getLoc(),
+                                                  desc, loadOp.getIndices(),
+                                                  barrier, view, pred);
+      });
 }
 
 void createTMAAsyncGather(scf::ForOp forOp, tt::DescriptorGatherOp gatherOp,
                           Value alloc, Value insertIdx, Value extractIdx,
                           Value barrier, Operation *waitOp,
                           CoarseSchedule &schedule) {
-  return createTMAAsyncCopy(forOp, gatherOp, gatherOp.getDesc(), alloc,
-                            insertIdx, extractIdx, barrier, waitOp, schedule,
-                            [&](OpBuilderForStage &builder, Value desc,
-                                Value barrier, Value view, Value pred) {
-                              ttng::AsyncTMAGatherOp::create(
-                                  builder, gatherOp.getLoc(), desc,
-                                  gatherOp.getXOffsets(), gatherOp.getYOffset(),
-                                  barrier, view, pred);
-                            });
+  return createTMAAsyncCopy(
+      forOp, gatherOp, gatherOp.getDesc(), alloc, insertIdx, extractIdx,
+      barrier, waitOp, schedule,
+      [&](OpBuilderForStage &builder, Value desc, Value barrier, Value view,
+          Value pred) {
+        if (ttpg::isPPUTarget(gatherOp)) {
+          ttpg::AsyncTMAGatherOp::create(
+              builder, gatherOp.getLoc(), desc, gatherOp.getXOffsets(),
+              gatherOp.getYOffset(), barrier, view, pred);
+          return;
+        }
+        ttng::AsyncTMAGatherOp::create(
+            builder, gatherOp.getLoc(), desc, gatherOp.getXOffsets(),
+            gatherOp.getYOffset(), barrier, view, pred);
+      });
 }
 
 void createAIUAsyncCopy(scf::ForOp forOp, tt::AIULoadOp loadOp, Value alloc,
@@ -448,15 +474,23 @@ void createTMABarrierAndWait(
     Value barrier = triton::createSingleBufferView(builder, barrierAlloc,
                                                    loadGroup.insertIdx);
     Value pred = arith::ConstantIntOp::create(builder, 1, 1);
-    ttng::BarrierExpectOp::create(builder, barrier, sizeInBytes, pred);
+    if (ttpg::isPPUTarget(forOp))
+      ttpg::BarrierExpectOp::create(builder, barrier, sizeInBytes, pred);
+    else
+      ttng::BarrierExpectOp::create(builder, barrier, sizeInBytes, pred);
 
     builder.setInsertionPointAfter(group.back());
     Operation *firstUse = getFirstUseOfPipelinedOp(group, forOp, schedule);
     builder.setStageCluster(schedule[firstUse]);
     Value barrierViewWait = triton::createSingleBufferView(
         builder, barrierAlloc, loadGroup.extractIdx);
-    auto wait =
-        ttng::WaitBarrierOp::create(builder, barrierViewWait, loadGroup.phase);
+    Operation *wait;
+    if (ttpg::isPPUTarget(forOp))
+      wait = ttpg::WaitBarrierOp::create(builder, barrierViewWait,
+                                         loadGroup.phase);
+    else
+      wait = ttng::WaitBarrierOp::create(builder, barrierViewWait,
+                                         loadGroup.phase);
 
     // Update the async loads info.
     for (Operation *op : group) {
@@ -486,7 +520,8 @@ bool loadRequiresAdditionalBuffer(Operation *loadOp) {
       SmallVector<Operation *> nonViewUsers;
       collectNonViewUsers(alloc, nonViewUsers);
       return llvm::any_of(nonViewUsers, [&](Operation *op) {
-        return isa<ttng::WarpGroupDotOp>(op);
+        return isa<ttng::WarpGroupDotOp, ttpg::WarpGroupDotOp,
+                   ttpg::WarpGroupDotScaledOp>(op);
       });
     }
   }
@@ -501,7 +536,8 @@ scf::ForOp lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
   // Only visit the top level ops, we do not support pipelining conditional
   // loads for now
   for (auto &op : forOp.getBody()->without_terminator()) {
-    if (isa<tt::LoadOp, tt::DescriptorLoadOp, tt::DescriptorGatherOp, tt::AIULoadOp>(op)) {
+    if (isa<tt::LoadOp, tt::DescriptorLoadOp, tt::DescriptorGatherOp,
+            tt::AIULoadOp>(op)) {
       int stageDiff = getDefUseStageDiff(&op, forOp, schedule);
       if (stageDiff == 0) {
         // Don't care about non-pipelined loads. Scalar loads will be converted
@@ -527,8 +563,8 @@ scf::ForOp lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
           }
         } else {
           sharedEncoding = getSharedEncoding(&op);
-          // Do not create async loads for small loads (cp.async requires at least
-          // 4 bytes)
+          // Do not create async loads for small loads (cp.async requires at
+          // least 4 bytes)
           canUseAsyncCp =
               isa<tt::LoadOp>(op) &&
               canBeConvertedToAsyncLoad(cast<tt::LoadOp>(op), axisInfoAnalysis);
@@ -542,7 +578,7 @@ scf::ForOp lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
             unsigned vec = axisInfoAnalysis.getContiguity(ptr);
             if (auto mask = loadOp.getMask())
               vec = std::min<unsigned>(vec,
-                                      axisInfoAnalysis.getMaskAlignment(mask));
+                                       axisInfoAnalysis.getMaskAlignment(mask));
             contiguity = vec;
           }
         }
@@ -663,7 +699,7 @@ scf::ForOp lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
       hasAsyncLoads = true;
     } else if (auto loadOp = dyn_cast<tt::AIULoadOp>(op)) {
       createAIUAsyncCopy(forOp, loadOp, asyncLoad.alloc, insertIdx, extractIdx,
-                      schedule);
+                         schedule);
       hasAsyncLoads = true;
     } else if (auto loadOp = dyn_cast<tt::DescriptorLoadOp>(op)) {
       createTMAAsyncLoad(forOp, loadOp, asyncLoad.alloc, insertIdx, extractIdx,
@@ -861,7 +897,10 @@ void createBarrierAndWaitOps(scf::ForOp forOp, CoarseSchedule &schedule,
 
   builder.setInsertionPointAfter(mma);
   builder.setStageCluster({mainWaitStage, mainWaitCluster});
-  ttng::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+  if (ttpg::isPPUTarget(mma))
+    ttpg::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+  else
+    ttng::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
 
   // Add waits before loads in conditional blocks
   for (auto user : alloc.getUsers()) {
@@ -877,7 +916,12 @@ void createBarrierAndWaitOps(scf::ForOp forOp, CoarseSchedule &schedule,
       if (loadStage < mainWaitStage) {
         builder.setStageCluster({loadStage, loadCluster});
         builder.setInsertionPoint(load);
-        ttng::WaitBarrierOp::create(builder, barrierSlice, phase, waitBuffers);
+        if (ttpg::isPPUTarget(load))
+          ttpg::WaitBarrierOp::create(builder, barrierSlice, phase,
+                                      waitBuffers);
+        else
+          ttng::WaitBarrierOp::create(builder, barrierSlice, phase,
+                                      waitBuffers);
       }
     }
   }

@@ -1,4 +1,5 @@
 #include "mlir/IR/Dominance.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/MMAv5PipelineUtility.h"
@@ -271,7 +272,11 @@ CoarseSchedule getInitialSchedule(scf::ForOp forOp,
                  LocalLoadOp, ttng::TMEMLoadOp, ttng::TMEMStoreOp,
                  AsyncCopyGlobalToLocalOp, ttng::AsyncTMACopyGlobalToLocalOp,
                  ttng::AsyncTMAGatherOp, ttng::MMAv5OpInterface,
-                 ttng::WaitBarrierOp, ttng::ArriveBarrierOp>(op);
+                 ttng::WaitBarrierOp, ttng::ArriveBarrierOp,
+                 mlir::triton::ppu_gpu::AsyncTMACopyGlobalToLocalOp,
+                 mlir::triton::ppu_gpu::AsyncTMAGatherOp,
+                 mlir::triton::ppu_gpu::WaitBarrierOp,
+                 mlir::triton::ppu_gpu::ArriveBarrierOp>(op);
     };
 
     // If there are no latency ops or all latency ops are in the same stage, we

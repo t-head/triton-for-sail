@@ -1,5 +1,6 @@
 #include "triton/Analysis/BufferRegion.h"
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
@@ -8,6 +9,7 @@
 
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 
 using namespace mlir;
 
@@ -63,16 +65,31 @@ llvm::DenseSet<Value> getBarrierOperands(Operation *op) {
   if (auto initBarrierOp = dyn_cast<ttng::InitBarrierOp>(op)) {
     return {initBarrierOp.getOperand()};
   }
+  if (auto initBarrierOp = dyn_cast<ttpg::InitBarrierOp>(op)) {
+    return {initBarrierOp.getOperand()};
+  }
   if (auto barrierExpectOp = dyn_cast<ttng::BarrierExpectOp>(op)) {
+    return {barrierExpectOp.getAlloc()};
+  }
+  if (auto barrierExpectOp = dyn_cast<ttpg::BarrierExpectOp>(op)) {
     return {barrierExpectOp.getAlloc()};
   }
   if (auto invalBarrierOp = dyn_cast<ttng::InvalBarrierOp>(op)) {
     return {invalBarrierOp.getAlloc()};
   }
+  if (auto invalBarrierOp = dyn_cast<ttpg::InvalBarrierOp>(op)) {
+    return {invalBarrierOp.getAlloc()};
+  }
   if (auto asyncOp = dyn_cast<ttng::AsyncTMACopyGlobalToLocalOp>(op)) {
     return {asyncOp.getBarrier()};
   }
+  if (auto asyncOp = dyn_cast<ttpg::AsyncTMACopyGlobalToLocalOp>(op)) {
+    return {asyncOp.getBarrier()};
+  }
   if (auto gatherOp = dyn_cast<ttng::AsyncTMAGatherOp>(op)) {
+    return {gatherOp.getBarrier()};
+  }
+  if (auto gatherOp = dyn_cast<ttpg::AsyncTMAGatherOp>(op)) {
     return {gatherOp.getBarrier()};
   }
   if (auto mmaV5Op = dyn_cast<ttng::MMAv5OpInterface>(op)) {
@@ -326,8 +343,12 @@ bool BufferRegionAnalysis::isMemoryAccessOperation(Operation *op) {
           ttng::TMEMStoreOp, ttg::AsyncCopyGlobalToLocalOp,
           ttng::AsyncTMACopyGlobalToLocalOp, ttng::AsyncTMACopyLocalToGlobalOp,
           ttng::AsyncTMAGatherOp, ttng::AsyncTMAScatterOp, ttng::InitBarrierOp,
-          ttng::BarrierExpectOp, ttng::InvalBarrierOp, ttng::WaitBarrierOp>(
-          op)) {
+          ttng::BarrierExpectOp, ttng::InvalBarrierOp, ttng::WaitBarrierOp,
+          ttpg::AsyncTMACopyGlobalToLocalOp, ttpg::AsyncTMACopyLocalToGlobalOp,
+          ttpg::AsyncTMAGatherOp, ttpg::AsyncTMAScatterOp,
+          ttpg::AsyncTMAReduceOp, ttpg::InitBarrierOp, ttpg::BarrierExpectOp,
+          ttpg::InvalBarrierOp, ttpg::WaitBarrierOp, ttpg::ArriveBarrierOp,
+          ttpg::TMAStoreWaitOp>(op)) {
     return true;
   }
   // Allocations with operands write to the memory.
