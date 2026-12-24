@@ -110,6 +110,10 @@ void collectMemDescWrites(Value root, DenseSet<Value> &visitedWrites,
           enqueue(res);
         continue;
       }
+      if (auto waitOp = dyn_cast<WarpGroupDotWaitOp>(user)) {
+        enqueue(waitOp.getResult(use.getOperandNumber()));
+        continue;
+      }
       if (auto forOp = dyn_cast<scf::ForOp>(user)) {
         if (use.getOperandNumber() >= forOp.getNumControlOperands()) {
           unsigned idx = use.getOperandNumber() - forOp.getNumControlOperands();
@@ -129,6 +133,10 @@ void collectMemDescWrites(Value root, DenseSet<Value> &visitedWrites,
         } else if (auto ifOp = dyn_cast<scf::IfOp>(parent)) {
           enqueue(ifOp.getResult(idx));
         } else {
+          if (parent) {
+            for (Value res : parent->getResults())
+              enqueue(res);
+          }
           result.insert(parent);
         }
         continue;
@@ -148,10 +156,11 @@ void collectMemDescWrites(Value root, DenseSet<Value> &visitedWrites,
           result.insert(user->getParentOp());
         continue;
       }
+      for (Value res : user->getResults())
+        enqueue(res);
       if (isa<DotOpInterface, ttg::LocalLoadOp, ttg::LocalDeallocOp,
-              WarpGroupDotWaitOp, ttg::AsyncCopyGlobalToLocalOp,
-              AsyncTMACopyGlobalToLocalOp, AsyncTMAGatherOp,
-              AsyncAIUCopyGlobalToLocalOp>(user) ||
+              ttg::AsyncCopyGlobalToLocalOp, AsyncTMACopyGlobalToLocalOp,
+              AsyncTMAGatherOp, AsyncAIUCopyGlobalToLocalOp>(user) ||
           (user->getNumRegions() == 0 && isMemoryEffectFree(user)))
         continue;
       result.insert(user);
@@ -197,12 +206,19 @@ public:
         anchorOp = loopOp;
       }
 
+      constexpr bool bCluster = false;
+      if (auto prevFence =
+              dyn_cast_or_null<FenceAsyncSharedOp>(anchorOp->getPrevNode())) {
+        if (prevFence.getBCluster() || !bCluster)
+          return WalkResult::advance();
+      }
+
       if (findCoveringFence(anchorOp, copyOps.getArrayRef(),
-                            /*needCluster=*/false))
+                            /*needCluster=*/bCluster))
         return WalkResult::advance();
 
       OpBuilder builder(anchorOp);
-      FenceAsyncSharedOp::create(builder, dotOp.getLoc(), /*bCluster=*/false);
+      FenceAsyncSharedOp::create(builder, dotOp.getLoc(), bCluster);
       return WalkResult::advance();
     });
   }
@@ -255,6 +271,31 @@ private:
           isa<arith::SelectOp>(op)) {
         for (Value v : op->getOperands())
           findCopyRegToSharedOps(v, visitedOrigins, visitedWrites, result);
+        collectMemDescWrites(operand, visitedWrites, result);
+        return;
+      }
+      if (auto wsOp = dyn_cast<ttg::WarpSpecializeOp>(op)) {
+        unsigned resIdx = cast<OpResult>(operand).getResultNumber();
+        bool foundYield = false;
+        for (Block &block : wsOp.getDefaultRegion()) {
+          if (block.empty())
+            continue;
+          if (auto yieldOp =
+                  dyn_cast<ttg::WarpYieldOp>(block.getTerminator())) {
+            foundYield = true;
+            findCopyRegToSharedOps(yieldOp.getOperand(resIdx), visitedOrigins,
+                                   visitedWrites, result);
+          }
+        }
+        if (!foundYield)
+          result.insert(op);
+        collectMemDescWrites(operand, visitedWrites, result);
+        return;
+      }
+      if (auto waitOp = dyn_cast<WarpGroupDotWaitOp>(op)) {
+        unsigned resIdx = cast<OpResult>(operand).getResultNumber();
+        findCopyRegToSharedOps(waitOp.getOperand(resIdx), visitedOrigins,
+                               visitedWrites, result);
         collectMemDescWrites(operand, visitedWrites, result);
         return;
       }
