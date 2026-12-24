@@ -318,11 +318,11 @@ tt.func @cmp_all_contiguous() {
   %2 = arith.cmpi eq, %0, %1 : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
   %3 = arith.cmpi ne, %0, %1 : tensor<128xi32>
-  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = <none>}}
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 0}}
   %4 = arith.cmpi slt, %0, %1 : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
   %5 = arith.cmpi sle, %0, %1 : tensor<128xi32>
-  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = <none>}}
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
   %6 = arith.cmpi sge, %0, %1 : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
   %7 = arith.cmpi sgt, %0, %1 : tensor<128xi32>
@@ -332,11 +332,11 @@ tt.func @cmp_all_contiguous() {
   %9 = arith.cmpi ne, %1, %0 : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
   %10 = arith.cmpi slt, %1, %0 : tensor<128xi32>
-  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = <none>}}
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
   %11 = arith.cmpi sle, %1, %0 : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
   %12 = arith.cmpi sge, %1, %0 : tensor<128xi32>
-  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = <none>}}
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 0}}
   %13 = arith.cmpi sgt, %1, %0 : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [8], constancy = [128], constant_value = 8}}
   %14 = arith.constant dense<8> : tensor<128xi32>
@@ -344,6 +344,36 @@ tt.func @cmp_all_contiguous() {
   %15 = arith.cmpi sgt, %14, %0 : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
   %16 = arith.cmpi sgt, %14, %1 : tensor<128xi32>
+  tt.return
+}
+
+// A range compared against a constant outside it is uniform; a constant inside
+// the range is hit by exactly one element, so eq/ne must stay non-constant.
+tt.func @cmp_range_uniform() {
+  // expected-remark @below {{contiguity = [128], divisibility = [1073741824], constancy = [1], constant_value = <none>}}
+  %0 = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [128], constancy = [128], constant_value = 128}}
+  %1 = arith.constant dense<128> : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [64], constancy = [128], constant_value = 64}}
+  %2 = arith.constant dense<64> : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
+  %3 = arith.cmpi slt, %0, %1 : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 0}}
+  %4 = arith.cmpi sge, %0, %1 : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
+  %5 = arith.cmpi ult, %0, %1 : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
+  %6 = arith.cmpi sgt, %1, %0 : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 0}}
+  %7 = arith.cmpi eq, %0, %1 : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
+  %8 = arith.cmpi ne, %0, %1 : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
+  %9 = arith.cmpi eq, %0, %2 : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
+  %10 = arith.cmpi ne, %0, %2 : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
+  %11 = arith.cmpi eq, %2, %0 : tensor<128xi32>
   tt.return
 }
 
@@ -448,7 +478,7 @@ tt.func @select(%arg0 : i1, %arg1 : tensor<4xi1>) {
   %1 = arith.constant dense<0> : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
   %2 = arith.cmpi eq, %0, %1 : tensor<128xi32>
-  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = <none>}}
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 0}}
   %3 = arith.cmpi slt, %0, %1 : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [4611686018427387904], constancy = [1], constant_value = 0}}
   %4 = arith.constant 0 : i1
@@ -460,7 +490,7 @@ tt.func @select(%arg0 : i1, %arg1 : tensor<4xi1>) {
   %8 = arith.select %7, %3, %2 : tensor<128xi1>, tensor<128xi1>
   // expected-remark @below {{contiguity = [1, 1], divisibility = [1, 1], constancy = [1, 1], constant_value = <none>}}
   %9 = tt.expand_dims %2 {axis = 1 : i32} : tensor<128xi1> -> tensor<128x1xi1>
-  // expected-remark @below {{contiguity = [1, 1], divisibility = [1, 1], constancy = [128, 1], constant_value = <none>}}
+  // expected-remark @below {{contiguity = [1, 1], divisibility = [1, 4611686018427387904], constancy = [128, 1], constant_value = 0}}
   %10 = tt.expand_dims %3 {axis = 1 : i32} : tensor<128xi1> -> tensor<128x1xi1>
   // expected-remark @below {{contiguity = [1, 1], divisibility = [1, 1], constancy = [1, 1], constant_value = <none>}}
   %11 = arith.select %arg0, %9, %10 : tensor<128x1xi1>
