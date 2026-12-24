@@ -1,4 +1,7 @@
 #include "ReduceScanCommon.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
@@ -317,12 +320,40 @@ private:
     if (!combineOp.hasOneBlock())
       return false;
 
+    Block &combineBlock = combineOp.front();
     unsigned numCombineOps = 0;
-    for (Operation &nestedOp : combineOp.front()) {
-      if (nestedOp.getNumRegions() > 0 || !isPure(&nestedOp))
+    for (Operation &nestedOp : combineBlock) {
+      if (nestedOp.getNumRegions() > 0)
         return false;
-      if (!nestedOp.hasTrait<OpTrait::IsTerminator>())
-        ++numCombineOps;
+
+      // Require the combiner to be closed over CTA-uniform values: every
+      // operand must be defined inside the combiner block or be a compile-time
+      // constant (rejecting captured runtime values that may be lane- or
+      // warp-dependent).
+      for (Value operand : nestedOp.getOperands()) {
+        if (operand.getParentBlock() != &combineBlock &&
+            !matchPattern(operand, m_Constant()))
+          return false;
+      }
+
+      if (isa<triton::ReduceReturnOp>(nestedOp))
+        continue;
+
+      // Restrict combiner ops to pure value-only ops whose results depend
+      // solely on their operands (rejecting pure but thread/warp-dependent
+      // intrinsics such as thread/warp ID queries or inline assembly).
+      if (!isPure(&nestedOp))
+        return false;
+      bool isUniformValueOp =
+          isa_and_nonnull<arith::ArithDialect, math::MathDialect>(
+              nestedOp.getDialect()) ||
+          isa<triton::BitcastOp, triton::FpToFpOp, triton::ClampFOp,
+              triton::PreciseSqrtOp, triton::PreciseDivFOp,
+              triton::MulhiUIOp>(&nestedOp);
+      if (!isUniformValueOp)
+        return false;
+
+      ++numCombineOps;
     }
     if (numCombineOps > kMaxCombineOps)
       return false;
