@@ -30,6 +30,7 @@
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -478,6 +479,30 @@ warpsPerTileMmaV4(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
   return ret;
 }
 
+// Returns true if every transitive use of `existingAlloc` (through memdesc
+// views) is a known non-escaping read-only consumer, so reusing `existingAlloc`
+// cannot observe a freed or mutated buffer.
+static bool canReuseExistingLocalAlloc(LocalAllocOp existingAlloc) {
+  SmallVector<Value, 8> worklist{existingAlloc.getResult()};
+  SmallPtrSet<Value, 8> visited;
+  while (!worklist.empty()) {
+    Value cur = worklist.pop_back_val();
+    if (!visited.insert(cur).second)
+      continue;
+    for (Operation *user : cur.getUsers()) {
+      if (user->hasTrait<OpTrait::MemDescViewTrait>()) {
+        for (Value res : user->getResults())
+          worklist.push_back(res);
+        continue;
+      }
+      if (isa<LocalLoadOp, DotOpInterface>(user))
+        continue;
+      return false;
+    }
+  }
+  return true;
+}
+
 // Returns a shared memory allocation that can be used by a dotMMA op for the
 // given value.
 static Value
@@ -537,8 +562,7 @@ getSharedMemoryMMAOperand(Value v, mlir::PatternRewriter &rewriter, int opIdx,
             !existingAlloc.getAlignment() &&
             existingAlloc->getBlock() == insertBlock &&
             existingAlloc->isBeforeInBlock(anchor) &&
-            llvm::none_of(existingAlloc->getUsers(),
-                          [](Operation *u) { return isa<LocalDeallocOp>(u); })) {
+            canReuseExistingLocalAlloc(existingAlloc)) {
           return existingAlloc;
         }
       }
@@ -760,6 +784,15 @@ static Value tryGetTransposed8BitRSWGMMAOperand(Value a,
       (aShape[1] % 32) != 0)
     return Value();
 
+  // `splitRSDot` splits async RS-WGMMA along K into K=32 sub-dots and subtracts
+  // 32 from `maxNumImpreciseAcc` per sub-dot. On FP8/F32 with K > 32 and
+  // `maxNumImpreciseAcc < K`, a trailing sub-dot would get a limit < 32, which
+  // `WarpGroupDotOp::verify` rejects; stay on SS-WGMMA in that case.
+  if (isa<FloatType>(eltType) && newRetType.getElementType().isF32() &&
+      aShape[1] > 32 &&
+      static_cast<int64_t>(dotOp.getMaxNumImpreciseAcc()) < aShape[1])
+    return Value();
+
   Value arg = a;
   while (auto cvtOp = arg.getDefiningOp<ConvertLayoutOp>())
     arg = cvtOp.getSrc();
@@ -783,6 +816,17 @@ static Value tryGetTransposed8BitRSWGMMAOperand(Value a,
     if (srcOrder.size() != 2 || srcOrder[0] != 1 || srcOrder[1] != 0)
       return Value();
     needsMemDescTrans = true;
+  }
+
+  // When operand A is invariant to an enclosing loop, stay on SS-WGMMA so the
+  // transposed tile can be staged once outside the loop rather than repeating
+  // `ttg.local_load` (which LICM cannot hoist) on every iteration.
+  for (Operation *parent = dotOp->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (auto loopOp = dyn_cast<LoopLikeOpInterface>(parent)) {
+      if (loopOp.isDefinedOutsideOfLoop(baseVal))
+        return Value();
+    }
   }
 
   auto baseType = cast<RankedTensorType>(baseVal.getType());
