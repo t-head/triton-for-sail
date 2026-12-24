@@ -1,6 +1,10 @@
 name: PPU model_op performance (disabled until deployment approval)
 
 on:
+  # 调试路径：推送到专用 feature 分支即自动跑一轮（OLD=上次push，NEW=本次push；
+  # 首推 fail-closed，需二次 push 起可比）。结果仅入 Step Summary 与 artifact，不写 PR 评论。
+  push:
+    branches: [feature/model-op-perf-ci]
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -22,19 +26,21 @@ permissions:
   contents: read
 
 concurrency:
-  group: model-op-perf-${{ (github.event.issue.number && format('pr-{0}', github.event.issue.number)) || (inputs.pr_number && format('pr-{0}', inputs.pr_number)) || format('manual-{0}', inputs.head_sha || github.run_id) }}
+  group: model-op-perf-${{ (github.event.issue.number && format('pr-{0}', github.event.issue.number)) || (inputs.pr_number && format('pr-{0}', inputs.pr_number)) || (github.event_name == 'push' && format('push-{0}', github.ref)) || format('manual-{0}', inputs.head_sha || github.run_id) }}
   cancel-in-progress: false
 
-# 源码收录已获授权；没有默认启用值或镜像 tag fallback。仍须完成静态验证、
-# 镜像401/digest核验与单卡 pilot，另行批准部署并确认 service-account 和共享区域信任边界。
+# 源码收录已获授权；正式入口无默认启用值或镜像 tag fallback。push 调试路径免双 vars
+# 门禁但仍要求镜像 digest；正式部署仍须静态验证、镜像401/digest核验与单卡 pilot。
 jobs:
   resolve:
     if: >-
-      github.ref == 'refs/heads/main' &&
-      vars.MODEL_OP_PERF_ENABLED == 'true' &&
-      vars.MODEL_OP_DEPLOYMENT_CONFIRMED == 'true' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.issue.pull_request && startsWith(github.event.comment.body, '@ppu-regression ')))
+      (github.event_name == 'push' && github.ref == 'refs/heads/feature/model-op-perf-ci') ||
+      (github.event_name != 'push' &&
+       github.ref == 'refs/heads/main' &&
+       vars.MODEL_OP_PERF_ENABLED == 'true' &&
+       vars.MODEL_OP_DEPLOYMENT_CONFIRMED == 'true' &&
+       (github.event_name == 'workflow_dispatch' ||
+        (github.event.issue.pull_request && startsWith(github.event.comment.body, '@ppu-regression '))))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

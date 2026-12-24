@@ -1102,6 +1102,102 @@ class Request721Tests(unittest.TestCase):
                 self.assertEqual(opener.call_count, 1)
 
 
+class PushDebugTests(unittest.TestCase):
+    IMAGE = "registry.example/ppu@sha256:" + "d" * 64
+
+    def write_event(self, root, before="a" * 40, after="b" * 40, ref=CONTROL.DEBUG_BRANCH, commit_id=None):
+        event = {"repository": {"full_name": "owner/repo"}, "ref": ref, "before": before, "after": after,
+                 "forced": False, "deleted": False,
+                 "head_commit": {"id": after if commit_id is None else commit_id}}
+        CONTROL.write_json(root / "event.json", event)
+        return root / "event.json"
+
+    def environment(self, event_path, ref="refs/heads/" + CONTROL.DEBUG_BRANCH):
+        return {"GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "test-token-not-real",
+                "GITHUB_EVENT_PATH": str(event_path), "GITHUB_EVENT_NAME": "push",
+                "GITHUB_WORKFLOW_SHA": "b" * 40, "GITHUB_REF": ref, "GITHUB_ACTOR": "maintainer",
+                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": "unused",
+                "MODEL_OP_IMAGE": self.IMAGE}
+
+    def test_push_request_accepted_and_resolved_without_deployment_gates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            event_path = self.write_event(root)
+            # push 调试路径不设置 MODEL_OP_PERF_ENABLED / MODEL_OP_DEPLOYMENT_CONFIRMED。
+            with mock.patch.dict(os.environ, self.environment(event_path), clear=True), \
+                    mock.patch.object(CONTROL.GitHub, "permission", return_value=1) as permission, \
+                    mock.patch.object(CONTROL, "git", return_value=b"") as git, \
+                    mock.patch.object(CONTROL, "suite_snapshot", return_value=[]) as snapshot, \
+                    mock.patch.object(CONTROL, "git_file", return_value=b"fixture"):
+                CONTROL.resolve(mock.Mock(repository="unused", output=root / "request.json"))
+            permission.assert_called_once_with("maintainer")
+            snapshot.assert_called_once_with("unused", "a" * 40)
+            self.assertIn(("unused", "merge-base", "--is-ancestor", "a" * 40, "b" * 40),
+                          [call.args for call in git.call_args_list])
+            request = CONTROL.load_json(root / "request.json")
+            self.assertEqual(request["event_name"], "push")
+            self.assertIsNone(request["pr_number"])
+            self.assertIsNone(request["comment_id"])
+            self.assertIsNone(request["approval_body"])
+            self.assertEqual((request["base_sha"], request["head_sha"], request["control_sha"]),
+                             ("a" * 40, "b" * 40, "b" * 40))
+            self.assertEqual(request["image"], self.IMAGE)
+
+    def test_push_first_push_foreign_ref_and_head_mismatch_rejected(self):
+        cases = (("first_push", "push_base_unknown_second_push_required", {"before": "0" * 40}),
+                 ("foreign_ref", "push_debug_branch_only", {"ref": "refs/heads/main", "env_ref": True}),
+                 ("head_mismatch", "push_head_commit_changed", {"commit_id": "e" * 40}),
+                 ("push_head_unchanged", "push_head_unchanged", {"after": "a" * 40}))
+        for name, code, overrides in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                event_path = self.write_event(root, **{k: v for k, v in overrides.items() if k != "env_ref"})
+                env = self.environment(event_path, ref="refs/heads/main" if overrides.get("env_ref") else None) \
+                    if overrides.get("env_ref") else self.environment(event_path)
+                with mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch.object(CONTROL.GitHub, "permission", return_value=1), \
+                        mock.patch.object(CONTROL, "git", return_value=b""), \
+                        mock.patch.object(CONTROL, "suite_snapshot", return_value=[]), \
+                        mock.patch.object(CONTROL, "git_file", return_value=b"fixture"), \
+                        self.assertRaisesRegex(CONTROL.Rejected, code):
+                    CONTROL.resolve(mock.Mock(repository="unused", output=root / "request.json"))
+
+    def test_push_requires_ancestor_merge_base(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            event_path = self.write_event(root)
+
+            def failing_git(repository, *arguments):
+                if arguments[:2] == ("merge-base", "--is-ancestor"):
+                    raise CONTROL.Rejected("git_read_failed")
+                return b""
+
+            with mock.patch.dict(os.environ, self.environment(event_path), clear=True), \
+                    mock.patch.object(CONTROL.GitHub, "permission", return_value=1), \
+                    mock.patch.object(CONTROL, "git", side_effect=failing_git), \
+                    mock.patch.object(CONTROL, "suite_snapshot", return_value=[]), \
+                    mock.patch.object(CONTROL, "git_file", return_value=b"fixture"), \
+                    self.assertRaisesRegex(CONTROL.Rejected, "git_read_failed"):
+                CONTROL.resolve(mock.Mock(repository="unused", output=root / "request.json"))
+
+    def test_publish_push_result_skips_github_entirely(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            req = request()
+            req["event_name"] = "push"
+            req["request_id"] = CONTROL.seal_request(req)
+            bundle = report_fixture(root, req, succeeded=True)
+            args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle,
+                             compare_result="success")
+            env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo"}
+            # 无 GH_TOKEN：push 早退在构造 GitHub 客户端之前，任何 API 调用都会失败。
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(CONTROL, "verify_local_control"), \
+                    mock.patch.object(CONTROL.GitHub, "call") as api:
+                CONTROL.publish(args)
+                api.assert_not_called()
+
+
 class VendorStaticTests(unittest.TestCase):
     def setUp(self):
         self.audit = CONTROL.load_json(SUITE_ROOT / "source_audit.json")

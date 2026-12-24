@@ -29,6 +29,8 @@ from pathlib import Path, PurePosixPath
 SUITE = "python/benchmark/model_op"
 CONTROLLER = ".github/ppu-ci/model_op_perf.py"
 WORKFLOW = ".github/workflows/ppu-model-op-perf-bot.yml"
+# push 调试路径专用分支：跳过 main 部署门禁，OLD/NEW 取前后两次 push，结果仅入 Step Summary 与 artifact。
+DEBUG_BRANCH = "feature/model-op-perf-ci"
 MAX_REQUEST_ZIP = 2 * 1024 * 1024 + 65536
 INSTANCES = (
     "matmul_kernel_triton_basic", "rms_norm_kernel_triton_vllm",
@@ -171,7 +173,7 @@ def check_request(request):
                              "manifest_sha256", "controller_sha256", "timer_sha256", "adapter_sha256",
                              "source_archive_sha256"}, "request_fields")
     require(type(request["actor_id"]) is int and request["actor_id"] > 0, "request_actor")
-    require(request["event_name"] in {"issue_comment", "workflow_dispatch"}, "request_event")
+    require(request["event_name"] in {"issue_comment", "workflow_dispatch", "push"}, "request_event")
     require(request["pr_number"] is None or (type(request["pr_number"]) is int and request["pr_number"] > 0),
             "request_pr")
     if request["event_name"] == "issue_comment":
@@ -395,19 +397,25 @@ def suite_snapshot(repository, sha):
 
 
 def resolve(args):
-    require(os.environ.get("MODEL_OP_PERF_ENABLED") == "true", "deployment_disabled")
-    require(os.environ.get("MODEL_OP_DEPLOYMENT_CONFIRMED") == "true", "deployment_identity_unconfirmed")
+    event_name = os.environ["GITHUB_EVENT_NAME"]
+    debug_push = event_name == "push"
+    # push 调试路径仅供 feature 分支冒烟，跳过 main 部署门禁；镜像 digest 仍然必需。
+    if not debug_push:
+        require(os.environ.get("MODEL_OP_PERF_ENABLED") == "true", "deployment_disabled")
+        require(os.environ.get("MODEL_OP_DEPLOYMENT_CONFIRMED") == "true", "deployment_identity_unconfirmed")
     image = os.environ.get("MODEL_OP_IMAGE", "")
     require(IMAGE.fullmatch(image), "image_requires_verified_digest")
     repository = os.environ["GITHUB_REPOSITORY"]
     api = GitHub(repository, os.environ.get("GH_TOKEN"))
     event = load_json(os.environ["GITHUB_EVENT_PATH"])
     require(event["repository"]["full_name"] == repository, "event_repository")
-    event_name = os.environ["GITHUB_EVENT_NAME"]
     control = full_sha(os.environ["GITHUB_WORKFLOW_SHA"])
-    require(os.environ["GITHUB_REF"] == "refs/heads/main", "workflow_must_run_from_main")
-    main = api.main()
-    require(control == main, "trusted_control_changed_retry_from_main")
+    if debug_push:
+        require(os.environ["GITHUB_REF"] == "refs/heads/" + DEBUG_BRANCH, "push_debug_branch_only")
+    else:
+        require(os.environ["GITHUB_REF"] == "refs/heads/main", "workflow_must_run_from_main")
+        main = api.main()
+        require(control == main, "trusted_control_changed_retry_from_main")
     actor = os.environ["GITHUB_ACTOR"]
     actor_id = api.permission(actor)
     comment_id = None
@@ -430,6 +438,15 @@ def resolve(args):
                 current["created_at"] == current["updated_at"] and
                 current.get("issue_url") == f"https://api.github.com/repos/{repository}/issues/{pr_number}",
                 "approval_comment_changed")
+    elif event_name == "push":
+        # OLD=上一次push的head（须已含冻结套件），NEW=本次push；分支首推 fail-closed。
+        require(event.get("ref") == DEBUG_BRANCH and event.get("deleted") is False and
+                event.get("forced") in (True, False), "push_event_protocol")
+        base = full_sha(event.get("before"))
+        head = full_sha(event.get("after"))
+        require(base != "0" * 40, "push_base_unknown_second_push_required")
+        require(base != head, "push_head_unchanged")
+        require(str(event.get("head_commit", {}).get("id", "")).lower() == head, "push_head_commit_changed")
     else:
         require(event_name == "workflow_dispatch", "unsupported_event")
         inputs = event["inputs"]
@@ -440,9 +457,13 @@ def resolve(args):
             api.trusted_pr(pr_number, head)
         else:
             require(api.ancestor(head, main), "manual_head_requires_trusted_pr")
-    require(api.ancestor(base, main), "base_not_main_history")
     for sha in {base, head, control}:
         git(args.repository, "fetch", "--no-tags", "origin", sha)
+    if debug_push:
+        # 本地确认 OLD 是 NEW 的祖先（同分支前后两次 push）；非祖先关系 fail-closed。
+        git(args.repository, "merge-base", "--is-ancestor", base, head)
+    else:
+        require(api.ancestor(base, main), "base_not_main_history")
     entries = suite_snapshot(args.repository, base)
     archive_digests = {}
     for side, sha in (("OLD", base), ("NEW", head)):
@@ -1576,6 +1597,10 @@ def publish(args):
     verify_local_control(request, args.repository)
     current_request(request)
     result = validate_bundle(args.report, request, args.compare_result)
+    if request["event_name"] == "push":
+        # push 调试结果仅经 Step Summary 与 artifact 交付（report 阶段已写入）；
+        # 不触碰 PR 评论，也不走 main 重验证链（base/head 不在 main 历史）。
+        return
     api = GitHub(request["repository"], os.environ.get("GH_TOKEN"))
     revalidate_request(api, request)
     current = current_run_evidence(api, request, args.repository)
