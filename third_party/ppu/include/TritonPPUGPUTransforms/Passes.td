@@ -122,4 +122,39 @@ def TritonPPUGPUOptimizeDescriptorEncodingPass : Pass<"triton-ppu-optimize-descr
   ];
 }
 
+def TritonPPUGPUHoistTransposed8BitUnpermutePass : Pass<"triton-ppu-hoist-transposed-8bit-unpermute", "mlir::ModuleOp"> {
+  let summary = "Hoist transposed 8-bit ldmatrix row un-permutation out of K-loops";
+  let description = [{
+    When a transposed 8-bit `ttg.local_load` (opIdx = 0) feeds a `dot` /
+    `warp_group_dot` accumulator carried through an `scf.for` loop whose
+    in-loop operations are invariant under M-dimension row permutation, mark
+    the `local_load` to skip in-loop `unpermuteNonK` shuffles and insert a
+    single `ttpg.unpermute_mma_rows` at the loop exit.
+  }];
+  let dependentDialects = [
+    "mlir::triton::gpu::TritonGPUDialect",
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
+    "mlir::triton::TritonDialect"
+  ];
+}
+
+def TritonPPUGPUEarlyAsyncCopyPass : Pass<"triton-ppu-early-async-copy", "mlir::ModuleOp"> {
+  let summary = "Hoist per-buffer async_copy_global_to_local ops earlier in pipelined loops";
+  let description = [{
+    In multi-operand pipelined `scf.for` loops, software pipelining places all
+    next-iteration `ttg.async_copy_global_to_local` operations at the bottom of
+    the loop body. When a multi-buffered shared-memory allocation finishes its
+    last read earlier in the loop body, this pass hoists its
+    `async_copy_global_to_local` (along with its paired `async_commit_group`
+    and minimal safe backward slice) to overlap global memory latency with
+    remaining dots or reductions while preserving shared-memory, global-memory,
+    barrier, and `async_wait` ordering.
+  }];
+  let dependentDialects = [
+    "mlir::triton::gpu::TritonGPUDialect",
+    "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
+    "mlir::triton::TritonDialect"
+  ];
+}
+
 #endif

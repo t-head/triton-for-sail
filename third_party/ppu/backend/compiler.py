@@ -328,6 +328,7 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_optimize_dot_operands(pm, capability >= 80)
         passes.ttgpuir.add_coalesce_async_copy(pm)
         if capability // 10 >= 9:
+            ppu.passes.ttppugpuir.add_early_async_copy(pm)
             ppu.passes.ttppugpuir.add_tma_lowering(pm)
         ppu.passes.ttppugpuir.add_aiu_lowering(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
@@ -372,6 +373,8 @@ class PPUBackend(BaseBackend):
 
         passes.ttgpuir.add_combine_tensor_select_and_if(pm)
         passes.ttgpuir.add_allocate_warp_groups(pm)
+        if 89 <= capability < 100:
+            ppu.passes.ttppugpuir.add_hoist_transposed_8bit_unpermute(pm)
         passes.convert.add_scf_to_cf(pm)
         passes.gluon.add_inliner(pm)
         ppu.passes.ttgpuir.add_allocate_shared_memory_ppu(pm, capability)

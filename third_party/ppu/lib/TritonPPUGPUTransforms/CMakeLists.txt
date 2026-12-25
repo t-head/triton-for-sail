@@ -8,6 +8,8 @@ add_triton_library(TritonPPUGPUTransforms
   TMALowering.cpp
   PlanCTA.cpp
   OptimizeDescriptorEncoding.cpp
+  HoistTransposed8BitUnpermute.cpp
+  EarlyAsyncCopy.cpp
   ../Dialect/TritonPPUGPU/Transforms/TMAUtilities.cpp
 
   DEPENDS
