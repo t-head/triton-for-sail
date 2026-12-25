@@ -52,7 +52,7 @@ INSTANCES = (
 ORDER = (("OLD", "NEW"), ("NEW", "OLD"), ("OLD", "NEW"))
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
-IMAGE = re.compile(r"[a-zA-Z0-9./:_-]+@sha256:[0-9a-f]{64}\Z")
+IMAGE = re.compile(r"[a-zA-Z0-9./:_-]+(?::[a-zA-Z0-9._-]+|@sha256:[0-9a-f]{64})\Z")
 COMMAND = re.compile(r"\s*@ppu-regression\s+([0-9a-fA-F]{40})\s*\Z")
 MAX_JSON = 2 * 1024 * 1024
 MAX_LOG = 8 * 1024 * 1024
@@ -195,7 +195,7 @@ def check_request(request):
     require(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", request["repository"]), "request_repository")
     require(request["board"] == "ZW-M890P", "request_board")
     require(all(re.fullmatch(r"[1-9][0-9]*", request[k]) for k in ("run_id", "run_attempt")), "request_run")
-    require(IMAGE.fullmatch(request["image"]), "image_requires_digest")
+    require(IMAGE.fullmatch(request["image"]), "image_reference_invalid")
     require(request["deployment_confirmed"] is True, "deployment_disabled")
     return request
 
@@ -400,12 +400,12 @@ def suite_snapshot(repository, sha):
 def resolve(args):
     event_name = os.environ["GITHUB_EVENT_NAME"]
     debug_push = event_name == "push"
-    # push 调试路径仅供 feature 分支冒烟，跳过 main 部署门禁；镜像 digest 仍然必需。
+    # push 调试路径仅供 feature 分支冒烟，跳过 main 部署门禁；镜像引用（tag 或 digest pin）仍然必需。
     if not debug_push:
         require(os.environ.get("MODEL_OP_PERF_ENABLED") == "true", "deployment_disabled")
         require(os.environ.get("MODEL_OP_DEPLOYMENT_CONFIRMED") == "true", "deployment_identity_unconfirmed")
     image = os.environ.get("MODEL_OP_IMAGE", "")
-    require(IMAGE.fullmatch(image), "image_requires_verified_digest")
+    require(IMAGE.fullmatch(image), "image_reference_invalid")
     repository = os.environ["GITHUB_REPOSITORY"]
     api = GitHub(repository, os.environ.get("GH_TOKEN"))
     event = load_json(os.environ["GITHUB_EVENT_PATH"])

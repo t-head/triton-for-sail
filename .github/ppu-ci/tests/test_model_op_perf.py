@@ -131,8 +131,15 @@ class SchemaTests(unittest.TestCase):
         with self.assertRaises(CONTROL.Rejected):
             CONTROL.check_request(self.req)
 
-    def test_image_tag_and_deployment_disabled(self):
-        for field, value in (("image", "registry.example/ppu:latest"), ("deployment_confirmed", False)):
+    def test_image_reference_and_deployment_disabled(self):
+        # tag 与 digest 两种固定形式均接受；裸仓库名/坏摘要长度拒绝。
+        tagged = request()
+        tagged["image"] = "registry.example/ppu:2.14.1-sdk2.2.2"
+        tagged["request_id"] = CONTROL.seal_request(tagged)
+        self.assertEqual(CONTROL.check_request(tagged), tagged)
+        for field, value in (("image", "registry.example/ppu"),
+                             ("image", "registry.example/ppu@sha256:" + "d" * 63),
+                             ("deployment_confirmed", False)):
             with self.subTest(field=field):
                 req = request()
                 req[field] = value

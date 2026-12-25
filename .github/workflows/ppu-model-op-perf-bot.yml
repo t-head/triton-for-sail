@@ -25,6 +25,11 @@ on:
 permissions:
   contents: read
 
+# 测量镜像直接固定（不需要 repo var）。升级镜像时改此一处即可。
+# 注：tag 可被 registry 重新指向，代际可比性弱于 digest pin；接受 tag 与 digest 两种形式。
+env:
+  MODEL_OP_IMAGE: download.t-head.cn/docker_release/pytorch:2.14.1-ubuntu24.04-hggcrt3-py312-sdk2.2.2
+
 concurrency:
   group: model-op-perf-${{ (github.event.issue.number && format('pr-{0}', github.event.issue.number)) || (inputs.pr_number && format('pr-{0}', inputs.pr_number)) || (github.event_name == 'push' && format('push-{0}', github.ref)) || format('manual-{0}', inputs.head_sha || github.run_id) }}
   cancel-in-progress: false
@@ -65,7 +70,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MODEL_OP_PERF_ENABLED: ${{ vars.MODEL_OP_PERF_ENABLED }}
           MODEL_OP_DEPLOYMENT_CONFIRMED: ${{ vars.MODEL_OP_DEPLOYMENT_CONFIRMED }}
-          MODEL_OP_IMAGE: ${{ vars.MODEL_OP_IMAGE }}
         run: python3 .github/ppu-ci/model_op_perf.py resolve --repository "$GITHUB_WORKSPACE" --output request.json
       - name: Upload frozen request
         id: request-artifact
@@ -125,7 +129,7 @@ jobs:
         id: cluster
         uses: t-head/ci-infra/cluster-run@497f428746aa63fa29d2035c2f2063a7c64aad6a
         with:
-          image: ${{ vars.MODEL_OP_IMAGE }}
+          image: ${{ env.MODEL_OP_IMAGE }}
           launch_mode: each-node
           nnodes: 0
           nproc_per_node: 1
@@ -137,7 +141,7 @@ jobs:
           cleanup_policy: always
           # 仅明确授权的本 run/attempt/board 结果 hand-off 目录可写。
           host_volumes: /wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/ZW-M890P:/mnt/wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/ZW-M890P:rw
-          extra_env: BOARD_TYPE=ZW-M890P,MODEL_OP_IMAGE=${{ vars.MODEL_OP_IMAGE }}
+          extra_env: BOARD_TYPE=ZW-M890P,MODEL_OP_IMAGE=${{ env.MODEL_OP_IMAGE }}
           # 详细运行日志仅进入部署方提供的私有 runner 路径，不打印内部节点信息。
           log_dir: ${{ secrets.MODEL_OP_CLUSTER_LOG_DIR }}
           command: |
