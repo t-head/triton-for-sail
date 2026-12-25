@@ -978,6 +978,57 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 
 // -----
 
+#nvmma_128 = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 16}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @tensor_descriptor_lowering_ppu
+  // CHECK-DAG: %[[ZERO:.*]] = arith.constant 0 : i32
+  // CHECK-DAG: %[[C128:.*]] = arith.constant {{.*}}128 : i32
+  // CHECK: %[[GLOBAL_ALLOC:.*]] = ttg.global_scratch_alloc {alignment = 128 : i32, nbytes = 128 : i32} : !tt.ptr<i8>
+  // CHECK: scf.for {{.*}} iter_args(%[[IDX:.*]] = %[[ZERO]])
+  // CHECK: %[[OFFS:.*]] = arith.muli %[[IDX]], %[[C128]]
+  // CHECK: %[[DESC_PTR:.*]] = tt.addptr %[[GLOBAL_ALLOC]], %[[OFFS]]
+  // CHECK: ttpg.tensormap_create %[[DESC_PTR]]
+  // CHECK: ttpg.tensormap_fenceproxy_acquire %[[DESC_PTR]]
+  // CHECK: ttpg.reinterpret_tensor_descriptor %[[DESC_PTR]]
+  tt.func @tensor_descriptor_lowering_ppu(
+    %lb : index, %ub : index, %step : index,
+    %A: !tt.ptr<f16>,
+    %shape_x: i32,
+    %shape_y: i32,
+    %strides_x: i64,
+    %strides_y: i64) -> () {
+    scf.for %iv = %lb to %ub step %step : index {
+      %desc = tt.make_tensor_descriptor %A, [%shape_x, %shape_y], [%strides_x, %strides_y] {loop.cluster = 0 : i32, loop.stage = 1 : i32} : <f16>, <128x128xf16, #nvmma_128>
+      "use"(%desc) {loop.cluster = 0 : i32, loop.stage = 1 : i32} : (!tt.tensordesc<128x128xf16, #nvmma_128>) -> ()
+    } {tt.scheduled_max_stage = 1 : i32}
+    tt.return
+  }
+}
+
+// -----
+
+#A = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [2, 16], warpsPerCTA = [4, 1], order = [1, 0]}>
+#offsets_parent = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [32, 1], warpsPerCTA = [1, 4], order = [1, 0]}>
+#offsets = #ttg.slice<{dim = 0, parent = #offsets_parent}>
+#nvmma_128 = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 16}>
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.num-ctas" = 1 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @tma_gather_lowering_ppu_i16
+  // CHECK: %[[X32:.*]] = arith.extsi %{{.*}} : tensor<32xi16, {{.*}}> to tensor<32xi32, {{.*}}>
+  // CHECK: ttpg.async_tma_gather %{{.*}}[%[[X32]], {{.*}}]
+  tt.func @tma_gather_lowering_ppu_i16(%lb : index, %ub : index, %step : index,
+                 %desc : !tt.tensordesc<1x128xf32, #nvmma_128>,
+                 %x : tensor<32xi16, #offsets>,
+                 %y : i32) -> () {
+    scf.for %iv = %lb to %ub step %step : index {
+      %a = tt.descriptor_gather %desc[%x, %y] {loop.cluster = 2 : i32, loop.stage = 0 : i32} : (!tt.tensordesc<1x128xf32, #nvmma_128>, tensor<32xi16, #offsets>, i32) -> tensor<32x128xf32, #A>
+      "use"(%a) {loop.cluster = 0 : i32, loop.stage = 2 : i32} : (tensor<32x128xf32, #A>) -> ()
+    } {tt.scheduled_max_stage = 2 : i32}
+    tt.return
+  }
+}
+
+// -----
+
 #blocked1 = #ttg.blocked<{sizePerThread = [1, 128], threadsPerWarp = [32, 1], warpsPerCTA = [4, 1], order = [1, 0]}>
 #blocked2 = #ttg.blocked<{sizePerThread = [1, 1, 1, 1, 4], threadsPerWarp = [1, 1, 8, 4, 1], warpsPerCTA = [1, 1, 4, 1, 1], order = [4, 3, 2, 1, 0]}>
 #shared = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 16}>

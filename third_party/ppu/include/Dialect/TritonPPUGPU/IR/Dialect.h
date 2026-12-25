@@ -40,6 +40,8 @@
 #define GET_ATTRDEF_CLASSES
 #include "ppu/include/Dialect/TritonPPUGPU/IR/TritonPPUGPUAttrDefs.h.inc"
 
+#include "ppu/include/Dialect/TritonPPUGPU/IR/TritonPPUGPUOpInterfaces.h.inc"
+
 #define GET_OP_CLASSES
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Ops.h.inc"
 

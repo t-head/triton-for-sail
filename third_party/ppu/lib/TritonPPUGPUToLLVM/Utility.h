@@ -86,6 +86,15 @@ Value toUniformB32(Location loc, PatternRewriter &rewriter, Value val);
 
 Value toUniformB64(Location loc, PatternRewriter &rewriter, Value val);
 
+// Upstream dropped SharedMemoryObject::getBaseBeforeSlice, but the AIU
+// shared-to-dot conversions still need the base pointer with the swizzle
+// offset backed out. Keeps the original computation.
+Value getBaseBeforeSlice(const mlir::LLVM::SharedMemoryObject &smemObj, int dim,
+                         Location loc, RewriterBase &rewriter);
+
+bool supportMMA(triton::DotOp op, int version, int computeCapability);
+
+bool supportMMA(Value value, int version);
 } // namespace PPU
 } // namespace LLVM
 

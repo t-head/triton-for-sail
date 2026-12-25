@@ -7,6 +7,7 @@
 
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Support/LLVM.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Alias.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -144,7 +145,7 @@ unsigned defaultAllocationAnalysisScratchSizeFn(Operation *op) {
       return 0;
     return getAtomicResultScratchSize(op->getResult(0));
   }
-  if (isa<ttng::TensormapCreateOp>(op)) {
+  if (isa<ttng::TensormapCreateOp, ppu_gpu::TensormapCreateOp>(op)) {
     constexpr int32_t kTMASize = 128;
     return kTMASize;
   }
@@ -302,6 +303,8 @@ private:
         Operation *user = use.getOwner();
         if (auto localLoad = dyn_cast<triton::gpu::LocalLoadOp>(user)) {
           auto dstTy = localLoad.getType();
+          if (!dstTy.getEncoding())
+            continue;
           auto dotEnc = dyn_cast<triton::gpu::DotOperandEncodingAttr>(
               dstTy.getEncoding());
           if (!dotEnc)

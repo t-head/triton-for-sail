@@ -25,6 +25,7 @@ class TranslatorTarget(str, Enum):
     GFX950 = "gfx950"
     PPU0010 = "ppu0010"
     PPU0015 = "ppu0015"
+    PPU0017 = "ppu0017"
 
     @classmethod
     def _missing_(cls, value: object) -> "TranslatorTarget | None":
@@ -59,6 +60,7 @@ class TranslatorTarget(str, Enum):
         return self in (
             TranslatorTarget.PPU0010,
             TranslatorTarget.PPU0015,
+            TranslatorTarget.PPU0017,
         )
 
     @property

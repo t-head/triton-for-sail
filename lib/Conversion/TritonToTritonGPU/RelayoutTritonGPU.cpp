@@ -1,5 +1,6 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Conversion/TritonToTritonGPU/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/TritonGPUConversion.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
@@ -158,6 +159,11 @@ public:
     target.addDynamicallyLegalOp<ConvertLayoutOp>([&](Operation *op) {
       return TritonGPUConversionTarget::isDynamicallyLegal(op, typeConverter);
     });
+    target.addDynamicallyLegalDialect<triton::ppu_gpu::TritonPPUGPUDialect>(
+        [&](Operation *op) {
+          return TritonGPUConversionTarget::isDynamicallyLegal(op,
+                                                               typeConverter);
+        });
     // rewrite patterns
     RewritePatternSet patterns(context);
     // add rules
@@ -165,6 +171,8 @@ public:
         // clang-format off
         GatherScatterOpPattern<ttng::AsyncTMAGatherOp>,
         GatherScatterOpPattern<ttng::AsyncTMAScatterOp>,
+        GatherScatterOpPattern<triton::ppu_gpu::AsyncTMAGatherOp>,
+        GatherScatterOpPattern<triton::ppu_gpu::AsyncTMAScatterOp>,
         ConvertLayoutOpPattern,
         LocalLoadOpPattern,
         TMEMLoadOpPattern,

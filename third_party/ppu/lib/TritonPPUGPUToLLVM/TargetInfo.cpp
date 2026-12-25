@@ -237,6 +237,8 @@ void TargetInfo::barrier(Location loc, RewriterBase &rewriter,
   b.barrier(targets);
 }
 
+// PPU has no cluster-level barrier op, so fall back to a CTA barrier as
+// TargetInfoBase documents.
 void TargetInfo::clusterBarrier(Location loc, RewriterBase &rewriter,
                                 Operation * /*sourceOp*/) const {
   barrier(loc, rewriter, triton::gpu::AddrSpace::Local);
@@ -555,7 +557,6 @@ Value TargetInfo::programId(RewriterBase &rewriter, Location loc,
                             ModuleOp moduleOp, ProgramIDDim axis) const {
   return LLVM::PPU::llGetPid(loc, rewriter, moduleOp, axis);
 }
-
 bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
                             SmallVector<Value> &acc, triton::ReduceOp op,
                             unsigned reduceLaneIdMask,
@@ -590,6 +591,31 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
     return true;
   }
   return false;
+}
+
+Value TargetInfo::toUniform(PatternRewriter &rewriter, Location loc,
+                            Value val) const {
+  Type type = val.getType();
+  if (!type.isIntOrFloat())
+    return val;
+  unsigned bitwidth = type.getIntOrFloatBitWidth();
+  if (bitwidth > 64)
+    return val;
+
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  Type intType = int_ty(bitwidth);
+  unsigned uniformBitwidth = bitwidth <= 32 ? 32 : 64;
+  if (!type.isInteger())
+    val = b.bitcast(val, intType);
+  if (bitwidth < uniformBitwidth)
+    val = b.zext(int_ty(uniformBitwidth), val);
+  val = uniformBitwidth == 32 ? LLVM::PPU::toUniformB32(loc, rewriter, val)
+                              : LLVM::PPU::toUniformB64(loc, rewriter, val);
+  if (bitwidth < uniformBitwidth)
+    val = b.trunc(intType, val);
+  if (!type.isInteger())
+    val = b.bitcast(val, type);
+  return val;
 }
 
 void TargetInfo::printf(RewriterBase &rewriter, Value formatStrStart,

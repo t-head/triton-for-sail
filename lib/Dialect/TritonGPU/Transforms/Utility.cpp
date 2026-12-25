@@ -27,6 +27,7 @@
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 namespace mlir {
 
 using namespace triton;
@@ -594,7 +595,7 @@ Attribute inferSrcEncoding(Operation *op, Attribute encoding) {
       op->hasTrait<mlir::OpTrait::SameLoadStoreOperandsAndResultEncoding>() ||
       op->hasTrait<mlir::OpTrait::Elementwise>() ||
       isa<triton::BroadcastOp, scf::WhileOp, scf::YieldOp, scf::ConditionOp,
-          nvidia_gpu::WarpGroupDotWaitOp>(op)) {
+          nvidia_gpu::WarpGroupDotWaitOp, ppu_gpu::WarpGroupDotWaitOp>(op)) {
     return encoding;
   }
 
@@ -630,7 +631,8 @@ Attribute inferDstEncoding(Operation *op, Attribute encoding) {
       op->hasTrait<mlir::OpTrait::SameLoadStoreOperandsAndResultEncoding>() ||
       op->hasTrait<mlir::OpTrait::Elementwise>() ||
       isa<triton::BroadcastOp, scf::WhileOp, scf::ForOp, scf::YieldOp,
-          scf::ConditionOp, nvidia_gpu::WarpGroupDotWaitOp>(op))
+          scf::ConditionOp, nvidia_gpu::WarpGroupDotWaitOp,
+          ppu_gpu::WarpGroupDotWaitOp>(op))
     return encoding;
   if (auto reduceOp = dyn_cast<triton::ReduceOp>(op))
     return inferDstEncoding(reduceOp, encoding);
@@ -1646,6 +1648,17 @@ void replaceUsesAndPropagateType(
       auto operands = llvm::to_vector(wait.getOperands());
       operands[operand->getOperandNumber()] = val;
       auto newWait = ttng::WarpGroupDotWaitOp::create(
+          builder, wait.getLoc(), operands, wait.getPendingsAttr(),
+          wait.getWarpGroupLocalAttr());
+      wait.replaceAllUsesWith(newWait.getResults());
+      wait.erase();
+    } else if (auto wait =
+                   dyn_cast<ttpg::WarpGroupDotWaitOp>(operand->getOwner())) {
+      // Need to update the return type on the wait op as well
+      builder.setInsertionPointAfter(wait);
+      auto operands = llvm::to_vector(wait.getOperands());
+      operands[operand->getOperandNumber()] = val;
+      auto newWait = ttpg::WarpGroupDotWaitOp::create(
           builder, wait.getLoc(), operands, wait.getPendingsAttr(),
           wait.getWarpGroupLocalAttr());
       wait.replaceAllUsesWith(newWait.getResults());

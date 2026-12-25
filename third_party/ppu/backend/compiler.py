@@ -129,6 +129,7 @@ def file_hash(path):
 PPU_ARCH_FROM_CAPABILITY = {
     80: "ppu001",
     89: "ppu0015",
+    90: "ppu0017",
 }
 
 
@@ -151,7 +152,7 @@ def llir_get_kernel_name(llir: str) -> str:
         if line.startswith('define void @'):
             return line.split('(')[0][13:]
         elif re.match(r'define \w+_kernel void @', line):
-            return line.split('(')[0][24:]
+            return line.split('(')[0].split('@')[-1]
 
 
 @dataclass(frozen=True)
@@ -205,6 +206,7 @@ class HGGCOptions:
 
 
 class PPUBackend(BaseBackend):
+    tma_desc_type = "ppuTmaDesc"
 
     @staticmethod
     def supports_target(target: GPUTarget):
@@ -240,9 +242,9 @@ class PPUBackend(BaseBackend):
         capability = int(self._parse_arch(args["arch"]))
 
         if args.get("num_ctas", 1) > 1 and capability < 90:
-            raise ValueError((f"num_ctas > 1 requires SM90+. "
-                              f"Current target is sm_{capability}. This configuration will fail. "
-                              f"Please set num_ctas=1 or target an SM90+ GPU."))
+            raise ValueError((f"num_ctas > 1 requires PPU0017 (capability 90). "
+                              f"Current capability is {capability}. "
+                              f"Please set num_ctas=1 or use PPU0017."))
 
         if "supported_fp8_dtypes" not in args:
             supported_fp8_dtypes = set(HGGCOptions.supported_fp8_dtypes)
@@ -310,11 +312,14 @@ class PPUBackend(BaseBackend):
         # optimize TTGIR
         passes.ttgpuir.add_coalesce(pm)
         passes.ttgpuir.add_f32_dot_tc(pm, emuTF32)
+        # TODO(Qingyi): Move PlanCTAPass to the front of CoalescePass
+        ppu.passes.ttppugpuir.add_plan_cta(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
         passes.ttgpuir.add_optimize_thread_locality(pm)
         ppu.passes.ttgpuir.add_accelerate_matmul(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
         passes.ttgpuir.add_optimize_dot_operands(pm, capability >= 80)
+        ppu.passes.ttppugpuir.add_optimize_descriptor_encoding(pm)
         passes.ttir.add_loop_aware_cse(pm)
         if capability // 10 in [8, 9]:
             passes.ttgpuir.add_fuse_nested_loops(pm)
@@ -322,6 +327,7 @@ class PPUBackend(BaseBackend):
             passes.ttir.add_triton_licm(pm)
             passes.common.add_canonicalizer(pm)
             passes.ttgpuir.add_combine_tensor_select_and_if(pm)
+            ppu.passes.ppu0017.add_ppu0017_warpspec(pm, opt.num_stages, dump_enabled)
             passes.ttgpuir.add_assign_latencies(pm, opt.num_stages)
             passes.ttgpuir.add_schedule_loops(pm)
             passes.ttgpuir.add_pipeline(pm, opt.num_stages, dump_enabled)
@@ -332,6 +338,8 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_prefetch(pm)
         passes.ttgpuir.add_optimize_dot_operands(pm, capability >= 80)
         passes.ttgpuir.add_coalesce_async_copy(pm)
+        if capability // 10 >= 9:
+            ppu.passes.ttppugpuir.add_tma_lowering(pm)
         ppu.passes.ttppugpuir.add_aiu_lowering(pm)
         passes.ttgpuir.add_remove_layout_conversions(pm)
         ppu.passes.ttgpuir.add_optimize_native_fp8_dot_b(pm)
@@ -339,6 +347,7 @@ class PPUBackend(BaseBackend):
         ppu.passes.ttgpuir.add_ppu_reorder_instructions(pm)
         passes.ttir.add_loop_aware_cse(pm)
         passes.common.add_symbol_dce(pm)
+        ppu.passes.ttppugpuir.add_fence_insertion(pm, capability)
         passes.common.add_sccp(pm)
         passes.common.add_cse(pm)
         passes.common.add_canonicalizer(pm)
@@ -362,6 +371,7 @@ class PPUBackend(BaseBackend):
         passes.gluon.add_inliner(pm)
         passes.gluon.add_infer_coalesced_encodings(pm)
         passes.gluon.add_resolve_auto_encodings(pm)
+        ppu.passes.ttppugpuir.add_tma_lowering(pm)
         ppu.passes.ttppugpuir.add_aiu_lowering(pm)
         passes.gluon.add_canonicalizer(pm)
         passes.common.add_sccp(pm)
@@ -397,6 +407,7 @@ class PPUBackend(BaseBackend):
             # Call ConcurrencySanitizerPass here, before allocating global scratch memory but after allocating tensor and shared
             passes.ttgpuir.add_concurrency_sanitizer(pm)
         passes.ttgpuir.add_allocate_global_scratch_memory(pm)
+        ppu.passes.ttppugpuir.add_proxy_fence_insertion(pm, capability)
         # instrumentation point here so we can override IRs above (e.g., ttir and ttgir)
         instrument(pm, point="ttgpuir-to-llvmir", context=mod.context)
         if capability == 89:
@@ -407,6 +418,7 @@ class PPUBackend(BaseBackend):
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)
         ppu.passes.ttppugpuir.add_ppugpu_to_llvm(pm)
+        ppu.passes.ttppugpuir.add_warp_specialize_to_llvm(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)
         passes.common.add_symbol_dce(pm)
@@ -465,10 +477,12 @@ class PPUBackend(BaseBackend):
         llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, expand_masked_div_rem=True)
 
         # Get some metadata
+        # warp-specialization mutates num_warps
         total_num_warps = src.get_int_attr("ttg.total-num-warps")
         if total_num_warps is not None:
             metadata["num_warps"] = total_num_warps
         metadata["shared"] = src.get_int_attr("ttg.shared")
+        metadata["tmem_size"] = src.get_int_attr("ttg.tensor_memory_size") or 0
         metadata["global_scratch_size"] = src.get_int_attr("ttg.global_scratch_memory_size")
         metadata["global_scratch_align"] = src.get_int_attr("ttg.global_scratch_memory_alignment")
         metadata["profile_scratch_size"] = src.get_int_attr("ttg.profile_scratch_memory_size") or 0
@@ -529,16 +543,10 @@ please share the reproducer above with Triton project.
             fmad = [] if opt.enable_fp_fusion else ["--fmad=false"]
 
             extra_options = [
-                "--ppu-backend-options",
-                "--ppu-blksync-schedule-boundary=false",
-                "--ppu-backend-options",
-                "--ppu-enable-rewrite-partial-reg-uses=true",
-                "--ppu-backend-options",
-                "--ppu-max-vreg-count=256",
-                "--ppu-backend-options",
-                "--max-analysis-recursion-depth=7",
-                "--ppu-backend-options",
-                "--enable-threadIdx-x-div32-always-uniform=true",
+                "--ppu-backend-options", "--ppu-blksync-schedule-boundary=false", "--ppu-backend-options",
+                "--ppu-enable-rewrite-partial-reg-uses=true", "--ppu-backend-options", "--ppu-max-vreg-count=256",
+                "--ppu-backend-options", "--max-analysis-recursion-depth=7", "--ppu-backend-options",
+                "--enable-threadIdx-x-div32-always-uniform=true"
             ]
 
             if ppu_sdk_version_at_least("2.2.0"):

@@ -89,6 +89,9 @@ public:
                   triton::ReduceOp op, unsigned reduceLaneIdMask,
                   unsigned broadcastLaneIdMask) const override;
 
+  Value toUniform(PatternRewriter &rewriter, Location loc,
+                  Value val) const override;
+
   void printf(RewriterBase &rewriter, Value formatStrStart,
               int formatStrByteCount, ValueRange args,
               ArrayRef<bool> isSigned = {}) const override;
@@ -107,6 +110,8 @@ public:
   bool supportVectorizedAtomics() const override;
 
   int getComputeCapability() const { return computeCapability; }
+
+  bool needsTmaDescriptorAttribute() const override { return true; }
 
 private:
   int computeCapability;
