@@ -392,3 +392,172 @@ module attributes {"ttg.target" = "ppu:90", "ttg.num-ctas" = 1 : i32, "ttg.num-w
     tt.return %res#0, %res#1 : tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>
   }
 }
+
+// -----
+
+#mma = #ttg.ppu_mma<{versionMajor = 4, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16, 32]}>
+#dot_a = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>
+#shared_b = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = true, elementBitWidth = 8}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.target" = "ppu:90", "ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  tt.func private @passthrough(%m: !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>) -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> {
+    tt.return %m : !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+  }
+
+  tt.func private @opaque_alias() -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+  tt.func private @stash(%m: !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>)
+
+  // (k) WGMMA reading a memdesc returned by a call alias of %buf must keep the
+  // fence inside the loop between local_store and warp_group_dot.
+  // CHECK-LABEL: tt.func public @dot_on_call_alias_keeps_loop_fence
+  // CHECK-NOT: ttpg.fence_async_shared
+  // CHECK: scf.for
+  // CHECK:   ttg.local_store
+  // CHECK:   ttpg.fence_async_shared {bCluster = false}
+  // CHECK:   ttpg.warp_group_dot
+  tt.func public @dot_on_call_alias_keeps_loop_fence(
+      %a0: tensor<64x64xf8E4M3FN, #dot_a>,
+      %p0: tensor<64x16xf8E4M3FN, #mma>,
+      %n: i32) -> tensor<64x16xf32, #mma> {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma>
+    %buf = ttg.local_alloc : () -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %alias = tt.call @passthrough(%buf) : (!ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>) -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero)
+        -> (tensor<64x16xf32, #mma>) : i32 {
+      ttg.local_store %p0, %buf : tensor<64x16xf8E4M3FN, #mma> -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+      %d0 = ttpg.warp_group_dot %a0, %alias, %acc {maxNumImpreciseAcc = 32 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma>
+      scf.yield %d0 : tensor<64x16xf32, #mma>
+    }
+    tt.return %res : tensor<64x16xf32, #mma>
+  }
+
+  // (l) Even when an opaque call takes no memdesc argument, an in-loop
+  // local_store cannot be ruled out as an alias, so the fence stays inside
+  // the loop.
+  // CHECK-LABEL: tt.func public @dot_on_opaque_call_keeps_loop_fence
+  // CHECK-NOT: ttpg.fence_async_shared
+  // CHECK: scf.for
+  // CHECK:   ttg.local_store
+  // CHECK:   ttpg.fence_async_shared {bCluster = false}
+  // CHECK:   ttpg.warp_group_dot
+  tt.func public @dot_on_opaque_call_keeps_loop_fence(
+      %a0: tensor<64x64xf8E4M3FN, #dot_a>,
+      %p0: tensor<64x16xf8E4M3FN, #mma>,
+      %n: i32) -> tensor<64x16xf32, #mma> {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma>
+    %buf = ttg.local_alloc : () -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %alias = tt.call @opaque_alias() : () -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero)
+        -> (tensor<64x16xf32, #mma>) : i32 {
+      ttg.local_store %p0, %buf : tensor<64x16xf8E4M3FN, #mma> -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+      %d0 = ttpg.warp_group_dot %a0, %alias, %acc {maxNumImpreciseAcc = 32 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma>
+      scf.yield %d0 : tensor<64x16xf32, #mma>
+    }
+    tt.return %res : tensor<64x16xf32, #mma>
+  }
+
+  // (m) cf.br aliases %buf to %alias; in-loop local_store writes %alias while
+  // warp_group_dot reads %buf, so the fence must stay inside the loop.
+  // CHECK-LABEL: tt.func public @dot_on_cf_br_alias_keeps_loop_fence
+  // CHECK-NOT: ttpg.fence_async_shared
+  // CHECK: scf.for
+  // CHECK:   ttg.local_store
+  // CHECK:   ttpg.fence_async_shared {bCluster = false}
+  // CHECK:   ttpg.warp_group_dot
+  tt.func public @dot_on_cf_br_alias_keeps_loop_fence(
+      %a0: tensor<64x64xf8E4M3FN, #dot_a>,
+      %p0: tensor<64x16xf8E4M3FN, #mma>,
+      %p1: tensor<64x16xf8E4M3FN, #mma>,
+      %n: i32) -> tensor<64x16xf32, #mma> {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma>
+    %buf = ttg.local_alloc %p0 : (tensor<64x16xf8E4M3FN, #mma>) -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    cf.br ^bb1(%buf : !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>)
+  ^bb1(%alias: !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>):
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero)
+        -> (tensor<64x16xf32, #mma>) : i32 {
+      ttg.local_store %p1, %alias : tensor<64x16xf8E4M3FN, #mma> -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+      %d0 = ttpg.warp_group_dot %a0, %buf, %acc {maxNumImpreciseAcc = 32 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma>
+      scf.yield %d0 : tensor<64x16xf32, #mma>
+    }
+    tt.return %res : tensor<64x16xf32, #mma>
+  }
+
+  // (n) When %buf escapes into an unknown call before the loop, an in-loop
+  // write to another memdesc may alias %buf, so the fence stays in the loop.
+  // CHECK-LABEL: tt.func public @dot_on_escaped_local_alloc_keeps_loop_fence
+  // CHECK-NOT: ttpg.fence_async_shared
+  // CHECK: scf.for
+  // CHECK:   ttg.local_store
+  // CHECK:   ttpg.fence_async_shared {bCluster = false}
+  // CHECK:   ttpg.warp_group_dot
+  tt.func public @dot_on_escaped_local_alloc_keeps_loop_fence(
+      %a0: tensor<64x64xf8E4M3FN, #dot_a>,
+      %p0: tensor<64x16xf8E4M3FN, #mma>,
+      %n: i32) -> tensor<64x16xf32, #mma> {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma>
+    %buf = ttg.local_alloc : () -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    tt.call @stash(%buf) : (!ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>) -> ()
+    %alias = tt.call @opaque_alias() : () -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero)
+        -> (tensor<64x16xf32, #mma>) : i32 {
+      ttg.local_store %p0, %alias : tensor<64x16xf8E4M3FN, #mma> -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+      %d0 = ttpg.warp_group_dot %a0, %buf, %acc {maxNumImpreciseAcc = 32 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma>
+      scf.yield %d0 : tensor<64x16xf32, #mma>
+    }
+    tt.return %res : tensor<64x16xf32, #mma>
+  }
+
+  // (o) Two dots on an opaque memdesc separated by a local_store must not
+  // deduplicate the second dot's fence across the intervening SMEM write.
+  // CHECK-LABEL: tt.func public @dot_on_opaque_call_intervening_store_no_dedup
+  // CHECK: ttpg.fence_async_shared {bCluster = false}
+  // CHECK: ttpg.warp_group_dot
+  // CHECK: ttg.local_store
+  // CHECK: ttpg.fence_async_shared {bCluster = false}
+  // CHECK: ttpg.warp_group_dot
+  tt.func public @dot_on_opaque_call_intervening_store_no_dedup(
+      %a0: tensor<64x64xf8E4M3FN, #dot_a>,
+      %p0: tensor<64x16xf8E4M3FN, #mma>) -> tensor<64x16xf32, #mma> {
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma>
+    %buf = ttg.local_alloc : () -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %alias = tt.call @opaque_alias() : () -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %d0 = ttpg.warp_group_dot %a0, %alias, %zero {maxNumImpreciseAcc = 32 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma>
+    ttg.local_store %p0, %buf : tensor<64x16xf8E4M3FN, #mma> -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %d1 = ttpg.warp_group_dot %a0, %alias, %d0 {maxNumImpreciseAcc = 32 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma>
+    tt.return %d1 : tensor<64x16xf32, #mma>
+  }
+
+  // (p) scf.while forwarding %buf via scf.condition to %alias must not hoist
+  // the fence out of scf.while past the in-loop local_store to %alias.
+  // CHECK-LABEL: tt.func public @dot_on_scf_while_condition_alias_keeps_loop_fence
+  // CHECK-NOT: ttpg.fence_async_shared
+  // CHECK: scf.while
+  // CHECK:   ttg.local_store
+  // CHECK:   ttpg.fence_async_shared {bCluster = false}
+  // CHECK:   ttpg.warp_group_dot
+  tt.func public @dot_on_scf_while_condition_alias_keeps_loop_fence(
+      %a0: tensor<64x64xf8E4M3FN, #dot_a>,
+      %p0: tensor<64x16xf8E4M3FN, #mma>,
+      %p1: tensor<64x16xf8E4M3FN, #mma>,
+      %cond: i1) -> tensor<64x16xf32, #mma> {
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma>
+    %buf = ttg.local_alloc %p0 : (tensor<64x16xf8E4M3FN, #mma>) -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    %res:2 = scf.while (%acc = %zero) : (tensor<64x16xf32, #mma>) -> (tensor<64x16xf32, #mma>, !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>) {
+      scf.condition(%cond) %acc, %buf : tensor<64x16xf32, #mma>, !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+    } do {
+    ^bb0(%acc_body: tensor<64x16xf32, #mma>, %alias: !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>):
+      ttg.local_store %p1, %alias : tensor<64x16xf8E4M3FN, #mma> -> !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable>
+      %d0 = ttpg.warp_group_dot %a0, %buf, %acc_body {maxNumImpreciseAcc = 32 : i32} : tensor<64x64xf8E4M3FN, #dot_a> * !ttg.memdesc<64x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma>
+      scf.yield %d0 : tensor<64x16xf32, #mma>
+    }
+    tt.return %res#0 : tensor<64x16xf32, #mma>
+  }
+}

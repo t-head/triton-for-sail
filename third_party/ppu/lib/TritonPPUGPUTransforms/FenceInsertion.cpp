@@ -24,6 +24,7 @@
 #include "TritonPPUGPUTransforms/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
@@ -69,18 +70,53 @@ bool strictlyPrecedesInExecution(Operation *depOp, Operation *fenceOp) {
   return strictlyDominatesBlock(depOp, fenceBlock);
 }
 
+bool isKnownSafeMemDescConsumer(Operation *op) {
+  return isa<DotOpInterface, ttg::LocalLoadOp, ttg::LocalDeallocOp,
+             ttg::AsyncCopyGlobalToLocalOp, AsyncTMACopyGlobalToLocalOp,
+             AsyncTMAGatherOp, AsyncAIUCopyGlobalToLocalOp, FenceAsyncSharedOp,
+             triton::ReturnOp>(op);
+}
+
+bool isKnownNoGenericSharedWrite(Operation *op) {
+  if (isKnownSafeMemDescConsumer(op) || isa<WarpGroupDotWaitOp>(op))
+    return true;
+  if (auto alloc = dyn_cast<ttg::LocalAllocOp>(op))
+    return !alloc.getSrc();
+  return op->getNumRegions() == 0 && isMemoryEffectFree(op);
+}
+
+bool mayWriteSharedMemory(Operation *op) {
+  return op->walk([](Operation *nested) {
+    if (nested->getNumRegions() == 0) {
+      if (!isKnownNoGenericSharedWrite(nested))
+        return WalkResult::interrupt();
+      return WalkResult::advance();
+    }
+    if (!nested->hasTrait<OpTrait::HasRecursiveMemoryEffects>() &&
+        !isMemoryEffectFree(nested) &&
+        !isa<ttg::WarpSpecializeOp, ttg::WarpSpecializePartitionsOp,
+             ttg::MaskOp>(nested))
+      return WalkResult::interrupt();
+    return WalkResult::advance();
+  }).wasInterrupted();
+}
+
 FenceAsyncSharedOp findCoveringFence(Operation *anchorOp,
                                      ArrayRef<Operation *> copyOps,
-                                     bool needCluster) {
+                                     bool needCluster, bool hasOpaqueOrigin) {
   for (Operation *cur = anchorOp->getPrevNode(); cur != nullptr;
        cur = cur->getPrevNode()) {
-    auto fence = dyn_cast<FenceAsyncSharedOp>(cur);
-    if (!fence || (needCluster && !fence.getBCluster()))
+    if (auto fence = dyn_cast<FenceAsyncSharedOp>(cur)) {
+      if (needCluster && !fence.getBCluster())
+        continue;
+      if (llvm::all_of(copyOps, [&](Operation *depOp) {
+            return strictlyPrecedesInExecution(depOp, fence);
+          }))
+        return fence;
       continue;
-    if (llvm::all_of(copyOps, [&](Operation *depOp) {
-          return strictlyPrecedesInExecution(depOp, fence);
-        }))
-      return fence;
+    }
+    if (hasOpaqueOrigin && mayWriteSharedMemory(cur))
+      return nullptr;
   }
   return nullptr;
 }
@@ -88,7 +124,8 @@ FenceAsyncSharedOp findCoveringFence(Operation *anchorOp,
 // Transitively collect all generic-proxy writes (and conservative unknown
 // side-effecting consumers) reachable from a memdesc value.
 void collectMemDescWrites(Value root, DenseSet<Value> &visitedWrites,
-                          llvm::SetVector<Operation *> &result) {
+                          llvm::SetVector<Operation *> &result,
+                          bool &hasOpaqueOrigin) {
   SmallVector<Value> worklist;
   auto enqueue = [&](Value v) {
     if (isa<ttg::MemDescType>(v.getType()) && visitedWrites.insert(v).second)
@@ -114,12 +151,29 @@ void collectMemDescWrites(Value root, DenseSet<Value> &visitedWrites,
         enqueue(waitOp.getResult(use.getOperandNumber()));
         continue;
       }
+      if (auto branch = dyn_cast<BranchOpInterface>(user)) {
+        for (auto [succIdx, succ] : llvm::enumerate(branch->getSuccessors())) {
+          SuccessorOperands succOps = branch.getSuccessorOperands(succIdx);
+          unsigned produced = succOps.getProducedOperandCount();
+          for (auto [opIdx, opnd] :
+               llvm::enumerate(succOps.getForwardedOperands())) {
+            if (opnd == val)
+              enqueue(succ->getArgument(produced + opIdx));
+          }
+        }
+        if (!isMemoryEffectFree(user)) {
+          hasOpaqueOrigin = true;
+          result.insert(user);
+        }
+        continue;
+      }
       if (auto forOp = dyn_cast<scf::ForOp>(user)) {
         if (use.getOperandNumber() >= forOp.getNumControlOperands()) {
           unsigned idx = use.getOperandNumber() - forOp.getNumControlOperands();
           enqueue(forOp.getRegionIterArg(idx));
           enqueue(forOp.getResult(idx));
         } else {
+          hasOpaqueOrigin = true;
           result.insert(user);
         }
         continue;
@@ -137,6 +191,7 @@ void collectMemDescWrites(Value root, DenseSet<Value> &visitedWrites,
             for (Value res : parent->getResults())
               enqueue(res);
           }
+          hasOpaqueOrigin = true;
           result.insert(parent);
         }
         continue;
@@ -152,17 +207,17 @@ void collectMemDescWrites(Value root, DenseSet<Value> &visitedWrites,
       if (isa<ttg::WarpYieldOp>(user)) {
         if (auto wsOp = dyn_cast<ttg::WarpSpecializeOp>(user->getParentOp()))
           enqueue(wsOp.getResult(use.getOperandNumber()));
-        else
+        else {
+          hasOpaqueOrigin = true;
           result.insert(user->getParentOp());
+        }
         continue;
       }
       for (Value res : user->getResults())
         enqueue(res);
-      if (isa<DotOpInterface, ttg::LocalLoadOp, ttg::LocalDeallocOp,
-              ttg::AsyncCopyGlobalToLocalOp, AsyncTMACopyGlobalToLocalOp,
-              AsyncTMAGatherOp, AsyncAIUCopyGlobalToLocalOp>(user) ||
-          (user->getNumRegions() == 0 && isMemoryEffectFree(user)))
+      if (isKnownSafeMemDescConsumer(user))
         continue;
+      hasOpaqueOrigin = true;
       result.insert(user);
     }
   }
@@ -188,20 +243,24 @@ public:
       DenseSet<Value> visitedOrigins;
       DenseSet<Value> visitedWrites;
       llvm::SetVector<Operation *> copyOps;
+      bool hasOpaqueOrigin = false;
       findCopyRegToSharedOps(dotOp.getA(), visitedOrigins, visitedWrites,
-                             copyOps);
+                             copyOps, hasOpaqueOrigin);
       findCopyRegToSharedOps(dotOp.getB(), visitedOrigins, visitedWrites,
-                             copyOps);
+                             copyOps, hasOpaqueOrigin);
       if (copyOps.empty())
         return WalkResult::advance();
 
-      // If all dependencies are outside enclosing loops, hoist the fence point
-      // out of those loops.
+      // If all dependencies are outside enclosing loops (and an opaque alias
+      // cannot collide with an in-loop generic shared-memory write), hoist the
+      // fence point out of those loops.
       Operation *anchorOp = dotOp;
       while (auto loopOp = anchorOp->getParentOfType<LoopLikeOpInterface>()) {
         if (llvm::any_of(copyOps, [&](Operation *op) {
               return loopOp->isAncestor(op);
             }))
+          break;
+        if (hasOpaqueOrigin && mayWriteSharedMemory(loopOp))
           break;
         anchorOp = loopOp;
       }
@@ -214,7 +273,7 @@ public:
       }
 
       if (findCoveringFence(anchorOp, copyOps.getArrayRef(),
-                            /*needCluster=*/bCluster))
+                            /*needCluster=*/bCluster, hasOpaqueOrigin))
         return WalkResult::advance();
 
       OpBuilder builder(anchorOp);
@@ -226,7 +285,8 @@ public:
 private:
   void findCopyRegToSharedOps(Value operand, DenseSet<Value> &visitedOrigins,
                               DenseSet<Value> &visitedWrites,
-                              llvm::SetVector<Operation *> &result) {
+                              llvm::SetVector<Operation *> &result,
+                              bool &hasOpaqueOrigin) {
     if (!isa<ttg::MemDescType>(operand.getType()) ||
         !visitedOrigins.insert(operand).second)
       return;
@@ -235,7 +295,8 @@ private:
       if (auto localAlloc = dyn_cast<ttg::LocalAllocOp>(op)) {
         if (localAlloc.getSrc())
           result.insert(op);
-        collectMemDescWrites(localAlloc.getResult(), visitedWrites, result);
+        collectMemDescWrites(localAlloc.getResult(), visitedWrites, result,
+                             hasOpaqueOrigin);
         return;
       }
       if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
@@ -248,30 +309,32 @@ private:
                 : nullptr;
         if (thenYield && elseYield) {
           findCopyRegToSharedOps(thenYield.getOperand(resIdx), visitedOrigins,
-                                 visitedWrites, result);
+                                 visitedWrites, result, hasOpaqueOrigin);
           findCopyRegToSharedOps(elseYield.getOperand(resIdx), visitedOrigins,
-                                 visitedWrites, result);
+                                 visitedWrites, result, hasOpaqueOrigin);
         } else {
+          hasOpaqueOrigin = true;
           result.insert(op);
         }
-        collectMemDescWrites(operand, visitedWrites, result);
+        collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
         return;
       }
       if (auto forOp = dyn_cast<scf::ForOp>(op)) {
         unsigned resIdx = cast<OpResult>(operand).getResultNumber();
         findCopyRegToSharedOps(forOp.getInitArgs()[resIdx], visitedOrigins,
-                               visitedWrites, result);
+                               visitedWrites, result, hasOpaqueOrigin);
         findCopyRegToSharedOps(
             forOp.getBody()->getTerminator()->getOperand(resIdx),
-            visitedOrigins, visitedWrites, result);
-        collectMemDescWrites(operand, visitedWrites, result);
+            visitedOrigins, visitedWrites, result, hasOpaqueOrigin);
+        collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
         return;
       }
       if (op->hasTrait<OpTrait::MemDescViewTrait>() ||
           isa<arith::SelectOp>(op)) {
         for (Value v : op->getOperands())
-          findCopyRegToSharedOps(v, visitedOrigins, visitedWrites, result);
-        collectMemDescWrites(operand, visitedWrites, result);
+          findCopyRegToSharedOps(v, visitedOrigins, visitedWrites, result,
+                                 hasOpaqueOrigin);
+        collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
         return;
       }
       if (auto wsOp = dyn_cast<ttg::WarpSpecializeOp>(op)) {
@@ -284,23 +347,29 @@ private:
                   dyn_cast<ttg::WarpYieldOp>(block.getTerminator())) {
             foundYield = true;
             findCopyRegToSharedOps(yieldOp.getOperand(resIdx), visitedOrigins,
-                                   visitedWrites, result);
+                                   visitedWrites, result, hasOpaqueOrigin);
           }
         }
-        if (!foundYield)
+        if (!foundYield) {
+          hasOpaqueOrigin = true;
           result.insert(op);
-        collectMemDescWrites(operand, visitedWrites, result);
+        }
+        collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
         return;
       }
       if (auto waitOp = dyn_cast<WarpGroupDotWaitOp>(op)) {
         unsigned resIdx = cast<OpResult>(operand).getResultNumber();
         findCopyRegToSharedOps(waitOp.getOperand(resIdx), visitedOrigins,
-                               visitedWrites, result);
-        collectMemDescWrites(operand, visitedWrites, result);
+                               visitedWrites, result, hasOpaqueOrigin);
+        collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
         return;
       }
+      hasOpaqueOrigin = true;
+      for (Value v : op->getOperands())
+        findCopyRegToSharedOps(v, visitedOrigins, visitedWrites, result,
+                               hasOpaqueOrigin);
       result.insert(op);
-      collectMemDescWrites(operand, visitedWrites, result);
+      collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
       return;
     }
 
@@ -312,23 +381,26 @@ private:
       if (argNum >= 1) {
         --argNum;
         findCopyRegToSharedOps(forOp.getInitArgs()[argNum], visitedOrigins,
-                               visitedWrites, result);
+                               visitedWrites, result, hasOpaqueOrigin);
         findCopyRegToSharedOps(
             forOp.getBody()->getTerminator()->getOperand(argNum),
-            visitedOrigins, visitedWrites, result);
+            visitedOrigins, visitedWrites, result, hasOpaqueOrigin);
       } else {
+        hasOpaqueOrigin = true;
         result.insert(argOwner);
       }
-      collectMemDescWrites(operand, visitedWrites, result);
+      collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
       return;
     }
     if (auto wsOp = dyn_cast<ttg::WarpSpecializePartitionsOp>(argOwner)) {
       findCopyRegToSharedOps(wsOp.getParentOp().getExplicitCaptures()[argNum],
-                             visitedOrigins, visitedWrites, result);
-      collectMemDescWrites(operand, visitedWrites, result);
+                             visitedOrigins, visitedWrites, result,
+                             hasOpaqueOrigin);
+      collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
       return;
     }
-    collectMemDescWrites(operand, visitedWrites, result);
+    hasOpaqueOrigin = true;
+    collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
     result.insert(argOwner);
   }
 };
