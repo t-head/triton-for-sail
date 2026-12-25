@@ -1054,3 +1054,249 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+#mma1 = #ttg.ppu_mma<{versionMajor = 4, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16, 32], vecSize = 2}>
+#dot_a = #ttg.dot_op<{opIdx = 0, parent = #mma1, kWidth = 4}>
+#shared_t = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = true, elementBitWidth = 8}>
+#shared_b = #ttg.nvmma_shared<{swizzlingByteWidth = 32, transposed = true, elementBitWidth = 8}>
+#smem = #ttg.shared_memory
+
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // Negative: a lane-varying predicate passed through cf.br to a non-entry
+  // block argument is not CTA-uniform and must prevent hoisting.
+  //
+  // PASS-LABEL: tt.func public @no_hoist_cf_br_non_entry_arg
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  tt.func public @no_hoist_cf_br_non_entry_arg(
+      %b: !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) {
+    %lane = tt.elementwise_inline_asm "mov.u32 $0, %laneid;" {constraints = "=r", packed_element = 1 : i32, pure = true} -> i32
+    %c16 = arith.constant 16 : i32
+    %pred = arith.cmpi slt, %lane, %c16 : i32
+    cf.br ^bb1(%pred : i1)
+  ^bb1(%p: i1):
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable>
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma1>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %d = ttpg.warp_group_dot %a_reg, %b, %acc {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma1>
+      %sel = arith.select %p, %d, %zero : tensor<64x16xf32, #mma1>
+      scf.yield %sel : tensor<64x16xf32, #mma1>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+
+  // Negative: scalar parameter of a private/noinline callee may receive a
+  // lane-varying value from its caller and must prevent hoisting.
+  //
+  // PASS-LABEL: tt.func private @no_hoist_noinline_callee_scalar_arg
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  tt.func private @no_hoist_noinline_callee_scalar_arg(
+      %b: !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32, %cond: i1) attributes {noinline = true} {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable>
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma1>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %d = ttpg.warp_group_dot %a_reg, %b, %acc {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma1>
+      %sel = arith.select %cond, %d, %zero : tensor<64x16xf32, #mma1>
+      scf.yield %sel : tensor<64x16xf32, #mma1>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+
+  // Negative: a lane-varying scalar splatted to 1x16 and broadcast to 64x16
+  // must not bypass M-uniformity via the 1xN tensor shape shortcut.
+  //
+  // PASS-LABEL: tt.func public @no_hoist_splat_1xN_broadcast
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  tt.func public @no_hoist_splat_1xN_broadcast(
+      %b: !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) {
+    %lane = tt.elementwise_inline_asm "mov.u32 $0, %laneid;" {constraints = "=r", packed_element = 1 : i32, pure = true} -> i32
+    %lane_f = arith.sitofp %lane : i32 to f32
+    %s1 = tt.splat %lane_f : f32 -> tensor<1x16xf32, #mma1>
+    %bcast = tt.broadcast %s1 : tensor<1x16xf32, #mma1> -> tensor<64x16xf32, #mma1>
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %bcast) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %d = ttpg.warp_group_dot %a_reg, %b, %acc {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma1>
+      scf.yield %d : tensor<64x16xf32, #mma1>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+
+  // Negative: reducing a 1x16 splat(%laneid) along axis 0 performs no cross-M
+  // lane synchronization and must not bypass M-uniformity.
+  //
+  // PASS-LABEL: tt.func public @no_hoist_reduce_1x16_laneid
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  tt.func public @no_hoist_reduce_1x16_laneid(
+      %b: !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) {
+    %lane = tt.elementwise_inline_asm "mov.u32 $0, %laneid;" {constraints = "=r", packed_element = 1 : i32, pure = true} -> i32
+    %lane_f = arith.sitofp %lane : i32 to f32
+    %s1 = tt.splat %lane_f : f32 -> tensor<1x16xf32, #mma1>
+    %red = "tt.reduce"(%s1) <{axis = 0 : i32}> ({
+    ^bb0(%x: f32, %y: f32):
+      %z = arith.addf %x, %y : f32
+      tt.reduce.return %z : f32
+    }) : (tensor<1x16xf32, #mma1>) -> tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>
+    %exp = tt.expand_dims %red {axis = 0 : i32} : tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>> -> tensor<1x16xf32, #mma1>
+    %bcast = tt.broadcast %exp : tensor<1x16xf32, #mma1> -> tensor<64x16xf32, #mma1>
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %bcast) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %d = ttpg.warp_group_dot %a_reg, %b, %acc {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma1>
+      scf.yield %d : tensor<64x16xf32, #mma1>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+
+  // Negative: tt.load on a 1x16 pointer tensor derived from %laneid must not
+  // bypass M-uniformity.
+  //
+  // PASS-LABEL: tt.func public @no_hoist_load_1x16_laneid
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  tt.func public @no_hoist_load_1x16_laneid(
+      %base: !tt.ptr<f32>,
+      %b: !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) {
+    %lane = tt.elementwise_inline_asm "mov.u32 $0, %laneid;" {constraints = "=r", packed_element = 1 : i32, pure = true} -> i32
+    %p = tt.addptr %base, %lane : !tt.ptr<f32>, i32
+    %ptrs = tt.splat %p : !tt.ptr<f32> -> tensor<1x16x!tt.ptr<f32>, #mma1>
+    %v = tt.load %ptrs : tensor<1x16x!tt.ptr<f32>, #mma1>
+    %bcast = tt.broadcast %v : tensor<1x16xf32, #mma1> -> tensor<64x16xf32, #mma1>
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %bcast) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %d = ttpg.warp_group_dot %a_reg, %b, %acc {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma1>
+      scf.yield %d : tensor<64x16xf32, #mma1>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+
+  // Negative: ttg.local_load on a 1x16 memdesc indexed by %laneid must not
+  // bypass M-uniformity.
+  //
+  // PASS-LABEL: tt.func public @no_hoist_local_load_1x16_laneid
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  tt.func public @no_hoist_local_load_1x16_laneid(
+      %buf: !ttg.memdesc<32x1x16xf32, #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [2, 1, 0]}>, #smem, mutable>,
+      %b: !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) {
+    %lane = tt.elementwise_inline_asm "mov.u32 $0, %laneid;" {constraints = "=r", packed_element = 1 : i32, pure = true} -> i32
+    %sub = ttg.memdesc_index %buf[%lane] : !ttg.memdesc<32x1x16xf32, #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [2, 1, 0]}>, #smem, mutable> -> !ttg.memdesc<1x16xf32, #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>, #smem, mutable>
+    %v = ttg.local_load %sub : !ttg.memdesc<1x16xf32, #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [1, 0]}>, #smem, mutable> -> tensor<1x16xf32, #mma1>
+    %bcast = tt.broadcast %v : tensor<1x16xf32, #mma1> -> tensor<64x16xf32, #mma1>
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %bcast) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %d = ttpg.warp_group_dot %a_reg, %b, %acc {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma1>
+      scf.yield %d : tensor<64x16xf32, #mma1>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+
+  // Negative: tt.reduce combine region capturing a lane-varying external scalar
+  // must not be treated as M-uniform.
+  //
+  // PASS-LABEL: tt.func public @no_hoist_reduce_captures_laneid
+  // PASS-NOT: ppu.permuted_nonk
+  // PASS-NOT: ttpg.unpermute_mma_rows
+  tt.func public @no_hoist_reduce_captures_laneid(
+      %b: !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %scores: tensor<64x16xf32, #mma1>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) {
+    %lane = tt.elementwise_inline_asm "mov.u32 $0, %laneid;" {constraints = "=r", packed_element = 1 : i32, pure = true} -> i32
+    %lane_f = arith.sitofp %lane : i32 to f32
+    %red = "tt.reduce"(%scores) <{axis = 0 : i32}> ({
+    ^bb0(%x: f32, %y: f32):
+      %s = arith.addf %x, %y : f32
+      %z = arith.addf %s, %lane_f : f32
+      tt.reduce.return %z : f32
+    }) : (tensor<64x16xf32, #mma1>) -> tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>
+    %exp = tt.expand_dims %red {axis = 0 : i32} : tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>> -> tensor<1x16xf32, #mma1>
+    %bcast = tt.broadcast %exp : tensor<1x16xf32, #mma1> -> tensor<64x16xf32, #mma1>
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %bcast) -> (tensor<64x16xf32, #mma1>) : i32 {
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %d = ttpg.warp_group_dot %a_reg, %b, %acc {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma1>
+      scf.yield %d : tensor<64x16xf32, #mma1>
+    }
+    tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+
+  // Positive: FlashMLA-style full axis-0 reduction + 1D iter_arg rescale
+  // remains M-uniform and hoists the unpermute out of the K-loop.
+  //
+  // PASS-LABEL: tt.func public @hoist_reduce_axis0_rescale_loop
+  // PASS: scf.for
+  // PASS:   ttg.local_load {{.*}} {ppu.permuted_nonk}
+  // PASS: ttpg.unpermute_mma_rows
+  tt.func public @hoist_reduce_axis0_rescale_loop(
+      %b: !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable>,
+      %scores: tensor<64x16xf32, #mma1>,
+      %out: tensor<64x16x!tt.ptr<f32>, #mma1>,
+      %n: i32) attributes {noinline = false} {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %a = ttg.local_alloc : () -> !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable>
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma1>
+    %neg_inf = arith.constant dense<-1.000000e+09> : tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>
+    %res:2 = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero, %m_i = %neg_inf) -> (tensor<64x16xf32, #mma1>, tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>) : i32 {
+      %row_max = "tt.reduce"(%scores) <{axis = 0 : i32}> ({
+      ^bb0(%x: f32, %y: f32):
+        %mx = arith.maximumf %x, %y : f32
+        tt.reduce.return %mx : f32
+      }) : (tensor<64x16xf32, #mma1>) -> tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>
+      %m_new = arith.maximumf %m_i, %row_max : tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>
+      %diff = arith.subf %m_i, %m_new : tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>
+      %alpha = math.exp2 %diff : tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>
+      %exp = tt.expand_dims %alpha {axis = 0 : i32} : tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>> -> tensor<1x16xf32, #mma1>
+      %bcast = tt.broadcast %exp : tensor<1x16xf32, #mma1> -> tensor<64x16xf32, #mma1>
+      %scaled = arith.mulf %acc, %bcast : tensor<64x16xf32, #mma1>
+      %a_reg = ttg.local_load %a : !ttg.memdesc<64x32xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x32xf8E4M3FN, #dot_a>
+      %d = ttpg.warp_group_dot %a_reg, %b, %scaled {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : tensor<64x32xf8E4M3FN, #dot_a> * !ttg.memdesc<32x16xf8E4M3FN, #shared_b, #smem, mutable> -> tensor<64x16xf32, #mma1>
+      scf.yield %d, %m_new : tensor<64x16xf32, #mma1>, tensor<16xf32, #ttg.slice<{dim = 0, parent = #mma1}>>
+    }
+    tt.store %out, %res#0 : tensor<64x16x!tt.ptr<f32>, #mma1>
+    tt.return
+  }
+}

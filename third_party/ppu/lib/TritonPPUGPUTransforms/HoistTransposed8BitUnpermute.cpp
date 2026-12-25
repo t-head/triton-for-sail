@@ -27,6 +27,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/OpDefinition.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -38,6 +39,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/MathExtras.h"
+#include <limits>
 
 namespace mlir {
 #define GEN_PASS_DEF_TRITONPPUGPUHOISTTRANSPOSED8BITUNPERMUTEPASS
@@ -457,71 +459,188 @@ static bool isSafePureElementwise(Operation *op) {
   return true;
 }
 
-// Conservative check that `v` is uniform along dim 0 (M) (or CTA-uniform for
-// scalars), so permuting rows along M does not change its value.
-static bool isMUniform(Value v, unsigned depth = 0) {
-  if (depth > 8)
+// Module-scoped call graph summary + conservative M-uniformity checker
+// (CTA-uniform for scalars, row-invariant along dim 0 for tensors).
+struct UniformityContext {
+  DenseSet<StringAttr> calledFuncs;
+  bool hasIndirectCall = false;
+
+  explicit UniformityContext(ModuleOp mod) {
+    mod.walk([&](CallOpInterface callOp) {
+      if (auto symRef = dyn_cast<SymbolRefAttr>(callOp.getCallableForCallee()))
+        calledFuncs.insert(symRef.getRootReference());
+      else
+        hasIndirectCall = true;
+    });
+  }
+
+  bool isKernelEntryArg(BlockArgument arg) const {
+    if (hasIndirectCall)
+      return false;
+    auto funcOp =
+        dyn_cast_or_null<FunctionOpInterface>(arg.getOwner()->getParentOp());
+    if (!funcOp || funcOp.getFunctionBody().empty() ||
+        arg.getOwner() != &funcOp.getFunctionBody().front() ||
+        !funcOp.isPublic())
+      return false;
+    auto noinlineAttr = funcOp->getAttrOfType<BoolAttr>("noinline");
+    if (noinlineAttr && noinlineAttr.getValue())
+      return false;
+    auto symName =
+        funcOp->getAttrOfType<StringAttr>(SymbolTable::getSymbolAttrName());
+    return symName && !calledFuncs.contains(symName);
+  }
+
+  bool isMUniform(Value v) const {
+    DenseSet<Value> inProgress;
+    unsigned budget = 128;
+    return isMUniformImpl(v, inProgress, budget, /*depth=*/0);
+  }
+
+private:
+  bool isUniformMemDesc(Value md, DenseSet<Value> &inProgress, unsigned &budget,
+                        unsigned depth) const {
+    if (depth > 24 || budget == 0)
+      return false;
+    --budget;
+    if (auto arg = dyn_cast<BlockArgument>(md)) {
+      if (isKernelEntryArg(arg))
+        return true;
+      if (auto forOp =
+              dyn_cast_or_null<scf::ForOp>(arg.getOwner()->getParentOp())) {
+        if (arg.getArgNumber() >= 1) {
+          if (!inProgress.insert(md).second)
+            return true;
+          unsigned idx = arg.getArgNumber() - 1;
+          auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
+          bool ok = isUniformMemDesc(forOp.getInitArgs()[idx], inProgress,
+                                     budget, depth + 1) &&
+                    isUniformMemDesc(yieldOp.getOperand(idx), inProgress,
+                                     budget, depth + 1);
+          inProgress.erase(md);
+          return ok;
+        }
+      }
+      return false;
+    }
+    Operation *op = md.getDefiningOp();
+    if (!op)
+      return false;
+    if (isa<LocalAllocOp>(op))
+      return true;
+    if (op->hasTrait<OpTrait::MemDescViewTrait>() ||
+        isa<arith::SelectOp>(op)) {
+      return llvm::all_of(op->getOperands(), [&](Value v) {
+        return isa<MemDescType>(v.getType())
+                   ? isUniformMemDesc(v, inProgress, budget, depth + 1)
+                   : isMUniformImpl(v, inProgress, budget, depth + 1);
+      });
+    }
     return false;
-  if (auto tensorTy = dyn_cast<RankedTensorType>(v.getType())) {
-    if (tensorTy.getRank() == 2 && tensorTy.getShape()[0] == 1) {
-      Operation *defOp = v.getDefiningOp();
-      return !defOp || !isa<triton::ElementwiseInlineAsmOp,
-                            triton::ExternElementwiseOp>(defOp);
+  }
+
+  bool isMUniformImpl(Value v, DenseSet<Value> &inProgress, unsigned &budget,
+                      unsigned depth) const {
+    if (depth > 24 || budget == 0)
+      return false;
+    --budget;
+    auto tensorTy = dyn_cast<RankedTensorType>(v.getType());
+    bool isRowInvariantShape =
+        tensorTy &&
+        (tensorTy.getRank() == 1 ||
+         (tensorTy.getRank() == 2 && tensorTy.getShape()[0] == 1));
+
+    if (auto arg = dyn_cast<BlockArgument>(v)) {
+      if (tensorTy && !isRowInvariantShape)
+        return false;
+      if (isKernelEntryArg(arg))
+        return true;
+      if (auto forOp =
+              dyn_cast_or_null<scf::ForOp>(arg.getOwner()->getParentOp())) {
+        if (!tensorTy && arg == forOp.getInductionVar()) {
+          return isMUniformImpl(forOp.getLowerBound(), inProgress, budget,
+                                depth + 1) &&
+                 isMUniformImpl(forOp.getUpperBound(), inProgress, budget,
+                                depth + 1) &&
+                 isMUniformImpl(forOp.getStep(), inProgress, budget, depth + 1);
+        }
+        if (arg.getArgNumber() >= 1) {
+          if (!inProgress.insert(v).second)
+            return true;
+          unsigned idx = arg.getArgNumber() - 1;
+          auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
+          bool ok = isMUniformImpl(forOp.getInitArgs()[idx], inProgress, budget,
+                                   depth + 1) &&
+                    isMUniformImpl(yieldOp.getOperand(idx), inProgress, budget,
+                                   depth + 1);
+          inProgress.erase(v);
+          return ok;
+        }
+      }
+      return false;
     }
 
     Operation *defOp = v.getDefiningOp();
     if (!defOp)
       return false;
+
+    if (isSafePureElementwise(defOp)) {
+      return llvm::all_of(defOp->getOperands(), [&](Value opnd) {
+        return isMUniformImpl(opnd, inProgress, budget, depth + 1);
+      });
+    }
+
+    if (!tensorTy) {
+      return isa<arith::ConstantOp, triton::GetProgramIdOp,
+                 triton::GetNumProgramsOp>(defOp);
+    }
+
     if (auto cst = dyn_cast<arith::ConstantOp>(defOp))
       return isa<SplatElementsAttr>(cst.getValue());
     if (auto splat = dyn_cast<triton::SplatOp>(defOp))
-      return isMUniform(splat.getSrc(), depth + 1);
+      return isMUniformImpl(splat.getSrc(), inProgress, budget, depth + 1);
     if (auto bcast = dyn_cast<triton::BroadcastOp>(defOp))
-      return isMUniform(bcast.getSrc(), depth + 1);
+      return isMUniformImpl(bcast.getSrc(), inProgress, budget, depth + 1);
     if (auto cvt = dyn_cast<ConvertLayoutOp>(defOp))
-      return isMUniform(cvt.getSrc(), depth + 1);
-    if (isSafePureElementwise(defOp)) {
-      for (Value opnd : defOp->getOperands()) {
-        if (!isMUniform(opnd, depth + 1))
-          return false;
-      }
+      return isMUniformImpl(cvt.getSrc(), inProgress, budget, depth + 1);
+    if (!isRowInvariantShape)
+      return false;
+    if (isa<triton::MakeRangeOp>(defOp))
       return true;
-    }
-    return false;
-  }
-
-  // Scalar provenance check: prove CTA-wide uniformity so lane-dependent
-  // scalars (e.g. inline asm or extern calls, even through arithmetic) cannot
-  // leak through tt.splat or scalar arith.select conditions.
-  if (auto arg = dyn_cast<BlockArgument>(v)) {
-    Operation *parentOp = arg.getOwner()->getParentOp();
-    if (isa_and_nonnull<FunctionOpInterface>(parentOp))
-      return true;
-    if (auto forOp = dyn_cast_or_null<scf::ForOp>(parentOp)) {
-      if (arg == forOp.getInductionVar()) {
-        return isMUniform(forOp.getLowerBound(), depth + 1) &&
-               isMUniform(forOp.getUpperBound(), depth + 1) &&
-               isMUniform(forOp.getStep(), depth + 1);
-      }
-    }
-    return false;
-  }
-
-  Operation *defOp = v.getDefiningOp();
-  if (!defOp)
-    return false;
-  if (isa<arith::ConstantOp, triton::GetProgramIdOp, triton::GetNumProgramsOp>(
-          defOp))
-    return true;
-  if (isSafePureElementwise(defOp)) {
-    for (Value opnd : defOp->getOperands()) {
-      if (!isMUniform(opnd, depth + 1))
+    if (auto exp = dyn_cast<triton::ExpandDimsOp>(defOp))
+      return exp.getAxis() == 0 &&
+             isMUniformImpl(exp.getSrc(), inProgress, budget, depth + 1);
+    if (auto loadOp = dyn_cast<triton::LoadOp>(defOp)) {
+      if (loadOp.getIsVolatile())
         return false;
+      return llvm::all_of(loadOp->getOperands(), [&](Value opnd) {
+        return isMUniformImpl(opnd, inProgress, budget, depth + 1);
+      });
     }
-    return true;
+    if (auto localLoad = dyn_cast<LocalLoadOp>(defOp))
+      return isUniformMemDesc(localLoad.getSrc(), inProgress, budget,
+                              depth + 1);
+    if (auto redOp = dyn_cast<triton::ReduceOp>(defOp)) {
+      for (Operation &op : redOp.getBody()->getOperations()) {
+        if (!isa<triton::ReduceReturnOp>(op) && !isSafePureElementwise(&op))
+          return false;
+        for (Value opnd : op.getOperands()) {
+          if (opnd.getParentBlock() != redOp.getBody() &&
+              !isMUniformImpl(opnd, inProgress, budget, depth + 1))
+            return false;
+        }
+      }
+      return llvm::all_of(redOp.getOperands(), [&](Value src) {
+        if (isMUniformImpl(src, inProgress, budget, depth + 1))
+          return true;
+        auto srcTy = dyn_cast<RankedTensorType>(src.getType());
+        return redOp.getAxis() == 0 && srcTy && srcTy.getRank() == 2 &&
+               srcTy.getShape()[0] > 1 && toLinearLayout(srcTy).isInjective();
+      });
+    }
+    return false;
   }
-  return false;
-}
+};
 
 static bool hasIdenticalLinearLayout(RankedTensorType a, RankedTensorType b) {
   return toLinearLayout(a) == toLinearLayout(b);
@@ -640,25 +759,12 @@ static LocalLoadOp traceTransposed8BitOpALoad(
 
 // Compute static trip count when scf.for bounds and positive step are constant.
 static std::optional<int64_t> getStaticTripCount(scf::ForOp forOp) {
-  auto getConst = [](Value v) -> std::optional<int64_t> {
-    auto cst = v.getDefiningOp<arith::ConstantOp>();
-    if (!cst)
-      return std::nullopt;
-    auto intAttr = dyn_cast<IntegerAttr>(cst.getValue());
-    if (!intAttr)
-      return std::nullopt;
-    return intAttr.getValue().getSExtValue();
-  };
-  auto lb = getConst(forOp.getLowerBound());
-  auto ub = getConst(forOp.getUpperBound());
-  auto step = getConst(forOp.getStep());
-  if (!lb || !ub || !step || *step <= 0)
+  std::optional<llvm::APInt> trips = forOp.getStaticTripCount();
+  if (!trips)
     return std::nullopt;
-  if (*ub <= *lb)
-    return 0;
-  uint64_t span = static_cast<uint64_t>(*ub) - static_cast<uint64_t>(*lb);
-  uint64_t s = static_cast<uint64_t>(*step);
-  return static_cast<int64_t>((span - 1) / s + 1);
+  if (trips->ugt(std::numeric_limits<int64_t>::max()))
+    return std::numeric_limits<int64_t>::max();
+  return static_cast<int64_t>(trips->getZExtValue());
 }
 
 // Shuffles per warp executed by lowerPPUTransposed8BitLdMatrix for one
@@ -707,7 +813,8 @@ static int64_t getExitUnpermuteShufflesPerWarp(RankedTensorType tensorTy) {
 static bool traceStandalonePermutedDot(
     Value v, scf::ForOp forOp, SmallVectorImpl<LocalLoadOp> &loads,
     DenseSet<Operation *> &dotUsers, DenseSet<Operation *> &loadChainOps,
-    SmallVectorImpl<Value> &chainVals, unsigned depth = 0) {
+    SmallVectorImpl<Value> &chainVals, const UniformityContext &uctx,
+    unsigned depth = 0) {
   if (depth > 6)
     return false;
   Operation *defOp = v.getDefiningOp();
@@ -719,7 +826,7 @@ static bool traceStandalonePermutedDot(
         !hasIdenticalLinearLayout(cvt.getType(), cvt.getSrc().getType()))
       return false;
     if (!traceStandalonePermutedDot(cvt.getSrc(), forOp, loads, dotUsers,
-                                    loadChainOps, chainVals, depth + 1))
+                                    loadChainOps, chainVals, uctx, depth + 1))
       return false;
     chainVals.push_back(v);
     return true;
@@ -730,7 +837,7 @@ static bool traceStandalonePermutedDot(
     if (idx >= waitOp->getNumOperands())
       return false;
     if (!traceStandalonePermutedDot(waitOp->getOperand(idx), forOp, loads,
-                                    dotUsers, loadChainOps, chainVals,
+                                    dotUsers, loadChainOps, chainVals, uctx,
                                     depth + 1))
       return false;
     chainVals.push_back(v);
@@ -738,7 +845,7 @@ static bool traceStandalonePermutedDot(
   }
   if (auto dotOp = dyn_cast<triton::DotOp>(defOp)) {
     if (!isEligibleMmaAccumulatorType(dotOp.getType()) ||
-        !isMUniform(dotOp.getC()))
+        !uctx.isMUniform(dotOp.getC()))
       return false;
     SmallVector<Operation *> aChainOps;
     LocalLoadOp loadOp =
@@ -758,7 +865,7 @@ static bool traceStandalonePermutedDot(
   }
   if (auto wgmmaOp = dyn_cast<WarpGroupDotOp>(defOp)) {
     if (!isEligibleMmaAccumulatorType(wgmmaOp.getType()) ||
-        !isMUniform(wgmmaOp.getC()))
+        !uctx.isMUniform(wgmmaOp.getC()))
       return false;
     SmallVector<Operation *> aChainOps;
     LocalLoadOp loadOp =
@@ -829,7 +936,7 @@ static bool resolveExitUnpermuteSite(scf::ForOp forOp, unsigned iterIdx,
   return true;
 }
 
-static void tryHoistForLoop(scf::ForOp forOp) {
+static void tryHoistForLoop(scf::ForOp forOp, const UniformityContext &uctx) {
   auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
   auto *ctx = forOp.getContext();
 
@@ -840,7 +947,7 @@ static void tryHoistForLoop(scf::ForOp forOp) {
     BlockArgument iterArg = forOp.getRegionIterArg(iterIdx);
     if (!isEligibleMmaAccumulatorType(iterArg.getType()))
       continue;
-    if (!isMUniform(forOp.getInitArgs()[iterIdx]))
+    if (!uctx.isMUniform(forOp.getInitArgs()[iterIdx]))
       continue;
 
     DenseSet<Value> permutedVals;
@@ -988,10 +1095,11 @@ static void tryHoistForLoop(scf::ForOp forOp) {
                 break;
               }
             }
-            if (permutedVals.contains(v) || isMUniform(v))
+            if (permutedVals.contains(v) || uctx.isMUniform(v))
               continue;
             if (traceStandalonePermutedDot(v, forOp, extraLoads, extraDotUsers,
-                                           extraLoadChainOps, extraChainVals))
+                                           extraLoadChainOps, extraChainVals,
+                                           uctx))
               continue;
             allOperandsValid = false;
             break;
@@ -1306,7 +1414,8 @@ struct TritonPPUGPUHoistTransposed8BitUnpermutePass
     ModuleOp mod = getOperation();
     if (!isSupportedTarget(mod))
       return;
-    mod.walk([](scf::ForOp forOp) { tryHoistForLoop(forOp); });
+    UniformityContext uctx(mod);
+    mod.walk([&](scf::ForOp forOp) { tryHoistForLoop(forOp, uctx); });
   }
 };
 
