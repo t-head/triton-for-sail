@@ -31,6 +31,7 @@ CONTROLLER = ".github/ppu-ci/model_op_perf.py"
 WORKFLOW = ".github/workflows/ppu-model-op-perf-bot.yml"
 # push 调试路径专用分支：跳过 main 部署门禁，OLD/NEW 取前后两次 push，结果仅入 Step Summary 与 artifact。
 DEBUG_BRANCH = "feature/model-op-perf-ci"
+# 首推因 before 全零而 fail-closed；自第二次 push 起 before 指向上一次已含冻结套件的 head，进入真实比较。
 MAX_REQUEST_ZIP = 2 * 1024 * 1024 + 65536
 INSTANCES = (
     "matmul_kernel_triton_basic", "rms_norm_kernel_triton_vllm",
