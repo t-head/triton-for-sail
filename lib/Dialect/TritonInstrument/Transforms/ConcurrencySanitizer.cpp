@@ -1,6 +1,7 @@
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/Transforms/Passes.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonInstrument/IR/Dialect.h"
@@ -17,6 +18,7 @@ namespace instrument {
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 namespace tti = mlir::triton::instrument;
 
 #define GEN_PASS_DEF_TRITONINSTRUMENTCONCURRENCYSANITIZER
@@ -534,6 +536,12 @@ private:
             wgmmaWaitOp.getPendings(), nullptr, CommitKind::Wgmma,
             MemType::SHARED_MEM, op);
       }
+      if (auto wgmmaWaitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(op)) {
+        funcBuilder.createClearOutstandingCommitsTransferReadsCall(
+            b, baseThread, getThreadPeersMask(thread, auxData.threadLayout),
+            wgmmaWaitOp.getPendings(), nullptr, CommitKind::Wgmma,
+            MemType::SHARED_MEM, op);
+      }
       if (auto info = hooks->getWaitOpInfo(op)) {
         if (info->transferWrites && info->transferReads) {
           funcBuilder.createClearOutstandingCommitsTransferBothCall(
@@ -814,6 +822,7 @@ public:
     StringRef target = targetAttr.strref();
     StringRef key = target.starts_with("cuda:")  ? "nvidia"
                     : target.starts_with("hip:") ? "amd"
+                    : target.starts_with("ppu:") ? "ppu"
                                                  : "";
     auto hooks = createConSanHooks(key);
     assert(hooks && "no ConSan hooks registered for target");

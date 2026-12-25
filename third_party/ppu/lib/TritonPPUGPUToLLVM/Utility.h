@@ -86,8 +86,37 @@ Value toUniformB32(Location loc, PatternRewriter &rewriter, Value val);
 
 Value toUniformB64(Location loc, PatternRewriter &rewriter, Value val);
 
+// Upstream dropped SharedMemoryObject::getBaseBeforeSlice, but the AIU
+// shared-to-dot conversions still need the base pointer with the swizzle
+// offset backed out. Keeps the original computation.
+Value getBaseBeforeSlice(const mlir::LLVM::SharedMemoryObject &smemObj, int dim,
+                         Location loc, RewriterBase &rewriter);
+
+bool supportMMA(triton::DotOp op, int version, int computeCapability);
+
+bool supportMMA(Value value, int version);
 } // namespace PPU
 } // namespace LLVM
+
+namespace triton {
+
+// Upstream's (un)packTensorElements pack a unique-sized struct and expand (or
+// fold) broadcast registers around it. This branch's type converter
+// materialises every element, so the plain (un)pack helpers are equivalent.
+inline SmallVector<Value> unpackTensorElements(Location loc, Value llvmStruct,
+                                               RewriterBase &rewriter,
+                                               Type /*originalType*/) {
+  return unpackLLElements(loc, llvmStruct, rewriter);
+}
+
+inline Value packTensorElements(Location loc,
+                                const LLVMTypeConverter *typeConverter,
+                                ValueRange resultVals, RewriterBase &rewriter,
+                                Type type) {
+  return packLLElements(loc, typeConverter, resultVals, rewriter, type);
+}
+
+} // namespace triton
 
 } // namespace mlir
 

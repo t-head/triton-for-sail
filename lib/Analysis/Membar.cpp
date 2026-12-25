@@ -1,4 +1,5 @@
 #include "triton/Analysis/Membar.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
@@ -253,7 +254,7 @@ bool containsLocalBarrier(Operation *op) {
     return true;
   if (isa<triton::gpu::WarpSpecializePartitionsOp>(op))
     return true;
-  if (isa<ttng::ArriveBarrierOp>(op))
+  if (isa<ttng::ArriveBarrierOp, triton::ppu_gpu::ArriveBarrierOp>(op))
     return true;
   if (isa<ttng::BarrierExpectOp>(op))
     return true;

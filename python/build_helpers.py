@@ -328,8 +328,9 @@ def get_ir_formatter_package():
     info_path = Path(get_base_dir()) / "cmake" / "sail-ir-formatter-info.json"
     info = json.loads(info_path.read_text())
     filename = f"sail-irformatter-{info['commit'][:8]}-linux-x64-{info['build_number']}.tar.gz"
-    url = get_dependency_url(f"https://download.t-head.cn/artifactory/generic-tools/triton/deps/sail-ir-formatter/{filename}",
-                             f"sail-ir-formatter/{filename}")
+    url = get_dependency_url(
+        f"https://download.t-head.cn/artifactory/generic-tools/triton/deps/sail-ir-formatter/{filename}",
+        f"sail-ir-formatter/{filename}")
     return Package("irformatter", filename.removesuffix(".tar.gz"), url, "", "", "", "", info["sha256sum"]["linux-x64"])
 
 

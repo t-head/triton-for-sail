@@ -96,3 +96,47 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 8 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+#shared = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @expand_loop_ppu_barriers
+  tt.func public @expand_loop_ppu_barriers() {
+    %c0 = arith.constant 0 : i32
+    %c16 = arith.constant 16 : i32
+    %bar = ttg.local_alloc : () -> !ttg.memdesc<1xi64, #shared, #ttg.shared_memory, mutable>
+    // CHECK: ttpg.arrive_barrier
+    // CHECK: ttpg.wait_barrier
+    scf.for %j = %c0 to %c16 step %c16 : i32 {
+      ttpg.arrive_barrier %bar, 1 {loop.cluster = 1 : i32, loop.stage = 1 : i32} : !ttg.memdesc<1xi64, #shared, #ttg.shared_memory, mutable>
+      ttpg.wait_barrier %bar, %c0 {loop.cluster = 1 : i32, loop.stage = 1 : i32} : !ttg.memdesc<1xi64, #shared, #ttg.shared_memory, mutable>
+      scf.yield
+    } {tt.num_stages = 2 : i32, tt.scheduled_max_stage = 1 : i32}
+    tt.return
+  }
+}
+
+// -----
+
+#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [1, 4], order = [1, 0]}>
+#shared = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 32}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @ppu_tma_store_wait_modes
+  tt.func public @ppu_tma_store_wait_modes(%arg0: tensor<32x32xf32, #blocked>, %arg1: !tt.tensordesc<32x32xf32, #shared>, %arg2: i32) {
+    %c0_i32 = arith.constant 0 : i32
+    %c1_i32 = arith.constant 1 : i32
+    // CHECK: scf.for
+    // CHECK: ttpg.async_tma_store_wait {pendings = 0 : i32, read_only}
+    // CHECK-NEXT: ttg.local_store
+    // CHECK: ttpg.async_tma_copy_local_to_global
+    scf.for %arg3 = %c0_i32 to %arg2 step %c1_i32 : i32 {
+      tt.descriptor_store %arg1[%arg3, %arg3], %arg0 : !tt.tensordesc<32x32xf32, #shared>, tensor<32x32xf32, #blocked>
+      scf.yield
+    }
+    // CHECK: ttpg.async_tma_store_wait {pendings = 0 : i32}
+    // CHECK-NEXT: ttg.local_dealloc
+    tt.return
+  }
+}

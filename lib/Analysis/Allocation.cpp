@@ -7,6 +7,7 @@
 
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Support/LLVM.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Alias.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -135,7 +136,7 @@ unsigned defaultAllocationAnalysisScratchSizeFn(Operation *op) {
     auto elemTy = getElementTypeOrSelf(getPointeeType(value.getType()));
     return elems * std::max<int>(8, elemTy.getIntOrFloatBitWidth()) / 8;
   }
-  if (isa<ttng::TensormapCreateOp>(op)) {
+  if (isa<ttng::TensormapCreateOp, ppu_gpu::TensormapCreateOp>(op)) {
     constexpr int32_t kTMASize = 128;
     return kTMASize;
   }
@@ -263,15 +264,14 @@ private:
         Operation *user = use.getOwner();
         if (auto localLoad = dyn_cast<triton::gpu::LocalLoadOp>(user)) {
           auto dstTy = localLoad.getType();
-          auto dotEnc =
-              dyn_cast<triton::gpu::DotOperandEncodingAttr>(dstTy.getEncoding());
+          auto dotEnc = dyn_cast<triton::gpu::DotOperandEncodingAttr>(
+              dstTy.getEncoding());
           if (!dotEnc)
             continue;
-          auto mmaEnc = dyn_cast<triton::gpu::PPUMmaEncodingAttr>(
-              dotEnc.getParent());
-          auto sharedEnc =
-              dyn_cast<triton::gpu::PPUAIUSharedEncodingAttr>(
-                  localLoad.getSrc().getType().getEncoding());
+          auto mmaEnc =
+              dyn_cast<triton::gpu::PPUMmaEncodingAttr>(dotEnc.getParent());
+          auto sharedEnc = dyn_cast<triton::gpu::PPUAIUSharedEncodingAttr>(
+              localLoad.getSrc().getType().getEncoding());
           if (sharedEnc && sharedEnc.isPPU0010() && mmaEnc &&
               mmaEnc.isPPU0010() && mmaEnc.getInstrShape().size() >= 2 &&
               mmaEnc.getInstrShape()[mmaEnc.getInstrShape().size() - 2] == 8 &&
@@ -287,7 +287,8 @@ private:
                llvm::enumerate(branch->getSuccessors())) {
             SuccessorOperands successorOperands =
                 branch.getSuccessorOperands(successorIndex);
-            unsigned producedCount = successorOperands.getProducedOperandCount();
+            unsigned producedCount =
+                successorOperands.getProducedOperandCount();
             for (auto [operandIndex, operand] :
                  llvm::enumerate(successorOperands.getForwardedOperands())) {
               if (operand == currentValue)

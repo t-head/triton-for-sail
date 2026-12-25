@@ -34,6 +34,8 @@ namespace mlir {
 #define GEN_PASS_DECL
 #include "TritonPPUGPUTransforms/Passes.h.inc"
 
+void registerConSanPPUHooks();
+
 /// Generate the code for registering passes.
 #define GEN_PASS_REGISTRATION
 #include "TritonPPUGPUTransforms/Passes.h.inc"

@@ -21,10 +21,10 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "Dialect/PPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TargetInfo.h"
+#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "Utility.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
@@ -134,18 +134,29 @@ LogicalResult lowerPPULdMatrix(
   bool isPPU0010 = false;
   bool isPPU0015 = false;
   bool useM8MMA = false;
+  bool useN8MMA = false;
+  bool isPPU0017 = false;
+  bool isPPU0017Wgmma = false;
   auto dotEnc = dyn_cast<DotOperandEncodingAttr>(tensorTy.getEncoding());
   if (dotEnc) {
     auto mmaEncoding =
         dyn_cast<triton::gpu::PPUMmaEncodingAttr>(dotEnc.getParent());
-    if (mmaEncoding && (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015())) {
+    if (mmaEncoding &&
+        (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015() ||
+         mmaEncoding.isPPU0017() || mmaEncoding.isPPU0017Wgmma())) {
       isPPU0010 = mmaEncoding.isPPU0010();
       isPPU0015 = mmaEncoding.isPPU0015();
-      useM8MMA = mmaEncoding.getInstrShape().size() >= 2 &&
-                  mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] == 8;
+      useM8MMA =
+          mmaEncoding.getInstrShape().size() >= 2 &&
+          mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] ==
+              8;
+      isPPU0017 = mmaEncoding.isPPU0017();
+      useN8MMA = isPPU0017 && mmaEncoding.getInstrShape().size() >= 2 &&
+                 mmaEncoding.getInstrShape().back() == 8;
+      isPPU0017Wgmma = mmaEncoding.isPPU0017Wgmma();
     }
   }
-  if (!isPPU0010 && !isPPU0015)
+  if (!isPPU0010 && !isPPU0015 && !isPPU0017)
     return failure();
 
   auto rank = tensorTy.getRank();
@@ -172,9 +183,14 @@ LogicalResult lowerPPULdMatrix(
       return failure();
   }
 
+  if (useN8MMA && dotEnc.getOpIdx() == 1 && shape[kOrder] < 16 * 16 / bitwidth)
+    return failure();
+
   assert(llvmOpCount == nullptr && "NYI");
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   auto *ctx = tensorTy.getContext();
+  [[maybe_unused]] auto regL =
+      toLinearLayout(tensorTy.getShape(), tensorTy.getEncoding());
   auto memL = toLinearLayout(memDescType.getShape(), memDescType.getEncoding());
   auto cvt = minimalCvtLayout(memDescType, tensorTy);
 
@@ -196,8 +212,8 @@ LogicalResult lowerPPULdMatrix(
       (transpose && bitwidth != 16 && bitwidth != 8))
     return failure();
 
-  bool Opb8bLdmatrix =
-      isPPU0010 && !useM8MMA && bitwidth == 8 && dotEnc.getOpIdx() == 1 && transpose;
+  bool Opb8bLdmatrix = isPPU0010 && !useM8MMA && bitwidth == 8 &&
+                       dotEnc.getOpIdx() == 1 && transpose;
   if (bitwidth == 8 && transpose && !Opb8bLdmatrix)
     return failure();
 
@@ -206,6 +222,10 @@ LogicalResult lowerPPULdMatrix(
     return failure();
 
   auto srcVals = SmallVector<Value>{};
+
+  // Upstream strips the broadcast registers from cvt here. We do it on srcVals
+  // at the end instead, so the tiling loop below keeps indexing cvt's full
+  // register range and its ppu.ldmatrix vectorisation choices are unaffected.
 
   std::optional<ColumnAction> maybePermutation;
   LinearLayout tile;
@@ -299,16 +319,20 @@ LogicalResult lowerPPULdMatrix(
   // Elements per op
   auto nVecs = 1 << vec;
   bool useLDmatx2 = false;
-  if (useM8MMA) {
+  if (useM8MMA || useN8MMA) {
     const int vecElems =
         std::min(regToSharedLayout.getNumConsecutiveInOut(),
                  maxVecElems.value_or(std::numeric_limits<int>::max()));
     auto vecTy = vec_ty(llvmElemTy, vecElems);
     auto numElems = vecTy.getNumElements();
     auto numElemsI32 = numElems * bitwidth / 32;
-    useLDmatx2 = numElemsI32 == 2; // use ppu.ldmatrix.x2 for PPUv1m8
+    // use ppu.ldmatrix.x2 for PPUv1m8 and the narrow N8 B tile
+    useLDmatx2 = numElemsI32 == 2;
   }
-  if ((useM8MMA && useLDmatx2) || (isPPU0010 && !useM8MMA && Opb8bLdmatrix))
+  if (useN8MMA && dotEnc.getOpIdx() == 1 && shape[kOrder] < 32 * 16 / bitwidth)
+    useLDmatx2 = true;
+  if (((useM8MMA || useN8MMA) && useLDmatx2) ||
+      (isPPU0010 && !useM8MMA && Opb8bLdmatrix))
     nVecs = 2;
   auto elemsPerVec = 32 / bitwidth;
   auto step = nVecs * elemsPerVec;
@@ -325,15 +349,27 @@ LogicalResult lowerPPULdMatrix(
     auto ldmatrixOp = triton::ppugpu::PPULoadMatrixOp::create(
         rewriter, loc, matTy, vecAddr,
         /*needTrans=*/transpose, Opb8bLdmatrix);
-    if (isPPU0015)
-      ldmatrixOp->setAttr("is_0015", rewriter.getUnitAttr());
+    // v1.5 and later load transposed four-vector operands with the x4 form
+    // instead of the legacy m16n16.x1.trans instruction.
+    if (isPPU0015 || isPPU0017 || isPPU0017Wgmma)
+      ldmatrixOp->setAttr("is_gte_0015", rewriter.getUnitAttr());
+    if (useN8MMA)
+      ldmatrixOp->setAttr("is_n8_mma", rewriter.getUnitAttr());
     Value res = ldmatrixOp.getResult();
 
     // Extract result into srcVals
     bool needExchange = false;
-    if (isPPU0015 && dotEnc && dotEnc.getOpIdx() == 1) {
+    if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc &&
+        dotEnc.getOpIdx() == 1) {
       needExchange = true;
     }
+    // The exchange reorders the four sub-matrices of an x4 load; the x2 form
+    // returns its two sub-matrices already in layout order.
+    if (nVecs != 4)
+      needExchange = false;
+    if (useN8MMA)
+      needExchange = false;
+
     if (needExchange) {
       auto resultType = cast<LLVM::LLVMStructType>(res.getType());
       assert(resultType.getBody().size() == 4 && "Unexpected vector size");
@@ -361,8 +397,20 @@ LogicalResult lowerPPULdMatrix(
     }
   }
 
-  auto structTy = LLVM::LLVMStructType::getLiteral(
-      ctx, SmallVector<Type>(srcVals.size(), llvmElemTy));
+  // for-sail base 的 TypeConverter 采用 getTotalElemsPerThread 语义,转换出的
+  // result struct 本身即为 total-sized(保留 broadcast 寄存器)。上面的 tiling
+  // 每个 register slot 产生一个值,恰好也是 total element count,二者天然一致。
+  // theirs base 用 getUniqueElemsPerThread 得到 unique-sized struct,才需要
+  // actionRemoveBroadcastedRegs 去掉 broadcast 寄存器;此处保持 for-sail 的
+  // total 语义,不做缩减。
+
+  // The type converter owns the result struct's shape. Packing against a
+  // locally derived length would survive as an unrealized_conversion_cast and
+  // only fail later during LLVM translation.
+  auto structTy = typeConverter->convertType(tensorTy);
+  assert(cast<LLVM::LLVMStructType>(structTy).getBody().size() ==
+             srcVals.size() &&
+         "ldmatrix element count must match the converted struct size");
   src = packLLElements(loc, typeConverter, srcVals, rewriter, structTy);
   return success();
 }
@@ -420,6 +468,10 @@ public:
     // Try to lower to ldmatrix
     auto *typeConverter = getTypeConverter();
     llvm::SmallVector<Value> values;
+    // The for-sail TypeConverter uses getTotalElemsPerThread semantics, so the
+    // full (total) regLayout must be passed in; lowerLdStMatrix expands between
+    // the unique load and the total result internally via
+    // actionRemoveBroadcastedRegs + broadcastAs.
     auto regLayout = toLinearLayout(dstTy);
     auto result =
         lowerLdStMatrix(op.getLoc(), regLayout, memDescType, values, smemObj,
@@ -502,7 +554,6 @@ public:
                                 triton::gpu::LocalLoadOpAdaptor adaptor,
                                 const LLVMTypeConverter *typeConverter,
                                 ConversionPatternRewriter &rewriter) const {
-    auto ctx = rewriter.getContext();
     auto loc = op.getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     auto src = op.getSrc();
@@ -519,7 +570,8 @@ public:
     if (auto sharedEnc = cast<PPUAIUSharedEncodingAttr>(srcTy.getEncoding())) {
       auto aiuLoad = sharedEnc.getAIUStrategy();
       auto instrShape = mmaEncoding.getInstrShape();
-      bool isM8MMA = instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
+      bool isM8MMA =
+          instrShape.size() >= 2 && instrShape[instrShape.size() - 2] == 8;
       if (mmaEncoding.isPPU0010() && !isM8MMA) {
         res = SharedToDotOperandPPUAIUV1::convertLayout(
             dotEnc.getOpIdx(), rewriter, loc, src, dotEnc, smemObj,
@@ -552,8 +604,19 @@ public:
         elems.push_back(b.extract_element(llvmElemTy, vec, b.i32_val(i)));
     }
 
-    auto structTy = LLVM::LLVMStructType::getLiteral(
-        ctx, SmallVector<Type>(elems.size(), llvmElemTy));
+    // for-sail base 的 TypeConverter 采用 getTotalElemsPerThread 语义,转换出的
+    // dotOperand struct 本身即为 total-sized。上面的 AIU tiling 产生的也是
+    // total element count,二者天然一致;theirs base 用 unique-sized struct 才
+    // 需要 actionRemoveBroadcastedRegs 缩减,此处保持 for-sail total
+    // 语义不缩减。
+
+    // The type converter owns the result struct's shape. Packing against a
+    // locally derived length would survive as an unrealized_conversion_cast and
+    // only fail later during LLVM translation.
+    auto structTy = typeConverter->convertType(dstTy);
+    assert(cast<LLVM::LLVMStructType>(structTy).getBody().size() ==
+               elems.size() &&
+           "dotOperand element count must match the converted struct size");
     auto ret = packLLElements(loc, typeConverter, elems, rewriter, structTy);
     rewriter.replaceOp(op, ret);
     return success();
@@ -584,6 +647,8 @@ struct LocalAllocOpConversion
     auto smemObj = SharedMemoryObject(
         smemBase, llvmElemTy, memDescType.getRank(), op.getLoc(), rewriter);
 
+    // for-sail total semantics: pass the full regLayout; lowerLdStMatrix
+    // reduces the stored total vals with removeBroadcast internally.
     auto regLayout = toLinearLayout(regTy);
     auto values = unpackLLElements(op.getLoc(), adaptor.getSrc(), rewriter);
     auto result =
@@ -620,6 +685,8 @@ struct LocalStoreOpConversion
     SharedMemoryObject smemObj = LLVM::getSharedMemoryObjectFromStruct(
         op.getLoc(), adaptor.getDst(), llvmElemTy, rewriter);
 
+    // for-sail total semantics: pass the full regLayout; lowerLdStMatrix
+    // reduces the stored total vals with removeBroadcast internally.
     auto regLayout = toLinearLayout(srcTy);
     auto values = unpackLLElements(op.getLoc(), adaptor.getSrc(), rewriter);
     auto result =
@@ -642,9 +709,6 @@ static LogicalResult getSharedAtomicOpcode(RMWOp rmwOp, Type valueElemTy,
                                            std::string &opStr,
                                            std::string &tyStr) {
   unsigned bits = valueElemTy.getIntOrFloatBitWidth();
-  // The PPU ISA only supports 16-bit shared atomics for floating-point add.
-  if (bits == 16 && rmwOp != RMWOp::FADD)
-    return failure();
   std::string sBits = std::to_string(bits);
   switch (rmwOp) {
   case RMWOp::AND:
@@ -694,8 +758,18 @@ static LogicalResult getSharedAtomicOpcode(RMWOp rmwOp, Type valueElemTy,
   }
 }
 
-// Emit a single shared-memory atomic RMW. Uses ppu.red when the old value is
-// unused and ppu.atom otherwise.
+// Emit a single shared-memory atomic RMW. Uses ppu.red (no result) when the old
+// value is unused, otherwise ppu.atom.
+//
+// Float `add` cannot work on this SDK by any route. All three of these were
+// measured, and all three end in a call to __ppupriv_tsm_cas_b32_rtn, which no
+// PPU device library defines ("hglld: error: undefined symbol"):
+//   - ppu.atom.shared.cta.add.f32          (this TIX form)
+//   - atom.shared.cta.relaxed.add.f32      (PTX form)
+//   - atomicrmw fadd ... addrspace(3)      (LLVM-IR native)
+// PPU has no shared-memory CAS instruction either, so there is nothing to
+// hand-roll a CAS loop out of. Integer and bitwise ops map to real instructions
+// and do work.
 static FailureOr<Value> emitSharedAtomicRMW(ConversionPatternRewriter &rewriter,
                                             Location loc, Type valueElemTy,
                                             Value ptr, Value value, RMWOp rmwOp,
@@ -724,13 +798,12 @@ static FailureOr<Value> emitSharedAtomicRMW(ConversionPatternRewriter &rewriter,
 
   TIXBuilder tixBuilder;
   // Suffix order matches PPU's own global atomic RMW
-  // (ppu.atom.global.<scope>.<sem>.<op>.<ty>, LoadStoreOpToLLVM.cpp) and
-  // NVIDIA's PTX builder. The op carries no sem attribute; upstream hardcodes
+  // (ppu.atom.global.<scope>.<sem>.<op>.<ty>, LoadStoreOpToLLVM.cpp).
+  // The op carries no sem attribute; upstream hardcodes
   // relaxed for shared scatter atomics, and omitting it would leave the
   // ordering unstated rather than relaxed.
   const char *semStr = "relaxed";
   // PTX has no red.exch, so an unused-result exchange still has to use atom.
-  // NVIDIA gets the same effect by trying red and falling back on failure.
   if (!returnOld && rmwOp != RMWOp::XCHG) {
     // Shared-memory addresses use "r" (32-bit), unlike global atomics' "l".
     auto *ptrOpr = tixBuilder.newAddrOperand(ptr, "r");
@@ -738,8 +811,7 @@ static FailureOr<Value> emitSharedAtomicRMW(ConversionPatternRewriter &rewriter,
     auto &red = *tixBuilder.create("ppu.red");
     red.shared().o("cta").o(semStr).o(opStr).o(tyStr);
     red(ptrOpr, valOpr).maybePredicate(pred);
-    return tixBuilder.launch(rewriter, loc,
-                             void_ty(rewriter.getContext()));
+    return tixBuilder.launch(rewriter, loc, void_ty(rewriter.getContext()));
   }
 
   // The output operand must be created before the inputs: inline asm requires
@@ -760,7 +832,7 @@ struct LocalAtomicScatterRMWOpConversion
                                     const ppu::TargetInfo &targetInfo,
                                     PatternBenefit benefit = 1)
       : ConvertOpToLLVMPattern<triton::gpu::LocalAtomicScatterRMWOp>(converter,
-                                                                    benefit),
+                                                                     benefit),
         targetInfo(targetInfo) {}
 
   LogicalResult
@@ -802,8 +874,6 @@ struct LocalAtomicScatterRMWOpConversion
       return success();
     }
 
-    if (!info.removeBroadcast.isIdentity())
-      results = broadcastAs(results, info.regLayout);
     finalizeTensorAtomicResults(op, info.valuesTy, rewriter, results,
                                 info.llvmElemTy, b, info.threadPred, targetInfo,
                                 getTypeConverter());

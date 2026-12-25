@@ -131,17 +131,15 @@ from triton._internal_testing import is_ppu
 def is_cuda():
     return triton.runtime.driver.active.get_current_target().backend == "cuda"
 
+
 def is_hip_cdna4():
     target = triton.runtime.driver.active.get_current_target()
     return target is not None and target.backend == 'hip' and target.arch == 'gfx950'
 
 
 def supports_block_scaling():
-    return (
-        (is_cuda() and torch.cuda.get_device_capability()[0] in [10, 11])
-        or is_hip_cdna4()
-        or (is_ppu() and torch.cuda.get_device_capability() == (8, 9))
-    )
+    return ((is_cuda() and torch.cuda.get_device_capability()[0] in [10, 11]) or is_hip_cdna4()
+            or (is_ppu() and torch.cuda.get_device_capability() == (8, 9)))
 
 
 def is_rubin():
