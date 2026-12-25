@@ -1678,6 +1678,18 @@ static Value rewriteChainToEncoding(Value v, Attribute enc, OpBuilder &b,
     cache[v] = v;
     return v;
   }
+  // A constant carries its value in a typed attribute; cloning it and only
+  // retyping the result leaves the attribute's encoding stale and fails the
+  // arith.constant value/result type verifier. Rebuild the attribute with the
+  // target encoding (same shape/element type) so value and result agree.
+  if (auto constOp = dyn_cast<arith::ConstantOp>(def)) {
+    auto newTy = ty.cloneWithEncoding(enc);
+    auto newAttr = cast<DenseElementsAttr>(constOp.getValue()).reshape(newTy);
+    Value newConst =
+        b.create<arith::ConstantOp>(constOp.getLoc(), newTy, newAttr);
+    cache[v] = newConst;
+    return newConst;
+  }
   SmallVector<Value> newOperands;
   for (Value orig : def->getOperands())
     newOperands.push_back(rewriteChainToEncoding(orig, enc, b, cache));
