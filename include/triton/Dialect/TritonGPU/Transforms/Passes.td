@@ -11,7 +11,8 @@ def TritonGPUPipeline : Pass<"tritongpu-pipeline", "mlir::ModuleOp"> {
     This may convert some load into asynchronous loads, and multi-buffer the data.
   }];
 
-  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+  let dependentDialects = ["mlir::triton::ppu_gpu::TritonPPUGPUDialect",
+"mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
                            "mlir::scf::SCFDialect",
                            "mlir::arith::ArithDialect"];
@@ -74,7 +75,8 @@ def TritonGPUTestPipelineLowerLoop : Pass<"tritongpu-test-pipeline-lower-loop", 
     This is a test pass that tests `lowerLoop` method of `TritonGPUPipeline`.
   }];
 
-  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+  let dependentDialects = ["mlir::triton::ppu_gpu::TritonPPUGPUDialect",
+"mlir::triton::gpu::TritonGPUDialect",
                            "mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect",
                            "mlir::scf::SCFDialect",
                            "mlir::arith::ArithDialect"];

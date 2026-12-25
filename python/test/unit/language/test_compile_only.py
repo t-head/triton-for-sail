@@ -188,8 +188,8 @@ def test_maxnreg_instrumentation_mode(instrumentation_mode, monkeypatch):
 
 
 def test_compile_only_expect_zero() -> None:
-    if is_ppu() and torch.cuda.get_device_capability(0) < (9, 0):
-        pytest.skip("PPU 1.0/1.5 toolchain cannot compile sm100 targets")
+    if is_ppu():
+        pytest.skip("PPU backend cannot compile sm100 (capability 100) targets")
 
     @triton.jit
     def expect_zero_kernel(x_ptr, out_ptr, BLOCK_SIZE: tl.constexpr):

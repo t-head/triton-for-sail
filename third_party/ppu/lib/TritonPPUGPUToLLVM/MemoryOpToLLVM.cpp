@@ -134,18 +134,29 @@ LogicalResult lowerPPULdMatrix(
   bool isPPU0010 = false;
   bool isPPU0015 = false;
   bool useM8MMA = false;
+  bool useN8MMA = false;
+  bool isPPU0017 = false;
+  bool isPPU0017Wgmma = false;
   auto dotEnc = dyn_cast<DotOperandEncodingAttr>(tensorTy.getEncoding());
   if (dotEnc) {
     auto mmaEncoding =
         dyn_cast<triton::gpu::PPUMmaEncodingAttr>(dotEnc.getParent());
-    if (mmaEncoding && (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015())) {
+    if (mmaEncoding &&
+        (mmaEncoding.isPPU0010() || mmaEncoding.isPPU0015() ||
+         mmaEncoding.isPPU0017() || mmaEncoding.isPPU0017Wgmma())) {
       isPPU0010 = mmaEncoding.isPPU0010();
       isPPU0015 = mmaEncoding.isPPU0015();
-      useM8MMA = mmaEncoding.getInstrShape().size() >= 2 &&
-                  mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] == 8;
+      useM8MMA =
+          mmaEncoding.getInstrShape().size() >= 2 &&
+          mmaEncoding.getInstrShape()[mmaEncoding.getInstrShape().size() - 2] ==
+              8;
+      isPPU0017 = mmaEncoding.isPPU0017();
+      useN8MMA = isPPU0017 && mmaEncoding.getInstrShape().size() >= 2 &&
+                 mmaEncoding.getInstrShape().back() == 8;
+      isPPU0017Wgmma = mmaEncoding.isPPU0017Wgmma();
     }
   }
-  if (!isPPU0010 && !isPPU0015)
+  if (!isPPU0010 && !isPPU0015 && !isPPU0017)
     return failure();
 
   auto rank = tensorTy.getRank();
@@ -172,9 +183,14 @@ LogicalResult lowerPPULdMatrix(
       return failure();
   }
 
+  if (useN8MMA && dotEnc.getOpIdx() == 1 && shape[kOrder] < 16 * 16 / bitwidth)
+    return failure();
+
   assert(llvmOpCount == nullptr && "NYI");
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   auto *ctx = tensorTy.getContext();
+  [[maybe_unused]] auto regL =
+      toLinearLayout(tensorTy.getShape(), tensorTy.getEncoding());
   auto memL = toLinearLayout(memDescType.getShape(), memDescType.getEncoding());
   auto cvt = minimalCvtLayout(memDescType, tensorTy);
 
@@ -206,6 +222,10 @@ LogicalResult lowerPPULdMatrix(
     return failure();
 
   auto srcVals = SmallVector<Value>{};
+
+  // Upstream strips the broadcast registers from cvt here. We do it on srcVals
+  // at the end instead, so the tiling loop below keeps indexing cvt's full
+  // register range and its ppu.ldmatrix vectorisation choices are unaffected.
 
   std::optional<ColumnAction> maybePermutation;
   LinearLayout tile;
@@ -299,16 +319,20 @@ LogicalResult lowerPPULdMatrix(
   // Elements per op
   auto nVecs = 1 << vec;
   bool useLDmatx2 = false;
-  if (useM8MMA) {
+  if (useM8MMA || useN8MMA) {
     const int vecElems =
         std::min(regToSharedLayout.getNumConsecutiveInOut(),
                  maxVecElems.value_or(std::numeric_limits<int>::max()));
     auto vecTy = vec_ty(llvmElemTy, vecElems);
     auto numElems = vecTy.getNumElements();
     auto numElemsI32 = numElems * bitwidth / 32;
-    useLDmatx2 = numElemsI32 == 2; // use ppu.ldmatrix.x2 for PPUv1m8
+    // use ppu.ldmatrix.x2 for PPUv1m8 and the narrow N8 B tile
+    useLDmatx2 = numElemsI32 == 2;
   }
-  if ((useM8MMA && useLDmatx2) || (isPPU0010 && !useM8MMA && Opb8bLdmatrix))
+  if (useN8MMA && dotEnc.getOpIdx() == 1 && shape[kOrder] < 32 * 16 / bitwidth)
+    useLDmatx2 = true;
+  if (((useM8MMA || useN8MMA) && useLDmatx2) ||
+      (isPPU0010 && !useM8MMA && Opb8bLdmatrix))
     nVecs = 2;
   auto elemsPerVec = 32 / bitwidth;
   auto step = nVecs * elemsPerVec;
@@ -325,15 +349,27 @@ LogicalResult lowerPPULdMatrix(
     auto ldmatrixOp = triton::ppugpu::PPULoadMatrixOp::create(
         rewriter, loc, matTy, vecAddr,
         /*needTrans=*/transpose, Opb8bLdmatrix);
-    if (isPPU0015)
-      ldmatrixOp->setAttr("is_0015", rewriter.getUnitAttr());
+    // v1.5 and later load transposed four-vector operands with the x4 form
+    // instead of the legacy m16n16.x1.trans instruction.
+    if (isPPU0015 || isPPU0017 || isPPU0017Wgmma)
+      ldmatrixOp->setAttr("is_gte_0015", rewriter.getUnitAttr());
+    if (useN8MMA)
+      ldmatrixOp->setAttr("is_n8_mma", rewriter.getUnitAttr());
     Value res = ldmatrixOp.getResult();
 
     // Extract result into srcVals
     bool needExchange = false;
-    if (isPPU0015 && dotEnc && dotEnc.getOpIdx() == 1) {
+    if ((isPPU0015 || isPPU0017 || isPPU0017Wgmma) && dotEnc &&
+        dotEnc.getOpIdx() == 1) {
       needExchange = true;
     }
+    // The exchange reorders the four sub-matrices of an x4 load; the x2 form
+    // returns its two sub-matrices already in layout order.
+    if (nVecs != 4)
+      needExchange = false;
+    if (useN8MMA)
+      needExchange = false;
+
     if (needExchange) {
       auto resultType = cast<LLVM::LLVMStructType>(res.getType());
       assert(resultType.getBody().size() == 4 && "Unexpected vector size");
@@ -723,8 +759,18 @@ static LogicalResult getSharedAtomicOpcode(RMWOp rmwOp, Type valueElemTy,
   }
 }
 
-// Emit a single shared-memory atomic RMW. Uses ppu.red when the old value is
-// unused and ppu.atom otherwise.
+// Emit a single shared-memory atomic RMW. Uses ppu.red (no result) when the old
+// value is unused, otherwise ppu.atom.
+//
+// Float `add` cannot work on this SDK by any route. All three of these were
+// measured, and all three end in a call to __ppupriv_tsm_cas_b32_rtn, which no
+// PPU device library defines ("hglld: error: undefined symbol"):
+//   - ppu.atom.shared.cta.add.f32          (this TIX form)
+//   - atom.shared.cta.relaxed.add.f32      (PTX form)
+//   - atomicrmw fadd ... addrspace(3)      (LLVM-IR native)
+// PPU has no shared-memory CAS instruction either, so there is nothing to
+// hand-roll a CAS loop out of. Integer and bitwise ops map to real instructions
+// and do work.
 static FailureOr<Value> emitSharedAtomicRMW(ConversionPatternRewriter &rewriter,
                                             Location loc, Type valueElemTy,
                                             Value ptr, Value value, RMWOp rmwOp,
@@ -753,13 +799,12 @@ static FailureOr<Value> emitSharedAtomicRMW(ConversionPatternRewriter &rewriter,
 
   TIXBuilder tixBuilder;
   // Suffix order matches PPU's own global atomic RMW
-  // (ppu.atom.global.<scope>.<sem>.<op>.<ty>, LoadStoreOpToLLVM.cpp) and
-  // NVIDIA's PTX builder. The op carries no sem attribute; upstream hardcodes
+  // (ppu.atom.global.<scope>.<sem>.<op>.<ty>, LoadStoreOpToLLVM.cpp).
+  // The op carries no sem attribute; upstream hardcodes
   // relaxed for shared scatter atomics, and omitting it would leave the
   // ordering unstated rather than relaxed.
   const char *semStr = "relaxed";
   // PTX has no red.exch, so an unused-result exchange still has to use atom.
-  // NVIDIA gets the same effect by trying red and falling back on failure.
   if (!returnOld && rmwOp != RMWOp::XCHG) {
     // Shared-memory addresses use "r" (32-bit), unlike global atomics' "l".
     auto *ptrOpr = tixBuilder.newAddrOperand(ptr, "r");
@@ -816,9 +861,8 @@ struct LocalAtomicScatterRMWOpConversion
          llvm::enumerate(llvm::zip(info.addrs, info.values))) {
       auto [addr, value] = addrAndValue;
       // A non-null ctaId means a cluster-scoped shared address. NVIDIA resolves
-      // it via its private mapDShared; PPU has no equivalent, and its compiler
-      // entry rejects num_ctas > 1, so this should be unreachable. Fail rather
-      // than drop the ctaId and address the wrong CTA's shared memory.
+      // it via its private mapDShared; PPU has no equivalent. Fail rather than
+      // drop the ctaId and address the wrong CTA's shared memory.
       if (addr.ctaId)
         return failure();
       Value pred =

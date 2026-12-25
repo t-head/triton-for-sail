@@ -5,10 +5,20 @@ import re
 import triton
 import triton.language as tl
 
-from triton._internal_testing import is_compile_warmup, is_hip, is_hopper, is_blackwell
+from triton._internal_testing import is_compile_warmup, is_hip, is_hopper, is_blackwell, is_ppu
 from triton.tools.tensor_descriptor import TensorDescriptor
 
 pytestmark = pytest.mark.enable_warmup(min_capability=9)
+
+acblas = None
+if is_ppu() and torch.cuda.is_available() and torch.cuda.get_device_capability()[0] in [9, 10, 11]:
+    from triton._C.libtriton import ppu
+    acblas_workspace = torch.empty(32 * 1024 * 1024, device="cuda", dtype=torch.uint8)
+    acblas = ppu.acblas.AcblasLt(acblas_workspace)
+
+
+def is_ppu17():
+    return is_ppu() and torch.cuda.get_device_capability()[0] == 9
 
 
 def is_hopper_or_blackwell():
@@ -26,7 +36,7 @@ def _assert_clc_ws_ir(compiled):
 
 
 @pytest.mark.skipif(is_hip(), reason="warp specialization is not supported on hip devices")
-@pytest.mark.skipif(not is_hopper_or_blackwell(), reason="Requires Hopper or Blackwell")
+@pytest.mark.skipif(not is_hopper_or_blackwell() and not is_ppu17(), reason="Requires Hopper, Blackwell, or PPU0017")
 @pytest.mark.disable_warmup(reason="compiles an explicit IR fixture rather than a JIT launch")
 def test_warp_specialize_basic_ir(tmp_path: pathlib.Path):
     ir = """
@@ -131,7 +141,7 @@ def test_warp_specialize_tmem_ir(tmp_path: pathlib.Path):
 
 
 @pytest.mark.skipif(is_hip(), reason="warp specialization is not supported on hip devices")
-@pytest.mark.skipif(not is_hopper_or_blackwell(), reason="Requires Hopper or Blackwell")
+@pytest.mark.skipif(not is_hopper_or_blackwell() and not is_ppu17(), reason="Requires Hopper, Blackwell, or PPU0017")
 @pytest.mark.disable_warmup(reason="compiles an explicit IR fixture rather than a JIT launch")
 def test_warpgroup_reduction(tmp_path: pathlib.Path):
 
@@ -276,10 +286,10 @@ def exceeds_smem_capacity(num_stages, BLOCK_M, BLOCK_N, BLOCK_K, use_fp8):
 @pytest.mark.parametrize("a_use_tma", [False, True])
 @pytest.mark.parametrize("b_use_tma", [False, True])
 @pytest.mark.skipif(is_hip(), reason="warp specialization is not supported on hip devices")
-@pytest.mark.skipif(not is_hopper_or_blackwell(), reason="Requires Hopper or Blackwell")
+@pytest.mark.skipif(not is_hopper_or_blackwell() and not is_ppu17(), reason="Requires Hopper or Blackwell")
 def test_warp_specialize_tma_matmul(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages, num_warps, use_fp8,
                                     a_use_tma, b_use_tma):
-    if is_hopper() and not (a_use_tma and b_use_tma):
+    if (is_hopper() or is_ppu17()) and not (a_use_tma and b_use_tma):
         pytest.skip("Hopper warp specialization requires all TMA loads")
     if is_blackwell() and not a_use_tma and not b_use_tma:
         pytest.skip("Blackwell warp specialization requires at least one TMA load")
@@ -310,22 +320,145 @@ def test_warp_specialize_tma_matmul(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_S
         return
 
     ref_out = torch.empty((M, N), dtype=dtype, device=device)
-    triton.testing.cublas().matmul(A, B, ref_out)
+    if is_ppu():
+        acblas.matmul(A, B, ref_out)
+    else:
+        triton.testing.cublas().matmul(A, B, ref_out)
     torch.testing.assert_close(ref_out.to(torch.float16), C.to(torch.float16), atol=0.03, rtol=0.03)
 
     ttgir = kernel.asm["ttgir"]
     if is_blackwell():
         assert "ttng.tc_gen5_mma" in ttgir
+    elif is_ppu17():
+        assert "ttpg.warp_group_dot" in ttgir
+        assert "ttpg.async_tma_copy_global_to_local" in ttgir
     else:
         assert "ttng.warp_group_dot" in ttgir
     if a_use_tma or b_use_tma:
-        assert "ttng.async_tma_copy_global_to_local" in ttgir
+        tma_prefix = "ttpg" if is_ppu17() else "ttng"
+        assert f"{tma_prefix}.async_tma_copy_global_to_local" in ttgir
     if (not a_use_tma or not b_use_tma) and num_stages > 1:
         assert "ttg.async_copy_global_to_local" in ttgir
-    if is_hopper() and (num_warps == 8 or num_stages <= 1):
+    if (is_hopper() and (num_warps == 8 or num_stages <= 1)) or (is_ppu17() and (num_warps == 8 or num_stages <= 1)):
         assert "ttg.warp_specialize" not in ttgir
     else:
         assert "ttg.warp_specialize" in ttgir
+        if is_ppu17():
+            assert "ttpg.inval_barrier" in ttgir
+
+
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+def test_warp_specialize_tma_matmul_retry_restores_ir():
+    M, N, K = 64, 128, 64
+    A = torch.randn((M, K), dtype=torch.float16, device="cuda")
+    B = torch.randn((N, K), dtype=torch.float16, device="cuda")
+    C = torch.empty((M, N), dtype=torch.float16, device="cuda")
+
+    triton.set_allocator(lambda size, align, stream: torch.empty(size, dtype=torch.int8, device="cuda"))
+    kernel = matmul_tma_ws_kernel[(1, )](A, B, C, *A.stride(), *B.stride(), *C.stride(), M, N, K, 2, 64, 128, 64, 8,
+                                         num_warps=4, USE_FP8=False, A_USE_TMA=True, B_USE_TMA=True)
+    ttgir = kernel.asm["ttgir"]
+    assert "ttg.warp_specialize" in ttgir
+    assert ttgir.count("partition0(") == 1
+    assert "partition1(" not in ttgir
+    assert "async_task_id = array<i32: 2>" not in ttgir
+    assert ttgir.count("ttpg.warp_group_dot ") == 1
+
+    ref_out = torch.empty((M, N), dtype=torch.float16, device="cuda")
+    acblas.matmul(A, B, ref_out)
+    torch.testing.assert_close(ref_out, C, atol=0.03, rtol=0.03)
+
+
+@triton.jit
+def matmul_pointer_ws_kernel(a_ptr, b_ptr, c_ptr):
+    offs_m = tl.arange(0, 128)
+    offs_n = tl.arange(0, 128)
+    offs_k = tl.arange(0, 64)
+    accumulator = tl.zeros((128, 128), dtype=tl.float32)
+    for k in tl.range(0, 2, warp_specialize=True, num_stages=2):
+        a = tl.load(a_ptr + offs_m[:, None] * 128 + k * 64 + offs_k[None, :])
+        b = tl.load(b_ptr + offs_n[:, None] * 128 + k * 64 + offs_k[None, :])
+        accumulator = tl.dot(a, b.T, accumulator)
+    tl.store(c_ptr + offs_m[:, None] * 128 + offs_n[None, :], accumulator.to(tl.float16))
+
+
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+def test_warp_specialize_pointer_load_fallback():
+    A = torch.randn((128, 128), dtype=torch.float16, device="cuda")
+    B = torch.randn((128, 128), dtype=torch.float16, device="cuda")
+    C = torch.empty((128, 128), dtype=torch.float16, device="cuda")
+
+    kernel = matmul_pointer_ws_kernel[(1, )](A, B, C, num_warps=4)
+    assert "ttg.warp_specialize" not in kernel.asm["ttgir"]
+
+    ref_out = torch.empty((128, 128), dtype=torch.float16, device="cuda")
+    acblas.matmul(A, B, ref_out)
+    torch.testing.assert_close(ref_out, C, atol=0.03, rtol=0.03)
+
+
+@triton.jit
+def matmul_mixed_ws_kernel(a_ptr, b_ptr, c_ptr):
+    offs_m = tl.arange(0, 128)
+    offs_n = tl.arange(0, 128)
+    offs_k = tl.arange(0, 64)
+    a_desc = tl.make_tensor_descriptor(a_ptr, shape=[128, 128], strides=[128, 1], block_shape=[128, 64])
+    accumulator = tl.zeros((128, 128), dtype=tl.float32)
+    for k in tl.range(0, 2, warp_specialize=True, num_stages=2):
+        a = a_desc.load((0, k * 64))
+        b = tl.load(b_ptr + offs_n[:, None] * 128 + k * 64 + offs_k[None, :])
+        accumulator = tl.dot(a, b.T, accumulator)
+    tl.store(c_ptr + offs_m[:, None] * 128 + offs_n[None, :], accumulator.to(tl.float16))
+
+
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+def test_warp_specialize_mixed_load_fallback():
+    A = torch.randn((128, 128), dtype=torch.float16, device="cuda")
+    B = torch.randn((128, 128), dtype=torch.float16, device="cuda")
+    C = torch.empty((128, 128), dtype=torch.float16, device="cuda")
+
+    def alloc_fn(size, align, stream):
+        return torch.empty(size, dtype=torch.int8, device="cuda")
+
+    triton.set_allocator(alloc_fn)
+    kernel = matmul_mixed_ws_kernel[(1, )](A, B, C, num_warps=4)
+    assert "ttg.warp_specialize" not in kernel.asm["ttgir"]
+
+    ref_out = torch.empty((128, 128), dtype=torch.float16, device="cuda")
+    acblas.matmul(A, B, ref_out)
+    torch.testing.assert_close(ref_out, C, atol=0.03, rtol=0.03)
+
+
+@triton.jit
+def pointer_load_fallback_kernel(x_ptr, out_ptr, MODE: tl.constexpr):
+    offs = tl.arange(0, 128)
+    acc = tl.zeros((128, ), dtype=tl.float32)
+    for k in tl.range(0, 2, warp_specialize=True, num_stages=2):
+        if MODE == 0:
+            x = tl.load(x_ptr + k * 256 + offs, mask=offs < 64, other=1.0)
+        elif MODE == 1:
+            x = tl.load(x_ptr + k * 256 + offs, volatile=True)
+        else:
+            x = tl.load(x_ptr + k * 256 + offs * 2)
+        acc += x
+    tl.store(out_ptr + offs, acc)
+
+
+@pytest.mark.skipif(not is_ppu17(), reason="Requires PPU0017")
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_warp_specialize_pointer_load_edge_case_fallback(mode):
+    x = torch.randn((2, 256), dtype=torch.float16, device="cuda")
+    out = torch.empty((128, ), dtype=torch.float32, device="cuda")
+    kernel = pointer_load_fallback_kernel[(1, )](x, out, mode, num_warps=4)
+    assert "ttg.warp_specialize" not in kernel.asm["ttgir"]
+
+    if mode == 0:
+        ref = x[:, :128].float().sum(dim=0)
+        ref[64:] = 2.0
+    elif mode == 1:
+        ref = x[:, :128].float().sum(dim=0)
+    else:
+        ref = x[:, :256:2].float().sum(dim=0)
+    torch.testing.assert_close(out, ref)
 
 
 @pytest.mark.parametrize("M,N,K", [(512, 512, 192), (4096, 2048, 512), (2048, 2048, 64)])
@@ -446,10 +579,10 @@ def matmul_tma_persistent_ws_kernel(  #
 @pytest.mark.parametrize("a_use_tma", [False, True])
 @pytest.mark.parametrize("b_use_tma", [False, True])
 @pytest.mark.skipif(is_hip(), reason="warp specialization is not supported on hip devices")
-@pytest.mark.skipif(not is_hopper_or_blackwell(), reason="Requires Hopper or Blackwell")
+@pytest.mark.skipif(not is_hopper_or_blackwell() and not is_ppu17(), reason="Requires Hopper or Blackwell")
 def test_warp_specialize_tma_matmul_persistent(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, num_stages, num_warps,
                                                use_fp8, flatten, a_use_tma, b_use_tma):
-    if is_hopper() and not (a_use_tma and b_use_tma):
+    if (is_hopper() or is_ppu17()) and not (a_use_tma and b_use_tma):
         pytest.skip("Hopper warp specialization requires all TMA loads")
     if exceeds_smem_capacity(num_stages, BLOCK_SIZE_M, BLOCK_SIZE_N, BLOCK_SIZE_K, use_fp8):
         pytest.skip("uses too much shared memory")
@@ -484,19 +617,28 @@ def test_warp_specialize_tma_matmul_persistent(M, N, K, BLOCK_SIZE_M, BLOCK_SIZE
     ttgir = kernel.asm["ttgir"]
     if is_blackwell():
         assert "ttng.tc_gen5_mma" in ttgir
+    elif is_ppu17():
+        assert "ttpg.warp_group_dot" in ttgir
+        assert "ttpg.async_tma_copy_global_to_local" in ttgir
     else:
         assert "ttng.warp_group_dot" in ttgir
     if a_use_tma or b_use_tma:
-        assert "ttng.async_tma_copy_global_to_local" in ttgir
+        tma_prefix = "ttpg" if is_ppu17() else "ttng"
+        assert f"{tma_prefix}.async_tma_copy_global_to_local" in ttgir
     if not a_use_tma or not b_use_tma:
         assert "ttg.async_copy_global_to_local" in ttgir
-    if is_hopper() and num_warps == 8:
+    if (is_hopper() or is_ppu17()) and num_warps == 8:
         assert "ttg.warp_specialize" not in ttgir
     else:
         assert "ttg.warp_specialize" in ttgir
+        if is_ppu17():
+            assert "ttpg.inval_barrier" in ttgir
 
     ref_out = torch.empty((M, N), dtype=dtype, device=device)
-    triton.testing.cublas().matmul(A, B, ref_out)
+    if is_ppu():
+        acblas.matmul(A, B, ref_out)
+    else:
+        triton.testing.cublas().matmul(A, B, ref_out)
     torch.testing.assert_close(ref_out.to(torch.float16), C.to(torch.float16), atol=0.03, rtol=0.03)
 
 

@@ -39,7 +39,10 @@ def _convert_host_descriptor(desc):
 
 def convert_kernel(kernel, kernel_name, tmp_path):
     t = current_target()
-    target = TranslatorTarget(f"sm{t.arch}" if t.backend == "cuda" else t.arch)
+    if is_ppu():
+        target = {80: TranslatorTarget.PPU0010, 89: TranslatorTarget.PPU0015, 90: TranslatorTarget.PPU0017}[t.arch]
+    else:
+        target = TranslatorTarget(f"sm{t.arch}" if t.backend == "cuda" else t.arch)
 
     converted = convert_triton_to_gluon([kernel], target=target)
 

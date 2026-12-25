@@ -41,7 +41,25 @@
 #define GET_ATTRDEF_CLASSES
 #include "ppu/include/Dialect/TritonPPUGPU/IR/TritonPPUGPUAttrDefs.h.inc"
 
+#include "ppu/include/Dialect/TritonPPUGPU/IR/TritonPPUGPUOpInterfaces.h.inc"
+
 #define GET_OP_CLASSES
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Ops.h.inc"
+
+namespace mlir::triton::ppu_gpu {
+
+// Compact encoding of a CTA multicast group for a given broadcast mask:
+// `fixedBits` selects the CTA-id bits that identify the group leader, and
+// `pattern` is the recipient bitset for leader CTA 0 before shifting to the
+// current group.
+struct TMAMulticastMaskEncoding {
+  uint32_t fixedBits;
+  uint32_t pattern;
+};
+
+TMAMulticastMaskEncoding getTMAMulticastMaskEncoding(int numCTAs,
+                                                     uint16_t broadcastBits);
+
+} // namespace mlir::triton::ppu_gpu
 
 #endif // TRITON_THIRD_PARTY_PPU_INCLUDE_DIALECT_TRITONPPUGPU_IR_DIALECT_H_

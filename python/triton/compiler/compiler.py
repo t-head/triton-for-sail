@@ -43,7 +43,7 @@ def convert_type_repr(x):
     match = re.search(r'!tt\.ptr<([^,]+)', x)
     tma = re.search(r'tt.nv_tma_desc = 1', x)
     if tma is not None:
-        return 'nvTmaDesc'
+        return 'tmaDesc'
     x = re.sub(r' {[^}]+}', '', x)
     if match is not None:
         return '*' + convert_type_repr(match.group(1))
@@ -111,6 +111,7 @@ class IRSource:
             funcOp = self.module.get_function(fn_name)
             func_ty = self.module.get_function_signature(funcOp)
             self.signature = {k: ty for k, ty in enumerate(func_ty)}
+        self.signature = {k: backend.tma_desc_type if ty == "tmaDesc" else ty for k, ty in self.signature.items()}
 
     def hash(self):
         return hashlib.sha256(f"{self.ext}-{self.src}".encode("utf-8")).hexdigest()

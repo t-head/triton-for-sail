@@ -6,9 +6,12 @@ add_triton_library(TritonInstrumentIR
 
   DEPENDS
     TritonInstrumentTableGen
+    TritonPPUGPUTableGen
+    TritonPPUGPUAttrDefsIncGen
 
   LINK_LIBS PUBLIC
     MLIRIR
     TritonIR
     TritonGPUIR
+    TritonPPUGPUIR
 )

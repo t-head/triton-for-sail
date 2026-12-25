@@ -56,7 +56,7 @@ static PyObject *u1_str = nullptr;
 static PyObject *D_str = nullptr;
 static PyObject *constexpr_str = nullptr;
 static PyObject *empty_str = nullptr;
-static PyObject *nvTmaDesc_str = nullptr;
+static PyObject *tmaDesc_str = nullptr;
 
 static PyObject *base_attr = nullptr;
 static PyObject *data_ptr_attr = nullptr;
@@ -127,7 +127,7 @@ void init_interned_strings() {
   D_str = intern_from_string("D");
   constexpr_str = intern_from_string("constexpr");
   empty_str = intern_from_string("");
-  nvTmaDesc_str = intern_from_string("nvTmaDesc");
+  tmaDesc_str = intern_from_string("tmaDesc");
 
   base_attr = intern_from_string("base");
   data_ptr_attr = intern_from_string("data_ptr");

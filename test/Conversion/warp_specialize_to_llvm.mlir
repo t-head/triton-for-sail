@@ -1,5 +1,6 @@
 // RUN: triton-opt %s -split-input-file -mlir-print-local-scope -allow-unregistered-dialect -convert-warp-specialize-to-llvm -canonicalize=region-simplify=disabled | FileCheck %s --check-prefixes=COMMON,CHECK
 // RUN: triton-opt %s -split-input-file -mlir-print-local-scope -allow-unregistered-dialect -triton-amdgpu-convert-warp-specialize-to-llvm=gfx-arch=gfx1250 -canonicalize=region-simplify=disabled | FileCheck %s --check-prefixes=COMMON,AMD
+// RUN: triton-opt %s -split-input-file -mlir-print-local-scope -allow-unregistered-dialect -convert-warp-specialize-to-llvm-ppu -canonicalize=region-simplify=disabled | FileCheck %s --check-prefixes=COMMON,CHECK,PPU
 
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.total-num-warps" = 11 : i32} {
 
@@ -11,31 +12,44 @@ llvm.func @rewrite_barriers() attributes {allocation.offset = 32 : i32} {
   // CHECK-DAG: [[C1:%.*]] = llvm.mlir.constant(1 : i32)
   // CHECK-DAG: [[C2:%.*]] = llvm.mlir.constant(2 : i32)
   // CHECK-DAG: [[C3:%.*]] = llvm.mlir.constant(3 : i32)
+  // CHECK-DAG: [[C4:%.*]] = llvm.mlir.constant(4 : i32)
   // CHECK-DAG: [[C64:%.*]] = llvm.mlir.constant(64 : i32)
   // CHECK-DAG: [[C128:%.*]] = llvm.mlir.constant(128 : i32)
+  // CHECK-DAG: "use.barrier_id"([[C2]]) : (i32) -> ()
+  // CHECK-DAG: "use.barrier_id"([[C3]]) : (i32) -> ()
+  // CHECK-DAG: "use.barrier_id"([[C4]]) : (i32) -> ()
 
-  // CHECK: nvvm.barrier id = [[C2]] number_of_threads = [[C128]]
-  // CHECK: nvvm.barrier id = [[C3]] number_of_threads = [[C64]]
-  // CHECK: bar.warp.sync
+  // CHECK-DAG: nvvm.barrier id = [[C2]] number_of_threads = [[C128]]
+  // CHECK-DAG: nvvm.barrier id = [[C3]] number_of_threads = [[C64]]
+  // CHECK-DAG: bar.warp.sync
 
   // CHECK: bb{{[0-9]+}}:
   // CHECK-NEXT: nvvm.barrier id = [[C0]] number_of_threads = [[C128]]
+  // CHECK: "use.barrier_id"([[C0]]) : (i32) -> ()
   nvvm.barrier
   ttg.warp_specialize() attributes {allocation.offset = 0 : i32, warpGroupStartIds = array<i32: 4, 8, 10>}
   default {
     // CHECK: nvvm.barrier id = [[C0]] number_of_threads = [[C128]]
+    %default_barrier_id = nvg.warp_group_barrier_id
+    "use.barrier_id"(%default_barrier_id) : (i32) -> ()
     nvvm.barrier
     ttg.warp_yield
   }
   partition0() num_warps(4) {
+    %partition0_barrier_id = nvg.warp_group_barrier_id
+    "use.barrier_id"(%partition0_barrier_id) : (i32) -> ()
     nvvm.barrier
     ttg.warp_return
   }
   partition1() num_warps(2) {
+    %partition1_barrier_id = nvg.warp_group_barrier_id
+    "use.barrier_id"(%partition1_barrier_id) : (i32) -> ()
     nvvm.barrier
     ttg.warp_return
   }
   partition2() num_warps(1) {
+    %partition2_barrier_id = nvg.warp_group_barrier_id
+    "use.barrier_id"(%partition2_barrier_id) : (i32) -> ()
     nvvm.barrier
     ttg.warp_return
   } : () -> ()
@@ -1095,6 +1109,20 @@ llvm.func @remat_subgraph(%arg0: i32, %arg1: i32) attributes {allocation.offset 
   llvm.return
 }
 
+}
+
+// -----
+
+module attributes {"ttg.num-warps" = 4 : i32} {
+  // PPU-LABEL: llvm.func @barrier_handle_without_ws
+  llvm.func @barrier_handle_without_ws() {
+    // PPU: [[C0:%.*]] = llvm.mlir.constant(0 : i32)
+    // PPU-NOT: nvg.warp_group_barrier_id
+    // PPU: "use.barrier_id"([[C0]]) : (i32) -> ()
+    %barrier_id = nvg.warp_group_barrier_id
+    "use.barrier_id"(%barrier_id) : (i32) -> ()
+    llvm.return
+  }
 }
 
 // -----

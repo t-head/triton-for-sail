@@ -2,6 +2,7 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Conversion/TritonToTritonGPU/Passes.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -13,6 +14,7 @@ using namespace mlir;
 using namespace triton;
 using namespace triton::gpu;
 namespace ttng = triton::nvidia_gpu;
+namespace ttpg = triton::ppu_gpu;
 
 //===----------------------------------------------------------------------===//
 // relayoutWarps
@@ -202,7 +204,7 @@ static LogicalResult optimizePartitionNumWarps(ModuleAxisInfoAnalysis &axisInfo,
       // Make sure there are enough warps for these ops to execute quickly.
       // TMAStoreLikeOps stay in the main partition, so they should not appear
       // in partition regions here.
-      if (isa<ttng::TMALoadLikeOpInterface>(op))
+      if (isa<ttng::TMALoadLikeOpInterface, ttpg::TMALoadLikeOpInterface>(op))
         *minWarps = 2;
       // TMEM ops require at least 4 warps to be able to read all lanes.
       else if (isa<ttng::TMEMLoadOp, ttng::TMEMStoreOp, ttng::TMEMAllocOp>(op))

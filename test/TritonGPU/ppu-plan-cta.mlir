@@ -1,0 +1,57 @@
+// RUN: triton-opt %s -split-input-file -triton-ppu-gpu-assign-cga-layouts | FileCheck %s
+// RUN: triton-opt %s -split-input-file -triton-ppu-gpu-optimize-cta-locality | FileCheck %s --check-prefix=LOCALITY
+
+#blocked = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0], CGALayout = [[0], [0]]}>
+// CHECK: #[[$REDUCE_LAYOUT:.*]] = #ttg.blocked<{sizePerThread = [4], threadsPerWarp = [32], warpsPerCTA = [4], order = [0], CGALayout = {{\[\[1\], \[2\]\]}}}>
+module attributes {"ttg.num-ctas" = 4 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: tt.func @ppu_reduce_1d_split_ctas
+  // CHECK: "tt.reduce"(%{{.*}}) <{axis = 0 : i32}>
+  // CHECK: tt.reduce.return %{{.*}} : f32
+  // CHECK-NEXT: }) : (tensor<65536xf32, #[[$REDUCE_LAYOUT]]>) -> f32
+  tt.func @ppu_reduce_1d_split_ctas() -> f32 {
+    %cst = arith.constant dense<0.000000e+00> : tensor<65536xf32, #blocked>
+    %red = "tt.reduce"(%cst) <{axis = 0 : i32}> ({
+    ^bb0(%lhs: f32, %rhs: f32):
+      %sum = arith.addf %lhs, %rhs : f32
+      tt.reduce.return %sum : f32
+    }) : (tensor<65536xf32, #blocked>) -> f32
+    tt.return %red : f32
+  }
+}
+
+// -----
+
+#orig = #ttg.blocked<{sizePerThread = [4, 4], threadsPerWarp = [1, 32], warpsPerCTA = [4, 1], order = [1, 0], CGALayout = [[0, 1], [0, 2]]}>
+#planned = #ttg.blocked<{sizePerThread = [4, 4], threadsPerWarp = [2, 16], warpsPerCTA = [4, 1], order = [1, 0], CGALayout = [[0, 1], [1, 0]]}>
+#offsets = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0], CGALayout = [[0], [0]]}>
+#offsets_split = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0], CGALayout = [[1], [2]]}>
+
+// LOCALITY-DAG: #[[$SCATTER_ORIG:.*]] = #ttg.blocked<{sizePerThread = [4, 4], threadsPerWarp = [1, 32], warpsPerCTA = [4, 1], order = [1, 0], CGALayout = {{\[\[0, 1\], \[0, 2\]\]}}}>
+// LOCALITY-DAG: #[[$SCATTER_TARGET:.*]] = #ttg.blocked<{sizePerThread = [4, 4], threadsPerWarp = [2, 16], warpsPerCTA = [4, 1], order = [1, 0], CGALayout = {{\[\[0, 1\], \[1, 0\]\]}}}>
+// LOCALITY-DAG: #[[$SCATTER_CONVERTED:.*]] = #ttg.blocked<{sizePerThread = [4, 4], threadsPerWarp = [1, 32], warpsPerCTA = [4, 1], order = [1, 0], CGALayout = {{\[\[0, 1\], \[1, 0\]\]}}}>
+// LOCALITY-DAG: #[[$SCATTER_OFFSETS:.*]] = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0], CGALayout = {{\[\[0\], \[0\]\]}}}>
+module attributes {"ttg.num-ctas" = 4 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // LOCALITY-LABEL: tt.func @descriptor_scatter_keeps_offsets_layout
+  // LOCALITY: %[[OFFSETS:.*]] = tt.make_range {{.*}} : tensor<128xi32, #[[$SCATTER_OFFSETS]]>
+  // LOCALITY: %[[DATA:.*]] = ttg.convert_layout %arg2 : tensor<128x128xf32, #[[$SCATTER_TARGET]]> -> tensor<128x128xf32, #[[$SCATTER_CONVERTED]]>
+  // LOCALITY: tt.descriptor_scatter %arg0[%[[OFFSETS]], %arg1], %[[DATA]] : !tt.tensordesc<1x128xf32>, tensor<128xi32, #[[$SCATTER_OFFSETS]]>, i32, tensor<128x128xf32, #[[$SCATTER_CONVERTED]]>
+  tt.func @descriptor_scatter_keeps_offsets_layout(%desc: !tt.tensordesc<1x128xf32>, %y: i32, %src: tensor<128x128xf32, #planned>) {
+    %x = tt.make_range {start = 0 : i32, end = 128 : i32} : tensor<128xi32, #offsets>
+    %converted = ttg.convert_layout %src : tensor<128x128xf32, #planned> -> tensor<128x128xf32, #orig>
+    tt.descriptor_scatter %desc[%x, %y], %converted : !tt.tensordesc<1x128xf32>, tensor<128xi32, #offsets>, i32, tensor<128x128xf32, #orig>
+    tt.return
+  }
+
+  // LOCALITY-LABEL: tt.func @descriptor_scatter_does_not_propagate_offsets_layout
+  // LOCALITY: %[[OFFSETS:.*]] = tt.make_range
+  // LOCALITY: %[[CONVERT:.*]] = ttg.convert_layout %[[OFFSETS]] : tensor<128xi32, {{.*}}> -> tensor<128xi32, #[[$SCATTER_OFFSETS]]>
+  // LOCALITY: %[[DATA:.*]] = arith.constant dense<0.000000e+00> : tensor<128x128xf32, #[[$SCATTER_ORIG]]>
+  // LOCALITY: tt.descriptor_scatter %arg0[%[[CONVERT]], %arg1], %[[DATA]] : !tt.tensordesc<1x128xf32>, tensor<128xi32, #[[$SCATTER_OFFSETS]]>, i32, tensor<128x128xf32, #[[$SCATTER_ORIG]]>
+  tt.func @descriptor_scatter_does_not_propagate_offsets_layout(%desc: !tt.tensordesc<1x128xf32>, %y: i32) {
+    %x = tt.make_range {start = 0 : i32, end = 128 : i32} : tensor<128xi32, #offsets_split>
+    %converted = ttg.convert_layout %x : tensor<128xi32, #offsets_split> -> tensor<128xi32, #offsets>
+    %data = arith.constant dense<0.000000e+00> : tensor<128x128xf32, #orig>
+    tt.descriptor_scatter %desc[%converted, %y], %data : !tt.tensordesc<1x128xf32>, tensor<128xi32, #offsets>, i32, tensor<128x128xf32, #orig>
+    tt.return
+  }
+}

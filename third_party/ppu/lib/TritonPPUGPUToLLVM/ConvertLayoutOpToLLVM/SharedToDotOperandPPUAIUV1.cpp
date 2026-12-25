@@ -46,7 +46,7 @@ loadX4(ConversionPatternRewriter &rewriter, Location loc, Value smemBase,
   auto resTy = cast<LLVM::LLVMStructType>(matTy);
   Type elemTy = cast<LLVM::LLVMStructType>(matTy).getBody()[0];
 
-  int elemBits;
+  int elemBits = 0;
   if (auto gepOp = smemBase.getDefiningOp<LLVM::GEPOp>()) {
     Type elemType = gepOp.getElemType();
     elemBits = elemType.getIntOrFloatBitWidth();

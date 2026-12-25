@@ -30,6 +30,7 @@
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
 #include "llvm/Support/MathExtras.h"
+#include <limits>
 
 using namespace mlir;
 
@@ -109,16 +110,16 @@ LLVM::LLVMFuncOp getAssertfailDeclaration(RewriterBase &rewriter) {
 namespace mlir::triton::ppu {
 
 // Check if the reduction can use a redux op and return the kind.
-static std::optional<NVVM::ReductionKind> matchReduxKind(triton::ReduceOp op,
-                                                     int computeCapability,
-                                                     bool &useNanQualifier) {
+static std::optional<NVVM::ReductionKind>
+matchReduxKind(triton::ReduceOp op, int computeCapability,
+               bool &useNanQualifier) {
   useNanQualifier = false;
   if (computeCapability < 80)
     return std::nullopt;
   Operation *reduceOp = op.getSingleCombiner();
   if (!reduceOp)
     return std::nullopt;
-  if (computeCapability == 100 && reduceOp->getResultTypes()[0].isF32()) {
+  if (computeCapability / 10 == 10 && reduceOp->getResultTypes()[0].isF32()) {
     if (isa<arith::MinimumFOp, arith::MaximumFOp>(reduceOp))
       useNanQualifier = true;
     if (isa<arith::MaxNumFOp, arith::MaximumFOp>(reduceOp))
@@ -127,7 +128,13 @@ static std::optional<NVVM::ReductionKind> matchReduxKind(triton::ReduceOp op,
       return NVVM::ReductionKind::FMIN;
   }
   auto intType = dyn_cast<IntegerType>(reduceOp->getResultTypes()[0]);
-  if (!intType || intType.getWidth() > 32)
+  if (!intType)
+    return std::nullopt;
+  if (intType.getWidth() > 32 &&
+      !(intType.getWidth() == 64 &&
+        isa<arith::AddIOp, arith::MinSIOp, arith::MinUIOp, arith::MaxSIOp,
+            arith::MaxUIOp, arith::AndIOp, arith::OrIOp, arith::XOrIOp>(
+            reduceOp)))
     return std::nullopt;
   if (isa<arith::AddIOp>(reduceOp))
     return NVVM::ReductionKind::ADD;
@@ -146,6 +153,35 @@ static std::optional<NVVM::ReductionKind> matchReduxKind(triton::ReduceOp op,
   if (isa<arith::MaxUIOp>(reduceOp))
     return NVVM::ReductionKind::UMAX;
   return std::nullopt;
+}
+
+static Value createReduxIdentity(TritonLLVMOpBuilder &b,
+                                 NVVM::ReductionKind kind,
+                                 bool useNanQualifier) {
+  switch (kind) {
+  case NVVM::ReductionKind::MIN:
+    return b.i32_val(INT32_MAX);
+  case NVVM::ReductionKind::MAX:
+    return b.i32_val(INT32_MIN);
+  case NVVM::ReductionKind::UMIN:
+  case NVVM::ReductionKind::AND:
+    return b.i32_val(UINT32_MAX);
+  case NVVM::ReductionKind::UMAX:
+  case NVVM::ReductionKind::ADD:
+  case NVVM::ReductionKind::OR:
+  case NVVM::ReductionKind::XOR:
+    return b.i32_val(0);
+  case NVVM::ReductionKind::FMIN:
+  case NVVM::ReductionKind::FMAX:
+    // NaN-ignoring min/max must return NaN for an all-NaN group. An
+    // infinity identity would incorrectly turn that result into infinity.
+    if (!useNanQualifier)
+      return b.f32_val(std::numeric_limits<float>::quiet_NaN());
+    return b.f32_val(kind == NVVM::ReductionKind::FMIN
+                         ? std::numeric_limits<float>::infinity()
+                         : -std::numeric_limits<float>::infinity());
+  }
+  llvm_unreachable("invalid redux kind");
 }
 
 bool TargetInfo::supportMaximumMinimum() const {
@@ -237,6 +273,8 @@ void TargetInfo::barrier(Location loc, RewriterBase &rewriter,
   b.barrier(targets);
 }
 
+// PPU has no cluster-level barrier op, so fall back to a CTA barrier as
+// TargetInfoBase documents.
 void TargetInfo::clusterBarrier(Location loc, RewriterBase &rewriter,
                                 Operation * /*sourceOp*/) const {
   barrier(loc, rewriter, triton::gpu::AddrSpace::Local);
@@ -249,7 +287,8 @@ void TargetInfo::warpSync(Location loc, RewriterBase &rewriter) const {
 
 static Value mapa(RewriterBase &rewriter, Location loc, Value ptr, Value ctaid,
                   Value pred) {
-  return NVVM::MapaOp::create(rewriter, loc, ptr.getType(), ptr, ctaid);
+  auto clusterPtrTy = ptr_ty(rewriter.getContext(), /*addrspace=*/7);
+  return NVVM::MapaOp::create(rewriter, loc, clusterPtrTy, ptr, ctaid);
 }
 
 static std::string getConstraintForBitwidth(unsigned bitwidth) {
@@ -555,19 +594,100 @@ Value TargetInfo::programId(RewriterBase &rewriter, Location loc,
                             ModuleOp moduleOp, ProgramIDDim axis) const {
   return LLVM::PPU::llGetPid(loc, rewriter, moduleOp, axis);
 }
-
 bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
                             SmallVector<Value> &acc, triton::ReduceOp op,
                             unsigned reduceLaneIdMask,
-                            unsigned /*broadcastLaneIdMask*/) const {
+                            unsigned broadcastLaneIdMask) const {
+
   constexpr unsigned kWarpSize = 32;
-  if (reduceLaneIdMask != kWarpSize - 1)
+  unsigned fullMask = kWarpSize - 1;
+  bool partialWarp = reduceLaneIdMask != fullMask;
+  unsigned groupMask = fullMask & ~(reduceLaneIdMask | broadcastLaneIdMask);
+  bool partitioned = groupMask != 0;
+  // Use at most two converged full-warp reductions. Broadcast lanes
+  // share a result, so only lane bits identifying distinct groups count.
+  if (llvm::popcount(groupMask) > 1)
     return false;
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   bool useNanQualifier = false;
   if (auto kind = matchReduxKind(op, computeCapability, useNanQualifier)) {
     assert(acc.size() == 1);
+    if (partialWarp) {
+      if (acc[0].getType().getIntOrFloatBitWidth() > 32)
+        return false;
+      // Min/max use the faster CREDUX instructions on SM100+. The minimum
+      // group size also depends on whether we need one redux or two.
+      bool isMinMax = *kind == NVVM::ReductionKind::MIN ||
+                      *kind == NVVM::ReductionKind::MAX ||
+                      *kind == NVVM::ReductionKind::UMIN ||
+                      *kind == NVVM::ReductionKind::UMAX ||
+                      *kind == NVVM::ReductionKind::FMIN ||
+                      *kind == NVVM::ReductionKind::FMAX;
+      bool useFastMinMax = isMinMax && getComputeCapability() >= 100;
+      // Heuristic thresholds based on latency/throughput benchmarks:
+      // https://github.com/triton-lang/triton/pull/11823
+      unsigned minLanes =
+          useFastMinMax ? (partitioned ? 8 : 2) : (partitioned ? 16 : 4);
+      unsigned numLanes = 1u << llvm::popcount(reduceLaneIdMask);
+      if (numLanes < minLanes)
+        return false;
+    }
     Value mask = b.i32_val(0xFFFFFFFF);
+    bool maskBroadcast =
+        broadcastLaneIdMask && (*kind == NVVM::ReductionKind::ADD ||
+                                *kind == NVVM::ReductionKind::XOR);
+    Value identity, firstGroup, uniqueLane;
+    if (partitioned || maskBroadcast) {
+      identity = createReduxIdentity(b, *kind, useNanQualifier);
+      Value laneId = getLaneId(rewriter, loc);
+      if (partitioned) {
+        Value group = b.and_(laneId, b.i32_val(groupMask));
+        firstGroup = b.icmp_eq(group, b.i32_val(0));
+      }
+      // Min/max, AND, and OR are idempotent. Add and XOR must count each
+      // broadcast value just once, even though all lanes execute the redux.
+      if (maskBroadcast) {
+        Value duplicate = b.and_(laneId, b.i32_val(broadcastLaneIdMask));
+        uniqueLane = b.icmp_eq(duplicate, b.i32_val(0));
+      }
+    }
+    if (acc[0].getType().isInteger(64)) {
+      Value high = b.trunc(i32_ty, b.lshr(acc[0], b.i64_val(32)));
+      Value highResult = NVVM::ReduxOp::create(rewriter, loc, i32_ty, high,
+                                               *kind, mask, false, false);
+      Value low = b.trunc(i32_ty, acc[0]);
+      if (*kind == NVVM::ReductionKind::ADD) {
+        // Each 16-bit sum fits in 21 bits; i64 adds propagate their carries.
+        Value lowResult = NVVM::ReduxOp::create(rewriter, loc, i32_ty,
+                                                b.and_(low, b.i32_val(0xFFFF)),
+                                                *kind, mask, false, false);
+        Value middleResult = NVVM::ReduxOp::create(rewriter, loc, i32_ty,
+                                                   b.lshr(low, b.i32_val(16)),
+                                                   *kind, mask, false, false);
+        acc[0] =
+            b.add(b.add(b.zext(i64_ty, lowResult),
+                        b.shl(b.zext(i64_ty, middleResult), b.i64_val(16))),
+                  b.shl(b.zext(i64_ty, highResult), b.i64_val(32)));
+        return true;
+      }
+      auto lowKind = *kind;
+      if (*kind == NVVM::ReductionKind::MIN ||
+          *kind == NVVM::ReductionKind::UMIN ||
+          *kind == NVVM::ReductionKind::MAX ||
+          *kind == NVVM::ReductionKind::UMAX) {
+        bool isMin = *kind == NVVM::ReductionKind::MIN ||
+                     *kind == NVVM::ReductionKind::UMIN;
+        lowKind = isMin ? NVVM::ReductionKind::UMIN : NVVM::ReductionKind::UMAX;
+        // Only matching high words can win; compare their low words unsigned.
+        low = b.select(b.icmp_eq(high, highResult), low,
+                       b.i32_val(isMin ? 0xFFFFFFFF : 0));
+      }
+      Value lowResult = NVVM::ReduxOp::create(rewriter, loc, i32_ty, low,
+                                              lowKind, mask, false, false);
+      acc[0] = b.or_(b.shl(b.zext(i64_ty, highResult), b.i64_val(32)),
+                     b.zext(i64_ty, lowResult));
+      return true;
+    }
     for (unsigned i = 0; i < acc.size(); ++i) {
       unsigned bitwidth = acc[i].getType().getIntOrFloatBitWidth();
       if (acc[i].getType().isInteger()) {
@@ -579,9 +699,20 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
             acc[i] = b.zext(i32_ty, acc[i]);
         }
       }
-      acc[i] = NVVM::ReduxOp::create(rewriter, loc, acc[i].getType(), acc[0],
+      auto redux = [&](Value value) -> Value {
+        return NVVM::ReduxOp::create(rewriter, loc, value.getType(), value,
                                      *kind, mask, /*abs=*/false,
                                      /*nan=*/useNanQualifier);
+      };
+      if (maskBroadcast)
+        acc[i] = b.select(uniqueLane, acc[i], identity);
+      if (partitioned) {
+        Value first = redux(b.select(firstGroup, acc[i], identity));
+        Value second = redux(b.select(firstGroup, identity, acc[i]));
+        acc[i] = b.select(firstGroup, first, second);
+      } else {
+        acc[i] = redux(acc[i]);
+      }
       if (acc[i].getType().isInteger()) {
         if (bitwidth < 32)
           acc[i] = b.trunc(int_ty(bitwidth), acc[i]);
@@ -590,6 +721,31 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
     return true;
   }
   return false;
+}
+
+Value TargetInfo::toUniform(PatternRewriter &rewriter, Location loc,
+                            Value val) const {
+  Type type = val.getType();
+  if (!type.isIntOrFloat())
+    return val;
+  unsigned bitwidth = type.getIntOrFloatBitWidth();
+  if (bitwidth > 64)
+    return val;
+
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  Type intType = int_ty(bitwidth);
+  unsigned uniformBitwidth = bitwidth <= 32 ? 32 : 64;
+  if (!type.isInteger())
+    val = b.bitcast(val, intType);
+  if (bitwidth < uniformBitwidth)
+    val = b.zext(int_ty(uniformBitwidth), val);
+  val = uniformBitwidth == 32 ? LLVM::PPU::toUniformB32(loc, rewriter, val)
+                              : LLVM::PPU::toUniformB64(loc, rewriter, val);
+  if (bitwidth < uniformBitwidth)
+    val = b.trunc(intType, val);
+  if (!type.isInteger())
+    val = b.bitcast(val, type);
+  return val;
 }
 
 void TargetInfo::printf(RewriterBase &rewriter, Value formatStrStart,

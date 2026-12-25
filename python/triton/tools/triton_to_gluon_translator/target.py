@@ -25,6 +25,9 @@ class TranslatorTarget(str, Enum):
     GFX1250 = "gfx1250"
     GFX942 = "gfx942"
     GFX950 = "gfx950"
+    PPU0010 = "ppu0010"
+    PPU0015 = "ppu0015"
+    PPU0017 = "ppu0017"
 
     @classmethod
     def _missing_(cls, value: object) -> "TranslatorTarget | None":
@@ -56,7 +59,11 @@ class TranslatorTarget(str, Enum):
 
     @property
     def is_ppu(self) -> bool:
-        return self in (TranslatorTarget.SM80, TranslatorTarget.SM89) and is_ppu_device()
+        return self in (
+            TranslatorTarget.PPU0010,
+            TranslatorTarget.PPU0015,
+            TranslatorTarget.PPU0017,
+        )
 
     @property
     def tensor_descriptor_import(self) -> str:

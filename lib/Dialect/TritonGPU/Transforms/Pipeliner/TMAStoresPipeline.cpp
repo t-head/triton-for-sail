@@ -1,3 +1,5 @@
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
@@ -9,6 +11,7 @@ using namespace mlir;
 namespace tt = mlir::triton;
 namespace ttg = mlir::triton::gpu;
 namespace ttng = mlir::triton::nvidia_gpu;
+namespace ttpg = mlir::triton::ppu_gpu;
 
 struct TMAStore {
   Operation *op;
@@ -58,7 +61,10 @@ static Value createAlloc(LoopLikeOpInterface loop, const TMAStore &store) {
   OpBuilder builder(loop);
   RankedTensorType ty = store.src.getType();
   auto encoding =
-      triton::nvidia_gpu::getEncodingFromDescriptor(store.op, ty, store.desc);
+      ttpg::isPPUTarget(store.op)
+          ? ttpg::getEncodingFromDescriptor(store.op, ty, store.desc)
+          : triton::nvidia_gpu::getEncodingFromDescriptor(store.op, ty,
+                                                          store.desc);
   Attribute sharedMemorySpace =
       triton::gpu::SharedMemorySpaceAttr::get(ty.getContext());
   Type memdescType =
@@ -72,6 +78,30 @@ static Value createAlloc(LoopLikeOpInterface loop, const TMAStore &store) {
 static void createTMAAsyncCopy(const TMAStore &store, Value alloc) {
   OpBuilder builder(store.op);
   Location loc = store.op->getLoc();
+
+  if (ttpg::isPPUTarget(store.op)) {
+    // Put wait before the local_store to make the store truly async. We only
+    // need the TMA read from the allocation to complete before reusing it.
+    ttpg::TMAStoreWaitOp::create(builder, loc, 0, /*read_only=*/true);
+    ttg::LocalStoreOp::create(builder, loc, store.src, alloc);
+    ttpg::FenceAsyncSharedOp::create(builder, loc, false);
+    auto desc = store.desc;
+    if (auto storeOp = dyn_cast<tt::DescriptorStoreOp>(store.op)) {
+      ttpg::AsyncTMACopyLocalToGlobalOp::create(builder, loc, desc,
+                                                storeOp.getIndices(), alloc);
+    } else if (auto reduceOp = dyn_cast<tt::DescriptorReduceOp>(store.op)) {
+      ttpg::AsyncTMAReduceOp::create(builder, loc, reduceOp.getKind(), desc,
+                                     reduceOp.getIndices(), alloc);
+    } else {
+      auto scatterOp = cast<tt::DescriptorScatterOp>(store.op);
+      Value xOffsets =
+          ttpg::sextI16ToI32Indices(scatterOp.getXOffsets(), builder, loc);
+      ttpg::AsyncTMAScatterOp::create(builder, loc, desc, xOffsets,
+                                      scatterOp.getYOffset(), alloc);
+    }
+    store.op->erase();
+    return;
+  }
 
   // Put wait before the local_store to make the store truly async. We only
   // need the TMA read from the allocation to complete before reusing it.
@@ -135,8 +165,12 @@ bool mlir::triton::pipelineTMAStores(LoopLikeOpInterface loop) {
   // Deallocate shared memory buffers.
   OpBuilder builder(loop);
   builder.setInsertionPointAfter(loop);
-  ttng::TMAStoreWaitOp::create(builder, loop->getLoc(), 0,
-                               /*read_only=*/false);
+  if (ttpg::isPPUTarget(loop))
+    ttpg::TMAStoreWaitOp::create(builder, loop->getLoc(), 0,
+                                 /*read_only=*/false);
+  else
+    ttng::TMAStoreWaitOp::create(builder, loop->getLoc(), 0,
+                                 /*read_only=*/false);
   for (auto it : storeToAlloc) {
     ttg::LocalDeallocOp::create(builder, loop->getLoc(), it.second);
   }

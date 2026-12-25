@@ -334,8 +334,8 @@ protected:
   void syncIfNeeded(Operation *operation, const BlockInfo &effects,
                     MembarInfo *membarInfo, OpBuilder *builder,
                     bool cluster = false);
-  void insertBarrier(Operation *operation, OpBuilder *builder,
-                     bool cluster = false);
+  virtual void insertBarrier(Operation *operation, OpBuilder *builder,
+                             bool cluster = false);
   virtual triton::BarrierStages getBarrierStages(Operation *operation);
 
   Allocation &allocation;

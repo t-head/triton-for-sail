@@ -34,6 +34,7 @@
 
 // clang-format off
 #include "Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
 #include "Dialect/TritonPPUGPU/IR/Dialect.cpp.inc"
 // clang-format on
 

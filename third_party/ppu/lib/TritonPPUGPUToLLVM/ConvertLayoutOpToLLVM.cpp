@@ -21,6 +21,7 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TargetInfo.h"
 #include "Utility.h"
@@ -81,7 +82,8 @@ struct ConvertLayoutOpSwizzlingConversion
                                                 op.getOperation());
       auto inVals = unpackLLElements(loc, adaptor.getSrc(), rewriter);
       auto outVals = transferWithinBlockSwizzling(
-          loc, rewriter, srcLayout, dstLayout, inVals, llvmElemTy, smemBase);
+          loc, rewriter, srcLayout, dstLayout, inVals, llvmElemTy, smemBase,
+          op->hasAttrOfType<UnitAttr>("ttg.reduce_generated"));
 
       Value result =
           packLLElements(loc, getTypeConverter(), outVals, rewriter, dstTy);
@@ -94,7 +96,8 @@ struct ConvertLayoutOpSwizzlingConversion
   SmallVector<Value> transferWithinBlockSwizzling(
       Location loc, ConversionPatternRewriter &rewriter,
       const LinearLayout &srcLayout, const LinearLayout &dstLayout,
-      ArrayRef<Value> inVals, Type llvmElemTy, Value smemBase) const {
+      ArrayRef<Value> inVals, Type llvmElemTy, Value smemBase,
+      bool isReduceGenerated) const {
     auto *ctx = rewriter.getContext();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     // We handle transformations recursively as they all need a preprocessing
@@ -106,9 +109,9 @@ struct ConvertLayoutOpSwizzlingConversion
       auto newInVals = llvm::to_vector(llvm::map_range(inVals, [&](Value v) {
         return b.ptrtoint(llvmElemTyPtr, v).getResult();
       }));
-      auto outVals =
-          transferWithinBlockSwizzling(loc, rewriter, srcLayout, dstLayout,
-                                       newInVals, llvmElemTyPtr, smemBase);
+      auto outVals = transferWithinBlockSwizzling(
+          loc, rewriter, srcLayout, dstLayout, newInVals, llvmElemTyPtr,
+          smemBase, isReduceGenerated);
       for (auto &v : outVals) {
         v = b.inttoptr(llvmElemTy, v);
       }
@@ -122,7 +125,8 @@ struct ConvertLayoutOpSwizzlingConversion
       auto newInVals = llvm::to_vector(llvm::map_range(
           inVals, [&](Value v) { return b.zext(i8ElemTy, v).getResult(); }));
       auto outVals = transferWithinBlockSwizzling(
-          loc, rewriter, srcLayout, dstLayout, newInVals, i8ElemTy, smemBase);
+          loc, rewriter, srcLayout, dstLayout, newInVals, i8ElemTy, smemBase,
+          isReduceGenerated);
       for (auto &v : outVals) {
         v = b.trunc(llvmElemTy, v);
       }
@@ -135,15 +139,17 @@ struct ConvertLayoutOpSwizzlingConversion
       auto prmtSrc = removeBroadcastSrc.apply(srcLayout);
       auto newInVals = removeBroadcastSrc.apply(inVals);
       return transferWithinBlockSwizzling(loc, rewriter, prmtSrc, dstLayout,
-                                          newInVals, llvmElemTy, smemBase);
+                                          newInVals, llvmElemTy, smemBase,
+                                          isReduceGenerated);
     }
 
     // Remove broadcasting in dst
     auto removeBroadcastDst = actionRemoveBroadcastedRegs(dstLayout);
     if (!removeBroadcastDst.isIdentity()) {
       auto prmtDst = removeBroadcastDst.apply(dstLayout);
-      auto outVals = transferWithinBlockSwizzling(
-          loc, rewriter, srcLayout, prmtDst, inVals, llvmElemTy, smemBase);
+      auto outVals = transferWithinBlockSwizzling(loc, rewriter, srcLayout,
+                                                  prmtDst, inVals, llvmElemTy,
+                                                  smemBase, isReduceGenerated);
       return broadcastAs(outVals, dstLayout);
     }
 
@@ -215,6 +221,13 @@ struct ConvertLayoutOpSwizzlingConversion
       return cvt.sublayout(inDims, outDims);
     };
     auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
+    // 仅优化归约 lowering 内部生成的整 warp 广播转换。
+    // 使用 lane 0 的显式 predicate；普通转换、load 和同步保持不变。
+    bool useLaneZeroStore =
+        isReduceGenerated && idxSrc == 0 &&
+        srcLayout.sublayoutIsZero({kLane},
+                                  to_vector(srcLayout.getOutDimNames())) &&
+        storeCvt.sublayoutIsZero({kLane}, {kOffset, kBlock});
     for (int i = 0; i < nReps; ++i) {
       if (i > 0)
         emitBarrier();
@@ -224,12 +237,29 @@ struct ConvertLayoutOpSwizzlingConversion
       // Store
       // idxSrc 0: st.shared, idxSrc 1: stmatrix, idxSrc 2: stmatrix.trans
       if (idxSrc == 0) {
-        lowerLdSt(loc, ctx, storeCvt, tileInVals, llvmElemTy, smemBase,
-                  /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
-                  /*affineBlockOffset=*/Value(), /*maskSpanAffineBlock=*/0,
-                  laneId, warpId, rewriter, targetInfo,
-                  /*maybeMaxVecElems=*/{},
-                  makeSharedStoreEmitter(targetInfo, b.true_val()));
+        if (useLaneZeroStore) {
+          Value storePred = b.icmp_eq(laneId, b.i32_val(0));
+          auto emitStore = [&](RewriterBase &rewriter, Location loc,
+                               ArrayRef<Value> vals, Value addr, int idx,
+                               VectorType vecTy, Value ctaId) {
+            Value val = packLLVector(
+                loc, vals.slice(idx, vecTy.getNumElements()), rewriter);
+            targetInfo.storeDShared(rewriter, loc, addr, ctaId, val, storePred);
+            return SmallVector<Value>{};
+          };
+          lowerLdSt(loc, ctx, storeCvt, tileInVals, llvmElemTy, smemBase,
+                    /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
+                    /*affineBlockOffset=*/Value(), /*maskSpanAffineBlock=*/0,
+                    laneId, warpId, rewriter, targetInfo,
+                    /*maybeMaxVecElems=*/{}, emitStore);
+        } else {
+          lowerLdSt(loc, ctx, storeCvt, tileInVals, llvmElemTy, smemBase,
+                    /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
+                    /*affineBlockOffset=*/Value(), /*maskSpanAffineBlock=*/0,
+                    laneId, warpId, rewriter, targetInfo,
+                    /*maybeMaxVecElems=*/{},
+                    makeSharedStoreEmitter(targetInfo, b.true_val()));
+        }
       } else {
         assert(idxSrc == 1 || idxSrc == 2);
         bool transpose = idxSrc == 2;
@@ -283,7 +313,8 @@ struct ConvertLayoutOpSwizzlingConversion
         LLVM::getSharedMemoryBase(loc, rewriter, targetInfo, op.getOperation());
     auto inVals = unpackLLElements(loc, src, rewriter);
     auto outVals = transferWithinBlockSwizzling(
-        loc, rewriter, srcLayout, dstLayout, inVals, llvmElemTy, smemBase);
+        loc, rewriter, srcLayout, dstLayout, inVals, llvmElemTy, smemBase,
+        op->hasAttrOfType<UnitAttr>("ttg.reduce_generated"));
 
     Value result =
         packLLElements(loc, getTypeConverter(), outVals, rewriter, dstTy);
@@ -308,6 +339,13 @@ public:
     RankedTensorType dstTy = op.getType();
     Attribute srcLayout = srcTy.getEncoding();
     Attribute dstLayout = dstTy.getEncoding();
+    if (isa<MmaEncodingTrait, BlockedEncodingAttr, SliceEncodingAttr>(
+            srcLayout) &&
+        isa<MmaEncodingTrait, BlockedEncodingAttr, SliceEncodingAttr>(
+            dstLayout)) {
+      if (shouldUseDistSmem(srcLayout, dstLayout))
+        return lowerDistToDistWithDistSmem(op, adaptor, rewriter, targetInfo);
+    }
 
     if (isa<PPUMmaEncodingAttr>(srcLayout) &&
         isa<DotOperandEncodingAttr>(dstLayout)) {
@@ -317,6 +355,95 @@ public:
   }
 
 private:
+  LogicalResult
+  lowerDistToDistWithDistSmem(triton::gpu::ConvertLayoutOp op,
+                              OpAdaptor adaptor,
+                              ConversionPatternRewriter &rewriter,
+                              const ppu::TargetInfo &targetInfo) const {
+    MLIRContext *ctx = rewriter.getContext();
+    auto loc = op.getLoc();
+    auto b = TritonLLVMOpBuilder(loc, rewriter);
+    auto typeConverter = getTypeConverter();
+    auto srcTy = op.getSrc().getType();
+    auto dstTy = op.getType();
+    auto srcLayout = srcTy.getEncoding();
+    auto dstLayout = dstTy.getEncoding();
+    auto srcShapePerCTA = getShapePerCTA(srcTy);
+    auto srcCTAsPerCGA = triton::gpu::getCTAsPerCGA(srcLayout);
+    auto srcCTAOrder = triton::gpu::getCTAOrder(srcLayout);
+    unsigned rank = srcShapePerCTA.size();
+
+    auto llvmElemTy = typeConverter->convertType(dstTy.getElementType());
+    auto elemPtrTy = ptr_ty(rewriter.getContext(), 3);
+
+    Value smemBase =
+        LLVM::getSharedMemoryBase(loc, rewriter, targetInfo, op.getOperation());
+    smemBase = b.bitcast(smemBase, elemPtrTy);
+    auto smemShape = convertType<unsigned, int64_t>(srcShapePerCTA);
+
+    // Store to local shared memory
+    {
+      auto inVals = unpackLLElements(loc, adaptor.getSrc(), rewriter);
+      auto inIndices = emitIndices(loc, rewriter, targetInfo, srcLayout, srcTy,
+                                   /*withCTAOffset*/ false);
+
+      assert(inIndices.size() == inVals.size() &&
+             "Unexpected number of indices emitted");
+
+      for (unsigned i = 0; i < inIndices.size(); ++i) {
+        Value offset = LLVM::linearize(rewriter, loc, inIndices[i], smemShape);
+        Value ptr = b.gep(elemPtrTy, llvmElemTy, smemBase, offset);
+        b.store(inVals[i], ptr);
+      }
+    }
+
+    // Cluster barrier
+    triton::ppu_gpu::ClusterArriveOp::create(rewriter, loc, false);
+    triton::ppu_gpu::ClusterWaitOp::create(rewriter, loc);
+
+    // Load from remote shared memory
+    {
+      SmallVector<Value> srcShapePerCTACache;
+      for (unsigned i = 0; i < rank; ++i)
+        srcShapePerCTACache.push_back(b.i32_val(srcShapePerCTA[i]));
+
+      SmallVector<Value> outVals;
+      auto outIndices = emitIndices(loc, rewriter, targetInfo, dstLayout, dstTy,
+                                    /*withCTAOffset*/ true);
+
+      for (unsigned i = 0; i < outIndices.size(); ++i) {
+        auto coord = outIndices[i];
+        assert(coord.size() == rank && "Unexpected rank of index emitted");
+
+        SmallVector<Value> multiDimCTAId, localCoord;
+        for (unsigned d = 0; d < rank; ++d) {
+          multiDimCTAId.push_back(b.udiv(coord[d], srcShapePerCTACache[d]));
+          localCoord.push_back(b.urem(coord[d], srcShapePerCTACache[d]));
+        }
+
+        Value remoteCTAId = LLVM::linearize(rewriter, loc, multiDimCTAId,
+                                            srcCTAsPerCGA, srcCTAOrder);
+        Value localOffset =
+            LLVM::linearize(rewriter, loc, localCoord, smemShape);
+
+        Value ptr = b.gep(elemPtrTy, llvmElemTy, smemBase, localOffset);
+        outVals.push_back(targetInfo.loadDShared(rewriter, loc, ptr,
+                                                 remoteCTAId, llvmElemTy,
+                                                 /*pred=*/b.true_val()));
+      }
+
+      Value result =
+          packLLElements(loc, typeConverter, outVals, rewriter, dstTy);
+      rewriter.replaceOp(op, result);
+    }
+
+    // Cluster barrier
+    triton::ppu_gpu::ClusterArriveOp::create(rewriter, loc, false);
+    triton::ppu_gpu::ClusterWaitOp::create(rewriter, loc);
+
+    return success();
+  }
+
   void convertMmaV1ToDotOperand(triton::gpu::ConvertLayoutOp op,
                                 OpAdaptor adaptor,
                                 ConversionPatternRewriter &rewriter) const {

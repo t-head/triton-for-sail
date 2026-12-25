@@ -1440,7 +1440,8 @@ def tma_gather_dot_pipeline(  #
 @pytest.mark.interpreter
 @pytest.mark.parametrize("BLOCK_M, BLOCK_N, BLOCK_K", [(16, 16, 16)])
 @pytest.mark.parametrize("K", [128])
-@pytest.mark.skipif(is_hopper(), reason="TMA Scatter is not supported on hopper")
+@pytest.mark.skipif(is_hopper() or (is_ppu() and torch.cuda.get_device_capability()[0] == 9),
+                    reason="TMA Scatter is not supported on hopper")
 def test_tma_gather_dot_pipeline(BLOCK_M, BLOCK_N, BLOCK_K, K, device):
 
     def alloc_fn(size: int, align: int, steam):
@@ -1564,7 +1565,7 @@ REDUCE_SKIP_HIP_CDNA3 = [
 @pytest.mark.parametrize("M_BLOCK,N_BLOCK", [(2, 16), (8, 16), (8, 32), (8, 128), (512, 32), (1, 1024)])
 @pytest.mark.enable_warmup(min_capability=9)
 def test_tensor_descriptor_reduce(kind, descriptor, dtype_str, num_ctas, M_BLOCK, N_BLOCK, device):
-    is_native = is_cuda() and torch.cuda.get_device_capability()[0] >= 9
+    is_native = (is_cuda() or is_ppu()) and torch.cuda.get_device_capability()[0] >= 9
     if not is_native:
         if num_ctas != 1:
             pytest.skip("Multi-CTA not supported")

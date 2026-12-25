@@ -206,6 +206,8 @@ def test_simple_matmul(dtype_src_str, dtype_dst_str, BLOCK_M, BLOCK_N, BLOCK_K, 
         count = ttgir.count("ttng.tc_gen5_mma")
         assert count == 2, "The TTGIR does not match the expected pattern."
         ptx = k.asm["ptx"]
+        if is_ppu():
+            return
         if "32x32b" not in ptx and "16x32b" not in ptx:
             print(ptx)
         assert ("32x32b" in ptx) or ("16x32b" in ptx), "PTX does not contain 32x32b or 16x32b"
@@ -403,8 +405,10 @@ def test_mxfp(BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, nonKDim, NUM_WARPS, device)
     K = 2048
     if K % BLOCK_K != 0:
         pytest.skip("Kernel requires shapes aligned by K dimension")
-    if (is_cuda() or is_ppu()) and torch.cuda.get_device_capability()[0] < 10:
+    if is_cuda() and torch.cuda.get_device_capability()[0] < 10:
         pytest.skip("Requires compute capability >= 10")
+    elif is_ppu() and torch.cuda.get_device_capability()[0] < 9:
+        pytest.skip("Requires compute capability >= 9")
     elif is_hip():
         if not (is_hip_cdna4() or is_hip_gfx1250()):
             pytest.skip("Scaled mxfp8 matmul is only natively supported on CDNA4 or above")
@@ -791,8 +795,10 @@ def test_preshuffle_scale_mxfp_cdna4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, DTYPE_A
                                                        (128, 128, 256), (128, 256, 256)])
 @pytest.mark.parametrize("NUM_STAGES", [1, 2, 4])
 @pytest.mark.parametrize("USE_2D_SCALE_LOAD", [False, True])
-@pytest.mark.skipif(is_ppu(), reason="MMAv5/TMEM is unsupported on PPU")
-@pytest.mark.skipif(is_hip() or torch.cuda.get_device_capability()[0] != 10, reason="Requires compute capability == 10")
+@pytest.mark.skipif(
+    is_hip() or (is_ppu() and torch.cuda.get_device_capability()[0] < 9)
+    or (not is_ppu() and torch.cuda.get_device_capability()[0] != 10),
+    reason="Requires compute capability == 10 or PPU1.7")
 def test_blocked_scale_mxfp(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE_2D_SCALE_LOAD, device):
     if not is_rubin():
         if BLOCK_N == 256 and BLOCK_K == 256:
@@ -822,7 +828,6 @@ def test_blocked_scale_mxfp(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE_
     if is_compile_warmup():
         return
     ttgir = out.asm["ttgir"]
-    ptx = out.asm["ptx"]
 
     def flatten_scale(scale):
         num_chunk_m, num_chunk_k, _, _, _ = scale.shape
@@ -844,7 +849,8 @@ def test_blocked_scale_mxfp(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE_
     rtol = 0.0001
     torch.testing.assert_close(ref_out, output, atol=atol, rtol=rtol)
 
-    if USE_2D_SCALE_LOAD:
+    if USE_2D_SCALE_LOAD and not is_ppu():
+        ptx = out.asm["ptx"]
         # Due to an issue in the coalescing pass, tmem_copy can not be generated for the 5D load.
         # The issue is fixed using the patch from https://github.com/triton-lang/triton/pull/4914
         assert "tcgen05.cp" in ptx
@@ -856,8 +862,11 @@ def test_blocked_scale_mxfp(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, USE_
                               and ttgir.count(f"ttg.local_alloc : () -> !ttg.memdesc<{NUM_STAGES}x{BLOCK_K}x{BLOCK_N}"))
 
         if load_pipelined and USE_2D_SCALE_LOAD:
-            # If load is pipelined and tmem_copy is used,  MMA pipelining should also kick in
-            assert "ttng.wait_barrier" in ttgir
+            if is_ppu():
+                assert "ttpg.warp_group_dot_wait" in ttgir
+            else:
+                # If load is pipelined and tmem_copy is used,  MMA pipelining should also kick in
+                assert "ttng.wait_barrier" in ttgir
         elif not load_pipelined:
             # The behavior of load pipelining seems to depend on the size of input tensors.
             # In this test, it fails to pipeline the RHS tensor when N is not a multiple of 128. Pipelining of the LHS tensor
@@ -1054,7 +1063,7 @@ _block_scale_shapes = [(1024, 512, 256)] if is_interpreter() else [
     (128, 128, 256), (128, 128, 128), (16, 16, 64), (64, 64, 64),
 ]
 _block_scale_tiles = [
-    (128, 128, 128), (256, 128, 128), (128, 256, 128),
+    (128, 128, 128), (64, 64, 512), (256, 128, 128), (128, 256, 128),
     (128, 256, 256), (128, 128, 64), (128, 64, 128),
     (16, 256, 256), (32, 256, 256), (64, 256, 256),
 ]
@@ -1086,7 +1095,7 @@ def test_block_scale_fp4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, VEC_SIZE, with_a_sc
     is_rubin_device = is_rubin()
 
     if is_ppu():
-        if scale_type == "float8_e4m3fn":
+        if scale_type == "float8_e4m3fn" and torch.cuda.get_device_capability() == (8, 9):
             pytest.skip("nvfp4 is not supported for ppu0015")
         if not pack_along_k:
             pytest.skip("Packing along M/N not implemented yet on ppu0015.")
@@ -1094,6 +1103,8 @@ def test_block_scale_fp4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, VEC_SIZE, with_a_sc
             pytest.skip("Requires compute capability > 80")
         if not (with_a_scale and with_b_scale):
             pytest.skip("None aScale/bScale is only tested on AMD backend for now")
+        if scale_type == "float8_e4m3fn" and VEC_SIZE == 32 and not is_rubin():
+            pytest.skip("NVFP4 vec32 is only supported on Rubin")
     elif is_cuda():
         if BLOCK_M < 128 and not pack_along_k:
             pytest.skip("Packing along M/N with BLOCK_M < 128 is not supported on CUDA")
@@ -1227,6 +1238,22 @@ def test_block_scale_fp4(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, VEC_SIZE, with_a_sc
             assert "kind::mxf8f6f4" in ptx
 
 
+@pytest.mark.parametrize("instr_n", [8, 16])
+@pytest.mark.parametrize("warps", [1, 2, 4, 8])
+@pytest.mark.parametrize("scale_type, VEC_SIZE", [("float8_e8m0fnu", 32), ("float8_e4m3fn", 16)],
+                         ids=["mxfp4", "nvfp4"])
+def test_block_scale_fp4_ppu_mma_scales(instr_n, warps, scale_type, VEC_SIZE, device, monkeypatch):
+    if is_interpreter() or not is_ppu() or torch.cuda.get_device_capability() != (9, 0):
+        pytest.skip("Requires PPU1.7 native scaled MMA")
+    monkeypatch.setenv("FORCE_USE_N8MMA", "1" if instr_n == 8 else "0")
+    monkeypatch.setenv("FORCE_USE_N16MMA", "1" if instr_n == 16 else "0")
+    monkeypatch.setenv("TRITON_ALWAYS_COMPILE", "1")
+    # 每个线程需要覆盖多个 N tile 和 K tile，检查 B scale 的寄存器数量及索引。
+    test_block_scale_fp4(M=128, N=128, K=256, BLOCK_M=128, BLOCK_N=128, BLOCK_K=128, VEC_SIZE=VEC_SIZE,
+                         with_a_scale=True, with_b_scale=True, pack_along_k=True, scale_type=scale_type, nonKDim=0,
+                         warps=warps, compare_cutlass=False, device=device)
+
+
 @triton.jit
 def rhs_scaled_n_packed_fp4_matmul(A, B, BS, C):
     a = tl.load(A + tl.arange(0, 128)[:, None] * 32 + tl.arange(0, 32)[None, :])
@@ -1342,7 +1369,18 @@ def mxfp8_mxfp4_matmul(  #
 @pytest.mark.parametrize("nonKDim", ([0, 16, 32] if (is_hip_cdna() or is_hip_gfx1250()) else [0]))
 def test_mxfp8_mxfp4_matmul(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, B_TRANS, PACK_B_ALONG_K, CONST_SCALE,
                             A_DATA_TYPE, B_DATA_TYPE, WITH_A_SCALE, WITH_B_SCALE, nonKDim, device):
-    if is_cuda() or is_ppu():
+    if is_ppu():
+        if torch.cuda.get_device_capability()[0] < 9:
+            pytest.skip("Requires compute capability >= 9")
+        if not PACK_B_ALONG_K:
+            pytest.skip("Pack along M/N is not supported on PPU")
+        if not (WITH_A_SCALE and WITH_B_SCALE):
+            pytest.skip("None scale has not been tested on PPU backend")
+        if not (A_DATA_TYPE == "float8e5" and B_DATA_TYPE == "float4"):
+            pytest.skip(f"(A: {A_DATA_TYPE}, B: {B_DATA_TYPE}) has not been tested on PPU backend")
+        if (BLOCK_M == 256 or BLOCK_N == 256) and BLOCK_K == 256:
+            pytest.skip("Config requires too much shared memory")
+    if is_cuda():
         if torch.cuda.get_device_capability()[0] != 10:
             pytest.skip("Requires compute capability == 10")
         if not (WITH_A_SCALE and WITH_B_SCALE):
@@ -1435,7 +1473,7 @@ def test_mxfp8_mxfp4_matmul(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, NUM_STAGES, B_TR
         return
     if is_hip_gfx1250() and B_DATA_TYPE == "float4" and not PACK_B_ALONG_K:
         assert "ds_load_tr4_b64" in out.asm["amdgcn"]
-    if is_ppu() or (is_blackwell() and not is_rubin()):
+    if is_blackwell() and not is_rubin():
         ttgir = out.asm["ttgir"]
         assert "fp4Padded = true" in ttgir
 

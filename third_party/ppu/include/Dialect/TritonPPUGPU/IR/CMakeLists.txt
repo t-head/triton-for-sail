@@ -15,3 +15,8 @@ mlir_tablegen(TritonPPUGPUAttrDefs.h.inc -gen-attrdef-decls)
 mlir_tablegen(TritonPPUGPUAttrDefs.cpp.inc -gen-attrdef-defs)
 
 add_public_tablegen_target(TritonPPUGPUAttrDefsIncGen)
+
+set(LLVM_TARGET_DEFINITIONS TritonPPUGPUOpInterfaces.td)
+mlir_tablegen(TritonPPUGPUOpInterfaces.h.inc -gen-op-interface-decls)
+mlir_tablegen(TritonPPUGPUOpInterfaces.cpp.inc -gen-op-interface-defs)
+add_public_tablegen_target(TritonPPUGPUOpInterfacesIncGen)

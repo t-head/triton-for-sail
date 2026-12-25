@@ -393,7 +393,7 @@ static bool getForwardSliceToPartition(Value v,
     auto onlyUsedByAtomicStore = [](Value v) {
       SetVector<Operation *> forwardSlice;
       getForwardSlice(v, &forwardSlice);
-      Operation *atomicStore;
+      Operation *atomicStore = nullptr;
       for (auto op : forwardSlice) {
         if (isa<AtomicRMWOp, DescriptorReduceOp>(op)) {
           atomicStore = op;
@@ -1000,18 +1000,19 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
       coordVal = storeOp.getIndices()[dim];
       shape = getShape(storeOp.getSrc());
     }
-    auto newCoordVal = coordVal;
+    Value newCoordVal;
     if (offset) {
-      builder.setInsertionPointAfter(coordVal.getDefiningOp());
+      builder.setInsertionPoint(op);
       Value offsetVal = builder.createWithAsyncTaskIds<arith::ConstantIntOp>(
           op->getLoc(), offset * shape[dim] / numOfPartitions, 32);
       newCoordVal = builder.createWithAsyncTaskIds<arith::AddIOp>(
           op->getLoc(), coordVal, offsetVal);
-      mappings.map(coordVal, newCoordVal);
-      reverseMappings.map(newCoordVal, coordVal);
     }
 
     newOp = cloneAndSetResultType(op);
+    if (offset)
+      newOp->setOperand((isa<DescriptorLoadOp>(op) ? 1 : 2) + dim,
+                        newCoordVal);
     if (isa<DescriptorLoadOp>(op)) {
       // map load result
       auto v = op->getResult(0);

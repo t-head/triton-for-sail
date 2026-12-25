@@ -22,6 +22,7 @@ class Language(Enum):
 
 class BaseBackend(metaclass=ABCMeta):
     supports_native_tensor_specialization = True
+    tma_desc_type = "tmaDesc"
 
     def __init__(self, target: GPUTarget) -> None:
         self.target = target
