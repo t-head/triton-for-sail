@@ -3686,10 +3686,12 @@ def test_shared_dynamic_stage_synchronization(high_base, fresh_knobs):
         assert (barrier is not None) == (high_base == 1)
 
     if is_ppu():
-        # The membar barrier lowers to NVVM intrinsics in LLIR on ppu.
         llir = compiled.asm["llir"]
-        load = re.search(r"\bldmatrix\b", llir)
-        stores = list(re.finditer(r"\bstore\b.*addrspace\(3\)", llir))
+        load = re.search(r"\bcall\b[^\n]*@llvm\.(?:nvvm|ppu)\.ldmatrix\.", llir)
+        stores = list(
+            re.finditer(
+                r"\b(?:store\b[^\n]*addrspace\(3\)|call\b[^\n]*@llvm\.(?:nvvm|ppu)\.stmatrix\.|"
+                r"call\b[^\n]*\bppu\.st\.shared\b)", llir))
         assert load and stores
         before = next(store for store in reversed(stores) if store.start() < load.start())
         barrier = re.search(r"\bbarrier\.cta\.sync\b", llir[before.end():load.start()])
