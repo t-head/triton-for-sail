@@ -1,4 +1,5 @@
 #include "triton/Analysis/Membar.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
@@ -202,7 +203,8 @@ triton::BarrierStages getLocalBarrierStages(Operation *op,
   stages.beforeMemoryEffects =
       isa<gpu::BarrierOp, ttng::ClusterBarrierOp, triton::gpu::WarpYieldOp,
           triton::gpu::WarpReturnOp, ttng::ArriveBarrierOp,
-          ttng::BarrierExpectOp, ttng::TCGen5CommitOp>(op);
+          triton::ppu_gpu::ArriveBarrierOp, ttng::BarrierExpectOp,
+          ttng::TCGen5CommitOp>(op);
 
   // Tensor-map acquire ends with a CTA barrier after the descriptor fence.
   stages.afterMemoryEffects = isa<ttng::TensormapFenceproxyAcquireOp>(op);

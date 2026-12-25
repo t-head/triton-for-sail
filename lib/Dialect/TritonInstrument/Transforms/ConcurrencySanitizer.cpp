@@ -703,7 +703,8 @@ Value getScratchReadCTAs(ImplicitLocOpBuilder &b, Operation *op,
   return ownerCTAs;
 }
 
-Value getMemEffectCTAs(ImplicitLocOpBuilder &b, Operation *op) {
+Value getMemEffectCTAs(ImplicitLocOpBuilder &b, Operation *op,
+                       const ConSanTargetHooks &hooks) {
   if (auto load = dyn_cast<ttg::LocalLoadOp>(op)) {
     return getLocalLoadStoreRecipientCTAs(b, load.getSrc().getType(),
                                           load.getType());
@@ -737,9 +738,9 @@ Value getMemEffectCTAs(ImplicitLocOpBuilder &b, Operation *op) {
                                            atomic.getValues().getType(),
                                            atomic.getAxis()));
   }
-  if (auto tmaLoad = dyn_cast<ttng::TMALoadLikeOpInterface>(op)) {
-    if (tmaLoad.getMulticast())
-      return getMulticastRecipientCTAs(b, tmaLoad.getResult());
+  if (auto tmaLoad = hooks.getTMALoadInfo(op)) {
+    if (tmaLoad->multicast)
+      return getMulticastRecipientCTAs(b, tmaLoad->result);
     return currentCTAMask(b);
   }
   if (isa<ttng::CLCTryCancelOp>(op))
@@ -781,7 +782,8 @@ Value getMemEffectCTAs(ImplicitLocOpBuilder &b, Value recipients,
   return result;
 }
 
-Value getBarrierRecipientCTAs(ImplicitLocOpBuilder &b, Operation *op) {
+Value getBarrierRecipientCTAs(ImplicitLocOpBuilder &b, Operation *op,
+                              const ConSanTargetHooks &hooks) {
   if (auto arrive = dyn_cast<ttng::ArriveBarrierOp>(op);
       arrive && arrive.isMulticast())
     return getRecipientCTAsForBroadcastMasks(
@@ -803,11 +805,11 @@ Value getBarrierRecipientCTAs(ImplicitLocOpBuilder &b, Operation *op) {
   }
   if (auto arriveOp = dyn_cast<ttng::AsyncCopyMbarrierArriveOp>(op))
     return getLeaderCTA(b, arriveOp.getBarrier());
-  if (auto tmaLoad = dyn_cast<ttng::TMALoadLikeOpInterface>(op)) {
-    if (tmaLoad.getMulticast())
-      return getMulticastBarrierRecipientCTAs(b, tmaLoad.getResult(),
-                                              tmaLoad.getBarrier());
-    return getLeaderCTA(b, tmaLoad.getBarrier());
+  if (auto tmaLoad = hooks.getTMALoadInfo(op)) {
+    if (tmaLoad->multicast)
+      return getMulticastBarrierRecipientCTAs(b, tmaLoad->result,
+                                              tmaLoad->barrier);
+    return getLeaderCTA(b, tmaLoad->barrier);
   }
   if (isa<ttng::CLCTryCancelOp>(op))
     return allCTAsMask(b);
@@ -815,6 +817,8 @@ Value getBarrierRecipientCTAs(ImplicitLocOpBuilder &b, Operation *op) {
   if (isTensorCoreOp(op))
     return getRecipientCTAsForBroadcastMasks(
         b, getTensorCoreBarrierBroadcastMasks(op));
+  if (auto barrierOp = dyn_cast<ttg::MBarrierOpInterface>(op))
+    return getLeaderCTA(b, barrierOp.getBarrier());
   return currentCTAMask(b);
 }
 
@@ -983,7 +987,7 @@ private:
         bool isShared =
             isa<ttg::SharedMemorySpaceAttr>(allocType.getMemorySpace());
         if (isShared && auxData.hasAsyncProxyFenceTracking)
-          ttng::FenceAsyncSharedOp::create(b, /*bCluster=*/false);
+          hooks.createAsyncProxyFence(b);
       }
     }
   }
@@ -1251,7 +1255,7 @@ private:
         continue;
       funcBuilder.createVerifyBarrierInitializedCall(
           b, access.value, hooks.getIssuerCTAPred(b, op), op,
-          getBarrierRecipientCTAs(b, op));
+          getBarrierRecipientCTAs(b, op, hooks));
     }
     if (!opInfo)
       return success();
@@ -1260,7 +1264,7 @@ private:
     Value pred = opInfo->pred;
     Value issuerCTAPred = hooks.getIssuerCTAPred(b, op);
     pred = tti::maybeAnd(b, pred, issuerCTAPred);
-    Value defaultEffectCTAs = getMemEffectCTAs(b, op);
+    Value defaultEffectCTAs = getMemEffectCTAs(b, op, hooks);
     struct MaterializedEffect {
       Value bufferMask;
       Value bufferIndex;
@@ -1499,7 +1503,7 @@ private:
           isa<ttng::AsyncSharedStoreOp>(op)
               ? getAsyncSharedStoreBarrierRecipientCTAs(
                     b, barrier, materializedEffects.front().effectCTAs)
-              : getBarrierRecipientCTAs(b, op);
+              : getBarrierRecipientCTAs(b, op, hooks);
       Value completionBufferMask;
       if (thread != baseThread) {
         FailureOr<MaterializedEffect> completion =
@@ -1648,6 +1652,7 @@ public:
     StringRef target = targetAttr.strref();
     StringRef key = target.starts_with("cuda:")  ? "nvidia"
                     : target.starts_with("hip:") ? "amd"
+                    : target.starts_with("ppu:") ? "ppu"
                                                  : "";
     if (key.empty()) {
       module.emitError("unsupported ConSan target '") << target << "'";

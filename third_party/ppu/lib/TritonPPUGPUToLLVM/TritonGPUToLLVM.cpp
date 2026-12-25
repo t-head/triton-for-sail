@@ -25,6 +25,7 @@
 #include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "TritonPPUGPUToLLVM/Passes.h"
 #include "TritonPPUGPUToLLVM/Utility.h"
+#include "TritonPPUGPUTransforms/ClusterBarrierInsertion.h"
 #include "Utility.h"
 #include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"
 #include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
@@ -87,6 +88,12 @@ public:
     addIllegalDialect<triton::ppu_gpu::TritonPPUGPUDialect>();
     addIllegalDialect<mlir::gpu::GPUDialect>();
     addLegalOp<mlir::UnrealizedConversionCastOp>();
+
+    // Warp specialization is lowered later.
+    addLegalOp<triton::gpu::WarpSpecializeOp>();
+    addLegalOp<triton::gpu::WarpYieldOp>();
+    addLegalOp<triton::gpu::WarpSpecializePartitionsOp>();
+    addLegalOp<triton::gpu::WarpReturnOp>();
   }
 };
 
@@ -194,8 +201,10 @@ struct ConvertTritonGPUToLLVMPPU
     : public triton::impl::ConvertTritonGPUToLLVMPPUBase<ConvertTritonGPUToLLVMPPU> {
   using ConvertTritonGPUToLLVMPPUBase::ConvertTritonGPUToLLVMPPUBase;
 
-  ConvertTritonGPUToLLVMPPU(int32_t computeCapability)
-      : ConvertTritonGPUToLLVMPPUBase({computeCapability}) {}
+  ConvertTritonGPUToLLVMPPU(int32_t computeCapability,
+                            bool isFpSanInstrumented = false)
+      : ConvertTritonGPUToLLVMPPUBase(
+            {computeCapability, isFpSanInstrumented}) {}
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
@@ -206,7 +215,18 @@ struct ConvertTritonGPUToLLVMPPU
     ModuleAllocation allocation(
         mod, mlir::triton::ppu_gpu::getPPUAllocationAnalysisScratchSizeFn(
                  targetInfo));
-    ModuleMembarAnalysis membarPass(allocation);
+    mlir::triton::ppu_gpu::runClusterBarrierInsertion(allocation,
+                                                      computeCapability);
+    if (failed(mlir::triton::ppu_gpu::runCrossCTAMBarrierInitSyncInsertion(
+            allocation, computeCapability)))
+      return signalPassFailure();
+
+    ModuleMembarAnalysis membarPass(
+        allocation, [](Operation *before, Operation *after, bool beforeIsRead,
+                       bool afterIsRead, Allocation *allocation) {
+          return canSkipBarSync(before, after, beforeIsRead, afterIsRead,
+                                allocation);
+        });
     membarPass.run();
     bool hasGlobalScratchAlloc = false;
     mod.walk([&](triton::gpu::GlobalScratchAllocOp) {
@@ -240,6 +260,8 @@ struct ConvertTritonGPUToLLVMPPU
     int benefit = patternBenefitPrioritizeOverLLVMConversions;
     mlir::triton::ppu::populateConvertLayoutOpToLLVMPatterns(
         typeConverter, targetInfo, patterns, benefit);
+    mlir::triton::ppu::populateTMAToLLVMPatterns(typeConverter, targetInfo,
+                                                 patterns, benefit);
     populateDotOpToLLVMPatterns(typeConverter, patterns, computeCapability,
                                 benefit);
     populateElementwiseOpToLLVMPatterns(typeConverter, patterns,
@@ -257,6 +279,9 @@ struct ConvertTritonGPUToLLVMPPU
                                                targetInfo, benefit);
     mlir::triton::populateGatherOpToLLVMPatterns(typeConverter, patterns,
                                                  targetInfo, benefit);
+    populateBarrierOpToLLVMPatterns(typeConverter, patterns, benefit,
+                                    targetInfo);
+    populateClusterOpsToLLVMPatterns(typeConverter, patterns, benefit);
     mlir::triton::populateHistogramOpToLLVMPatterns(typeConverter, patterns,
                                                     targetInfo, benefit);
     mlir::triton::populatePrintOpToLLVMPattern(typeConverter, patterns,
@@ -349,8 +374,36 @@ std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass() {
   return std::make_unique<ConvertTritonGPUToLLVMPPU>();
 }
 std::unique_ptr<OperationPass<ModuleOp>>
-createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability) {
-  return std::make_unique<ConvertTritonGPUToLLVMPPU>(computeCapability);
+createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability,
+                                    bool isFpSanInstrumented) {
+  return std::make_unique<ConvertTritonGPUToLLVMPPU>(computeCapability,
+                                                     isFpSanInstrumented);
+}
+
+bool ppu::canSkipBarSync(Operation *before, Operation *after,
+                         bool /*beforeIsRead*/, bool /*afterIsRead*/,
+                         Allocation * /*allocation*/) {
+  // These mbarrier ops are single threaded, so are always synchronized wrt.
+  // each other.
+  if (isa<triton::ppu_gpu::InitBarrierOp, triton::ppu_gpu::InvalBarrierOp,
+          triton::ppu_gpu::BarrierExpectOp>(before) &&
+      isa<triton::ppu_gpu::InitBarrierOp, triton::ppu_gpu::InvalBarrierOp,
+          triton::ppu_gpu::BarrierExpectOp>(after))
+    return true;
+
+  // wait_barrier will never run ahead of the load it's waiting on
+  if (isa<triton::ppu_gpu::TMALoadLikeOpInterface>(before) &&
+      isa<triton::ppu_gpu::WaitBarrierOp>(after))
+    return true;
+
+  // Identical same-width commutative atomics can be freely reordered.
+  auto beforeAtomic = dyn_cast<triton::gpu::LocalAtomicScatterRMWOp>(before);
+  auto afterAtomic = dyn_cast<triton::gpu::LocalAtomicScatterRMWOp>(after);
+  return beforeAtomic && afterAtomic && beforeAtomic.isCommutative() &&
+         afterAtomic.isCommutative() &&
+         beforeAtomic.getAtomicRmwOp() == afterAtomic.getAtomicRmwOp() &&
+         beforeAtomic.getDst().getType().getElementType() ==
+             afterAtomic.getDst().getType().getElementType();
 }
 
 } // namespace triton

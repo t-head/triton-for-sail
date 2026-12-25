@@ -1094,7 +1094,7 @@ def test_reduce_layouts(M, N, src_layout, axis, epilogue_kind, dtype_str, saniti
     torch.testing.assert_close(z, z_ref.to(torch_dtype))
 
 
-@pytest.mark.skipif(not is_cuda(), reason="NVIDIA redux instructions")
+@pytest.mark.skipif(not (is_cuda() or is_ppu()), reason="Requires CUDA or PPU redux instructions")
 @pytest.mark.parametrize("size, group_bit, broadcast_bits",
                          [(16, i, ()) for i in range(5)] + [(8, 0, ()),
                                                             (32, 0, ())] + [(16, i, (i, ))
@@ -1222,7 +1222,6 @@ def test_reduce_partitioned(size, group_bit, broadcast_bits, op, dtype_str, prop
         zero = expected == 0
         np.testing.assert_array_equal(np.signbit(actual[zero]), np.signbit(expected[zero]))
 
-    ptx = compiled.asm["ptx"]
     if major >= 10 and op in ("min", "max"):
         profitable = group_stride == 1 or (group_stride == 2 and size >= 8)
     else:
@@ -1230,6 +1229,28 @@ def test_reduce_partitioned(size, group_bit, broadcast_bits, op, dtype_str, prop
     use_redux = size == 32 or (profitable and "64" not in dtype_str)
     if is_float and major != 10:
         use_redux = False
+
+    if is_ppu():
+        redux_calls = [
+            line for line in compiled.asm["llir"].splitlines() if "call" in line and "@llvm.nvvm.redux.sync." in line
+        ]
+        shuffle_calls = [
+            line for line in compiled.asm["llir"].splitlines()
+            if "call" in line and "@llvm.nvvm.shfl.sync.bfly" in line
+        ]
+        if use_redux:
+            expected_count = group_stride
+            if "64" in dtype_str:
+                expected_count = 3 if op == "add" else 2
+            assert len(redux_calls) == expected_count
+            assert all("i32 -1)" in line for line in redux_calls)
+            assert not shuffle_calls
+        else:
+            assert not redux_calls
+            assert shuffle_calls
+        return
+
+    ptx = compiled.asm["ptx"]
     if use_redux:
         expected_count = group_stride
         if "64" in dtype_str:
@@ -1250,7 +1271,7 @@ def test_reduce_partitioned(size, group_bit, broadcast_bits, op, dtype_str, prop
         assert "shfl.sync.bfly" in ptx
 
 
-@pytest.mark.skipif(not is_cuda(), reason="NVIDIA redux instructions")
+@pytest.mark.skipif(not (is_cuda() or is_ppu()), reason="Requires CUDA or PPU redux instructions")
 @pytest.mark.parametrize("op", ["add", "xor", "max"])
 def test_reduce_broadcast_across_warps(op, device):
     import numpy as np
@@ -1278,8 +1299,19 @@ def test_reduce_broadcast_across_warps(op, device):
     reduce_fn = {"add": np.add, "xor": np.bitwise_xor, "max": np.maximum}[op]
     assert y.item() == reduce_fn.reduce(values)
     # One full-warp redux, then one redux over four broadcast warp results.
-    assert compiled.asm["ptx"].count("redux.sync.") == 2
-    assert "shfl.sync.bfly" not in compiled.asm["ptx"]
+    if is_ppu():
+        llir = compiled.asm["llir"]
+        redux_calls = [
+            line for line in llir.splitlines() if "call" in line and "@llvm.nvvm.redux.sync." in line
+        ]
+        shuffle_calls = [
+            line for line in llir.splitlines() if "call" in line and "@llvm.nvvm.shfl.sync.bfly" in line
+        ]
+        assert len(redux_calls) == 2
+        assert not shuffle_calls
+    else:
+        assert compiled.asm["ptx"].count("redux.sync.") == 2
+        assert "shfl.sync.bfly" not in compiled.asm["ptx"]
 
 
 @pytest.mark.parametrize("M", [32, 64, 128, 256])

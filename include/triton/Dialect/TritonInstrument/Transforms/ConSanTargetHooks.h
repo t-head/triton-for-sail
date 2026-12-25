@@ -6,6 +6,7 @@
 #include "triton/Analysis/BufferRegion.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonInstrument/IR/Utility.h"
+#include "llvm/Support/ErrorHandling.h"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -109,6 +110,13 @@ struct WaitOpInfo {
   bool transferReads;
 };
 
+struct TMALoadInfo {
+  Value result;
+  Value barrier;
+  Value pred;
+  bool multicast;
+};
+
 struct AsyncProxyFenceInfo {
   bool cluster;
 };
@@ -147,10 +155,19 @@ public:
     return false;
   }
 
+  virtual void createAsyncProxyFence(ImplicitLocOpBuilder &b) const {
+    llvm_unreachable("target does not support async proxy fences");
+  }
+
   virtual bool needsPtxasMaskedStoreBarrierWorkaround() const { return false; }
 
   virtual Value getIssuerCTAPred(ImplicitLocOpBuilder &b,
                                  Operation *op) const = 0;
+
+  virtual std::optional<TMALoadInfo>
+  getTMALoadInfo(Operation *op) const {
+    return std::nullopt;
+  }
 
   // Publish shared-cluster state initialization through the target's native
   // cluster rendezvous, which may consist of multiple operations.

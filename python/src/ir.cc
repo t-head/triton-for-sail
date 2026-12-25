@@ -756,7 +756,7 @@ void init_triton_ir(py::module_ &m) {
                  // Check for tt.nv_tma_desc = 1
                  if (auto dAttr = dyn_cast<DictionaryAttr>(attr)) {
                    if (dAttr.contains("tt.nv_tma_desc")) {
-                     strVec.push_back("nvTmaDesc");
+                     strVec.push_back("tmaDesc");
                      continue;
                    }
                  }

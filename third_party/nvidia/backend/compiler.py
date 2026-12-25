@@ -177,6 +177,7 @@ class CUDAOptions:
 
 
 class CUDABackend(BaseBackend):
+    tma_desc_type = "nvTmaDesc"
 
     @staticmethod
     def supports_target(target: GPUTarget):

@@ -22,6 +22,7 @@
  */
 
 #include "Dialect/PPUGPU/IR/Dialect.h"
+#include "Dialect/PPUWS/IR/Dialect.h"
 #include "Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "PPUGPUToLLVM/Passes.h"
 #include "TritonPPUGPUToLLVM/Passes.h"
@@ -30,6 +31,8 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/NVVM/NVVMToLLVMIRTranslation.h"
 #include "passes.h"
+#include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
+#include "ppu/ppu0017/include/Transforms/Passes.h"
 #include "llvm/IR/Constants.h"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
@@ -45,9 +48,10 @@ void init_triton_ppu_passes_ttgpuir(py::module_ &m) {
               capability));
         });
   m.def("add_to_llvmir",
-        [](mlir::PassManager &pm, int32_t capability) {
+        [](mlir::PassManager &pm, int32_t capability,
+           bool isFpSanInstrumented) {
           pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(
-              capability));
+              capability, isFpSanInstrumented));
         });
   ADD_PASS_WRAPPER_0("add_accelerate_matmul", mlir::createTritonPPUGPUAccelerateMatmul);
   ADD_PASS_WRAPPER_0("add_convert_libdevice_func_to_ppu",
@@ -56,10 +60,58 @@ void init_triton_ppu_passes_ttgpuir(py::module_ &m) {
   ADD_PASS_WRAPPER_0("add_optimize_native_fp8_dot_b", mlir::createTritonPPUGPUOptimizeNativeFp8DotB);
 }
 
+static std::unique_ptr<mlir::Pass>
+createTritonPPUGPUFenceInsertionWrapper(int32_t capability) {
+  mlir::TritonPPUGPUFenceInsertionOptions options;
+  options.computeCapability = capability;
+  return mlir::createTritonPPUGPUFenceInsertion(options);
+}
+
+static std::unique_ptr<mlir::Pass>
+createTritonPPUGPUProxyFenceInsertionWrapper(int32_t capability) {
+  mlir::TritonPPUGPUProxyFenceInsertionOptions options;
+  options.computeCapability = capability;
+  return mlir::createTritonPPUGPUProxyFenceInsertion(options);
+}
+
+static std::unique_ptr<mlir::Pass>
+createTritonPPUGPUHoistMBarrierLifecycleWrapper(int32_t capability) {
+  mlir::TritonPPUGPUHoistMBarrierLifecyclePassOptions options;
+  options.computeCapability = capability;
+  return mlir::createTritonPPUGPUHoistMBarrierLifecyclePass(options);
+}
+
 void init_triton_ppu_passes_ttppugpuir(py::module_ &m) {
+  ADD_PASS_WRAPPER_0("add_assign_cga_layouts",
+                     mlir::createTritonPPUGPUAssignCGALayoutsPass);
+  ADD_PASS_WRAPPER_0("add_optimize_cta_locality",
+                     mlir::createTritonPPUGPUOptimizeCTALocalityPass);
+  ADD_PASS_WRAPPER_1("add_fence_insertion",
+                     createTritonPPUGPUFenceInsertionWrapper, int32_t);
+  ADD_PASS_WRAPPER_1("add_proxy_fence_insertion",
+                     createTritonPPUGPUProxyFenceInsertionWrapper, int32_t);
+  ADD_PASS_WRAPPER_1("add_hoist_mbarrier_lifecycle",
+                     createTritonPPUGPUHoistMBarrierLifecycleWrapper, int32_t);
+  ADD_PASS_WRAPPER_0("add_tma_lowering",
+                     mlir::createTritonPPUGPUTMALoweringPass);
   ADD_PASS_WRAPPER_0("add_aiu_lowering", mlir::createTritonPPUAIULoweringPass);
   ADD_PASS_WRAPPER_0("add_ppugpu_to_llvm",
                      mlir::triton::createConvertPPUGPUToLLVM);
+  ADD_PASS_WRAPPER_0("add_warp_specialize_to_llvm",
+                     mlir::triton::createConvertWarpSpecializeToLLVMPPU);
+  ADD_PASS_WRAPPER_0("add_optimize_descriptor_encoding",
+                     mlir::createTritonPPUGPUOptimizeDescriptorEncodingPass);
+}
+
+void init_triton_ppu_passes_ppuws(py::module_ &m) {
+  ADD_PASS_WRAPPER_0("add_lower_warp_group",
+                     mlir::triton::createPPUWSLowerWarpGroup);
+}
+
+void init_triton_ppu_ppu0017_passes(py::module_ &m) {
+  // Meta's autoWS
+  ADD_PASS_OPTION_WRAPPER_2("add_ppu0017_warpspec",
+                            mlir::createPPUGPUWarpSpecialization, int, bool);
 }
 
 static void checkMatmulConstraints(const std::string &A_dtype,
@@ -111,17 +163,23 @@ static void checkMatmulConstraints(const std::string &A_dtype,
 }
 
 void init_triton_ppu(py::module_ &m) {
+  mlir::triton::ppu_gpu::registerConSanPPUHooks();
   auto passes = m.def_submodule("passes");
+  auto ppuws_m = passes.def_submodule("ppuws");
+  init_triton_ppu_passes_ppuws(ppuws_m);
   auto ttgpuir_m = passes.def_submodule("ttgpuir");
   init_triton_ppu_passes_ttgpuir(ttgpuir_m);
   auto ttppugpuir_m = passes.def_submodule("ttppugpuir");
   init_triton_ppu_passes_ttppugpuir(ttppugpuir_m);
+  auto ppu0017_m = passes.def_submodule("ppu0017");
+  init_triton_ppu_ppu0017_passes(ppu0017_m);
 
   // load dialects
   m.def("load_dialects", [](mlir::MLIRContext &context) {
     mlir::DialectRegistry registry;
     registry.insert<mlir::triton::ppu_gpu::TritonPPUGPUDialect,
-                    mlir::triton::ppugpu::PPUGPUDialect>();
+                    mlir::triton::ppugpu::PPUGPUDialect,
+                    mlir::triton::ppuws::PPUWSDialect>();
     mlir::registerNVVMDialectTranslation(registry);
     context.appendDialectRegistry(registry);
     context.loadAllAvailableDialects();
