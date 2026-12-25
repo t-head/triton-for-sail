@@ -2114,8 +2114,7 @@ def test_dot_explicit_and_implicit_upcasts_match(device, src_type, mid_type, m, 
 
 @pytest.mark.skipif(not (is_cuda() or is_ppu()), reason="Requires NVIDIA or PPU dot acceleration")
 @pytest.mark.parametrize("homomorphic_casts", [
-    pytest.param(False, id="non-homomorphic", marks=pytest.mark.xfail(
-        strict=True, reason="FPSan downcasts are non-homomorphic by default")),
+    pytest.param(False, id="non-homomorphic"),
     pytest.param(True, id="homomorphic"),
 ])
 def test_bf16_dot_sharding(device, homomorphic_casts, fresh_knobs):
@@ -2165,11 +2164,28 @@ def test_bf16_dot_sharding(device, homomorphic_casts, fresh_knobs):
     dot[(1, )](aw, bw, wholew, K_START=0, BLOCK_K=K, num_warps=4)
     fresh_knobs.compilation.fpsan_homomorphic_casts = homomorphic_casts
 
-    dot[(1, )](aw, bw, wholew, K_START=0, BLOCK_K=K, num_warps=4)
+    compiled = dot[(1, )](aw, bw, wholew, K_START=0, BLOCK_K=K, num_warps=4)
+    assert compiled.metadata.fpsan_homomorphic_casts == homomorphic_casts
+    assert "ttpg.warp_group_dot" not in compiled.asm["ttgir"]
     dot[(1, )](aw, bw, leftw, K_START=0, BLOCK_K=HALF, num_warps=4)
     dot[(1, )](aw, bw, rightw, K_START=HALF, BLOCK_K=HALF, num_warps=4)
     add[(1, )](leftw, rightw, splitw, num_warps=4)
-    torch.testing.assert_close(whole, split, atol=0, rtol=0)
+
+    def expected_payload(start, end):
+        bits = _mm_payload_bits(a_bits[:, start:end], b_bits[start:end, :], None, "bf16", "bf16", "f32")
+        payload = _mix_float_bits(bits, "f32")
+        if homomorphic_casts:
+            return payload & _low_mask_u64(16)
+        return _cast_float_payload_u64(payload, 32, 16)
+
+    whole_payload = expected_payload(0, K)
+    left_payload = expected_payload(0, HALF)
+    right_payload = expected_payload(HALF, K)
+    split_payload = (left_payload + right_payload) & _low_mask_u64(16)
+    for actual, expected in ((whole, whole_payload), (left, left_payload), (right, right_payload), (split,
+                                                                                                    split_payload)):
+        _assert_payload_equal(actual, _unmix_payload_to_float_bits(expected, "bf16"))
+    assert _payload_equal(whole, split) == homomorphic_casts
 
 
 @pytest.mark.skipif(not is_cuda(), reason="Requires NVIDIA MMA v2")
