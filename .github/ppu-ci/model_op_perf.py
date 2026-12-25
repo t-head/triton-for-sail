@@ -418,11 +418,11 @@ def resolve(args):
         main = api.main()
         require(control == main, "trusted_control_changed_retry_from_main")
     actor = os.environ["GITHUB_ACTOR"]
-    actor_id = api.permission(actor)
     comment_id = None
     approval_body = None
     pr_number = None
     if event_name == "issue_comment":
+        actor_id = api.permission(actor)
         require(event.get("action") == "created" and "pull_request" in event["issue"], "not_pr_created_comment")
         comment = event["comment"]
         require(comment["user"]["login"] == actor and comment["user"]["id"] == actor_id, "comment_actor")
@@ -440,8 +440,15 @@ def resolve(args):
                 current.get("issue_url") == f"https://api.github.com/repos/{repository}/issues/{pr_number}",
                 "approval_comment_changed")
     elif event_name == "push":
-        # OLD=上一次push的head（须已含冻结套件），NEW=本次push；分支首推 fail-closed。
-        require(event.get("ref") == DEBUG_BRANCH and event.get("deleted") is False and
+        # push 调试路径不查协作者 REST 权限（能推送到该分支已证明写权限），身份直接取事件
+        # sender，resolve 因此零 API 依赖；OLD=上一次push的head（须已含冻结套件），NEW=本次push；
+        # 分支首推 fail-closed。真实 push 事件的 ref 带 refs/heads/ 前缀，两种形式均接受。
+        sender = event.get("sender") or {}
+        require(sender.get("login") == actor and type(sender.get("id")) is int and
+                sender["id"] > 0, "push_sender_protocol")
+        actor_id = sender["id"]
+        require(event.get("ref") in (DEBUG_BRANCH, "refs/heads/" + DEBUG_BRANCH) and
+                event.get("deleted") is False and
                 event.get("forced") in (True, False), "push_event_protocol")
         base = full_sha(event.get("before"))
         head = full_sha(event.get("after"))
@@ -450,6 +457,7 @@ def resolve(args):
         require(str(event.get("head_commit", {}).get("id", "")).lower() == head, "push_head_commit_changed")
     else:
         require(event_name == "workflow_dispatch", "unsupported_event")
+        actor_id = api.permission(actor)
         inputs = event["inputs"]
         base = full_sha(inputs.get("base_sha"))
         head = full_sha(inputs.get("head_sha"))

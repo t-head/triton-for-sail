@@ -1112,10 +1112,12 @@ class Request721Tests(unittest.TestCase):
 class PushDebugTests(unittest.TestCase):
     IMAGE = "registry.example/ppu@sha256:" + "d" * 64
 
-    def write_event(self, root, before="a" * 40, after="b" * 40, ref=CONTROL.DEBUG_BRANCH, commit_id=None):
+    def write_event(self, root, before="a" * 40, after="b" * 40, ref="refs/heads/" + CONTROL.DEBUG_BRANCH,
+                    commit_id=None, sender=None):
         event = {"repository": {"full_name": "owner/repo"}, "ref": ref, "before": before, "after": after,
                  "forced": False, "deleted": False,
-                 "head_commit": {"id": after if commit_id is None else commit_id}}
+                 "head_commit": {"id": after if commit_id is None else commit_id},
+                 "sender": {"login": "maintainer", "id": 7} if sender is None else sender}
         CONTROL.write_json(root / "event.json", event)
         return root / "event.json"
 
@@ -1130,19 +1132,21 @@ class PushDebugTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             event_path = self.write_event(root)
-            # push 调试路径不设置 MODEL_OP_PERF_ENABLED / MODEL_OP_DEPLOYMENT_CONFIRMED。
+            # push 调试路径不设置 MODEL_OP_PERF_ENABLED / MODEL_OP_DEPLOYMENT_CONFIRMED，
+            # 也不调用协作者 REST 权限接口（身份取事件 sender）。
             with mock.patch.dict(os.environ, self.environment(event_path), clear=True), \
                     mock.patch.object(CONTROL.GitHub, "permission", return_value=1) as permission, \
                     mock.patch.object(CONTROL, "git", return_value=b"") as git, \
                     mock.patch.object(CONTROL, "suite_snapshot", return_value=[]) as snapshot, \
                     mock.patch.object(CONTROL, "git_file", return_value=b"fixture"):
                 CONTROL.resolve(mock.Mock(repository="unused", output=root / "request.json"))
-            permission.assert_called_once_with("maintainer")
+            permission.assert_not_called()
             snapshot.assert_called_once_with("unused", "a" * 40)
             self.assertIn(("unused", "merge-base", "--is-ancestor", "a" * 40, "b" * 40),
                           [call.args for call in git.call_args_list])
             request = CONTROL.load_json(root / "request.json")
             self.assertEqual(request["event_name"], "push")
+            self.assertEqual((request["actor"], request["actor_id"]), ("maintainer", 7))
             self.assertIsNone(request["pr_number"])
             self.assertIsNone(request["comment_id"])
             self.assertIsNone(request["approval_body"])
@@ -1154,7 +1158,8 @@ class PushDebugTests(unittest.TestCase):
         cases = (("first_push", "push_base_unknown_second_push_required", {"before": "0" * 40}),
                  ("foreign_ref", "push_debug_branch_only", {"ref": "refs/heads/main", "env_ref": True}),
                  ("head_mismatch", "push_head_commit_changed", {"commit_id": "e" * 40}),
-                 ("push_head_unchanged", "push_head_unchanged", {"after": "a" * 40}))
+                 ("push_head_unchanged", "push_head_unchanged", {"after": "a" * 40}),
+                 ("sender_mismatch", "push_sender_protocol", {"sender": {"login": "someone-else", "id": 7}}))
         for name, code, overrides in cases:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
