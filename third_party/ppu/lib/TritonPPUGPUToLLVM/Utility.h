@@ -24,6 +24,9 @@
 #ifndef TRITON_CONVERSION_TRITONPPUGPU_TO_LLVM_UTILITY_H
 #define TRITON_CONVERSION_TRITONPPUGPU_TO_LLVM_UTILITY_H
 
+#include <cstdint>
+#include <optional>
+
 #include "third_party/ppu/include/TritonPPUGPUToLLVM/TIXAsmFormat.h"
 
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
@@ -64,8 +67,21 @@ Value llGetPid(Location loc, RewriterBase &rewriter, ModuleOp moduleOp,
                ProgramIDDim axis);
 
 /// Create a predicate with just single active thread.
-Value createElectPredicate(Location loc, RewriterBase &rewriter);
-Value createElectPredicateWarp0(Location loc, RewriterBase &rewriter);
+Value createElectPredicate(Location loc, OpBuilder &rewriter);
+Value createElectPredicateWarp0(Location loc, OpBuilder &rewriter);
+
+Value createTMAMulticastMask(Location loc, ConversionPatternRewriter &rewriter,
+                             uint16_t broadcastBits, Value ctaId = {});
+
+uint32_t getCGABroadcastMask(mlir::triton::gpu::MemDescType barrierTy);
+
+std::optional<Value>
+getLeaderCTAPredicate(Location loc, ConversionPatternRewriter &rewriter,
+                      mlir::triton::gpu::MemDescType barrierTy);
+
+Value getLeaderAddress(Location loc, ConversionPatternRewriter &rewriter,
+                       Value barrierPtr,
+                       mlir::triton::gpu::MemDescType barrierTy);
 
 // Create bar.warp.sync
 void createSyncWarp(Location loc, OpBuilder &builder);
@@ -86,6 +102,15 @@ Value toUniformB32(Location loc, PatternRewriter &rewriter, Value val);
 
 Value toUniformB64(Location loc, PatternRewriter &rewriter, Value val);
 
+// Upstream dropped SharedMemoryObject::getBaseBeforeSlice, but the AIU
+// shared-to-dot conversions still need the base pointer with the swizzle
+// offset backed out. Keeps the original computation.
+Value getBaseBeforeSlice(const mlir::LLVM::SharedMemoryObject &smemObj, int dim,
+                         Location loc, RewriterBase &rewriter);
+
+bool supportMMA(triton::DotOp op, int version, int computeCapability);
+
+bool supportMMA(Value value, int version);
 } // namespace PPU
 } // namespace LLVM
 

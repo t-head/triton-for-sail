@@ -106,6 +106,11 @@ public:
                           unsigned reduceLaneIdMask,
                           unsigned broadcastLaneIdMask) const = 0;
 
+  virtual Value toUniform(PatternRewriter &rewriter, Location loc,
+                          Value val) const {
+    return val;
+  }
+
   // Emits LLVM code with |rewriter| to print a message following the given
   // format from the device. |formatStrStart| is the pointer to the start of
   // the format string global variable; |args| are the arguments to fill
@@ -152,6 +157,8 @@ public:
     return 2;
   }
   virtual bool isCuda() const { return false; }
+
+  virtual bool needsTmaDescriptorAttribute() const { return isCuda(); }
 
   // Returns the shared memory partition size in bytes. A value of 0 means
   // shared memory is not partitioned.

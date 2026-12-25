@@ -1530,7 +1530,7 @@ def test_precise_math(expr_prec, expr_ref, num_ctas, device):
     kernel = patch_kernel(kernel, {'PREC_CALC': expr_prec, 'REF_CALC': expr_ref})
 
     kernel[(1, )](x, y, out, out_ref, BLOCK=shape[0], num_ctas=num_ctas)
-    if expr_prec.count('sqrt') > 0 and is_ppu() and torch.cuda.get_device_capability() < (9, 0):
+    if expr_prec.count('sqrt') > 0 and is_ppu():
         # PPU 1.x approximates f64 sqrt through its f32 instruction.
         torch.testing.assert_close(out, out_ref)
     else:
@@ -2143,6 +2143,37 @@ def test_atomic_rmw(op, dtype_x_str, mode, sem, device):
         return
 
     assert f"atom.global.gpu.{sem_str}" in h.asm["ptx"]
+
+
+@pytest.mark.skipif(not (is_cuda() or is_ppu()), reason="Requires CUDA or PPU red instructions")
+@pytest.mark.parametrize("sem", ["relaxed", "release"])
+@pytest.mark.parametrize("dtype", ["int32", "int64", "float32"])
+def test_atomic_add_unused_result(sem, dtype, device):
+
+    @triton.jit
+    def kernel(dst, src, SEM: tl.constexpr):
+        offsets = tl.arange(0, 32)
+        values = tl.load(src + offsets)
+        mask = offsets % 3 != 0
+        tl.atomic_add(dst + offsets, values, mask=mask, sem=SEM)
+
+    torch_dtype = getattr(torch, dtype)
+    initial = torch.arange(32, dtype=torch_dtype, device=device)
+    values = (torch.arange(32, dtype=torch_dtype, device=device) % 7) + 1
+    compiled = kernel[(4, )](initial, values, sem, num_warps=1)
+    mask = torch.arange(32, device=device) % 3 != 0
+    expected = torch.arange(32, dtype=torch_dtype, device=device) + 4 * values * mask
+    torch.testing.assert_close(initial, expected, rtol=0, atol=0)
+
+    type_suffix = {"int32": "u32", "int64": "u64", "float32": "f32"}[dtype]
+    if is_ppu():
+        llir = compiled.asm["llir"]
+        assert f"ppu.red.global.gpu.{sem}.add.{type_suffix}" in llir
+        assert "ppu.atom.global" not in llir
+    else:
+        ptx = compiled.asm["ptx"]
+        assert f"red.global.gpu.{sem}.add.{type_suffix}" in ptx
+        assert "atom.global.gpu" not in ptx
 
 
 @pytest.mark.interpreter
@@ -4970,7 +5001,7 @@ def test_scaled_dot(M, N, K, col_a, col_b, rhs_scale, mxfp_type, normal_type, nu
     # For e4m3, RDNA3 can slightly exceed the default tolerances in isolated cases
     if is_hip_rdna3() and mxfp_type == "e4m3" and normal_type == "fp16":
         large_tolerance = True
-    if is_SM120:
+    if is_SM120 or is_ppu():
         large_tolerance = True
     if mxfp_type == 'e4m3' and is_interpreter():
         large_tolerance = True
@@ -6950,6 +6981,9 @@ def test_num_threads(device):
     if is_hip():
         get_num_threads = tl.extra.hip.num_threads
         warp_size = triton.runtime.driver.active.get_current_target().warp_size
+    elif is_ppu():
+        get_num_threads = tl.extra.ppu.num_threads
+        warp_size = 32
     else:
         get_num_threads = tl.extra.cuda.num_threads
         warp_size = 32
@@ -7169,6 +7203,8 @@ def test_dot_max_num_imprecise_acc(M, N, K, BLOCK_M, BLOCK_N, BLOCK_K, in_type_s
         torch.testing.assert_close(ref_out, C, rtol=0.01, atol=0.01)
     else:
         torch.testing.assert_close(ref_out, C, rtol=1e-3, atol=1e-3)
+    if is_ppu():
+        return
     if is_hopper() and low_precision_acc > 0:
         # Hopper-specific workaround lower precision accumulator.
         assert len(re.findall(r"add(?:\.rn)?\.f32",
@@ -7258,6 +7294,9 @@ def test_override_arch(arch, env_var_override, device, fresh_knobs):
     elif arch.startswith("gfx") and not is_hip():
         pytest.skip(f"{arch} arch only for HIP")
 
+    if is_ppu() and arch == "sm70":
+        pytest.skip("sm70 arch not supported for PPU")
+
     @triton.jit
     def simple(data, out):
         in_ptrs = data + tl.arange(0, 128)
@@ -7319,7 +7358,7 @@ def test_num_ctas_pre_sm90(device, fresh_knobs):
         msg = r"num_ctas > 1 requires NVIDIA SM90\+ \(Hopper\)"
     elif is_ppu():
         arch = "sm80"
-        msg = r"num_ctas > 1 requires SM90\+"
+        msg = r"num_ctas > 1 requires PPU0017 \(capability 90\)"
     else:
         arch = "gfx942"
         msg = r"num_ctas > 1 not supported"

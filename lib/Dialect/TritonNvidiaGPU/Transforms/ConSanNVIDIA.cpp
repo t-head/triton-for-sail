@@ -48,6 +48,14 @@ public:
     return isa<ttng::CLCTryCancelOp>(op);
   }
 
+  std::optional<tti::TMALoadInfo>
+  getTMALoadInfo(Operation *op) const override {
+    if (auto loadOp = dyn_cast<ttng::TMALoadLikeOpInterface>(op))
+      return tti::TMALoadInfo{loadOp.getResult(), loadOp.getBarrier(),
+                              loadOp.getPred(), loadOp.getMulticast()};
+    return std::nullopt;
+  }
+
   std::optional<BarrierInitInfo>
   getBarrierInitInfo(Operation *op) const override {
     if (auto initOp = dyn_cast<ttng::InitBarrierOp>(op)) {
@@ -98,6 +106,10 @@ public:
       needed |= hasSharedAccess(op, ttg::SharedKind::Async);
     });
     return needed;
+  }
+
+  void createAsyncProxyFence(ImplicitLocOpBuilder &b) const override {
+    ttng::FenceAsyncSharedOp::create(b, /*bCluster=*/false);
   }
 
   bool needsPtxasMaskedStoreBarrierWorkaround() const override { return true; }
