@@ -1686,7 +1686,7 @@ static Value rewriteChainToEncoding(Value v, Attribute enc, OpBuilder &b,
     auto newTy = ty.cloneWithEncoding(enc);
     auto newAttr = cast<DenseElementsAttr>(constOp.getValue()).reshape(newTy);
     Value newConst =
-        b.create<arith::ConstantOp>(constOp.getLoc(), newTy, newAttr);
+        arith::ConstantOp::create(b, constOp.getLoc(), newTy, newAttr);
     cache[v] = newConst;
     return newConst;
   }
