@@ -762,6 +762,20 @@ Operation *LayoutPropagation::rewriteOp(Operation *op) {
   return nullptr;
 }
 
+// Heuristic: a ConvertLayoutOp whose source and target distribute elements
+// across warps differently requires a cross-warp shared-memory transfer, which
+// is prone to bank conflicts. Avoiding such a conversion can justify
+// rematerializing an expensive load that would otherwise be a fixed anchor.
+static bool isConflictProneConversion(ConvertLayoutOp convertOp) {
+  auto srcTy = dyn_cast<RankedTensorType>(convertOp.getSrc().getType());
+  auto dstTy = dyn_cast<RankedTensorType>(convertOp.getType());
+  if (!srcTy || !dstTy)
+    return false;
+  if (isa<DotOperandEncodingAttr>(dstTy.getEncoding()))
+    return false;
+  return getWarpsPerCTA(srcTy) != getWarpsPerCTA(dstTy);
+}
+
 bool canBeRemat(Operation *op) {
   if (isa<LoadOp, StoreOp>(op))
     return !isExpensiveLoadOrStore(op);
@@ -1643,6 +1657,134 @@ void hoistConvert(ModuleOp module) {
     layoutRemat.cleanup();
   });
 }
+
+// Rewrite the defining chain of `v` to encoding `enc`, cloning layout-polymorphic
+// ops (make_range/splat/addptr/cmpi/...). Stop at values already carrying `enc`
+// (e.g. the reduction's slice result), block arguments, or reductions/loads/
+// stores/conversions themselves. Operands are rewritten before the cloned user
+// so they dominate it.
+static Value rewriteChainToEncoding(Value v, Attribute enc, OpBuilder &b,
+                                    DenseMap<Value, Value> &cache) {
+  auto it = cache.find(v);
+  if (it != cache.end())
+    return it->second;
+  auto ty = dyn_cast<RankedTensorType>(v.getType());
+  if (!ty || ty.getEncoding() == enc) {
+    cache[v] = v;
+    return v;
+  }
+  Operation *def = v.getDefiningOp();
+  if (!def || isa<ReduceOp, LoadOp, StoreOp, ConvertLayoutOp>(def)) {
+    cache[v] = v;
+    return v;
+  }
+  // A constant carries its value in a typed attribute; cloning it and only
+  // retyping the result leaves the attribute's encoding stale and fails the
+  // arith.constant value/result type verifier. Rebuild the attribute with the
+  // target encoding (same shape/element type) so value and result agree.
+  if (auto constOp = dyn_cast<arith::ConstantOp>(def)) {
+    auto newTy = ty.cloneWithEncoding(enc);
+    auto newAttr = cast<DenseElementsAttr>(constOp.getValue()).reshape(newTy);
+    Value newConst =
+        arith::ConstantOp::create(b, constOp.getLoc(), newTy, newAttr);
+    cache[v] = newConst;
+    return newConst;
+  }
+  SmallVector<Value> newOperands;
+  for (Value orig : def->getOperands())
+    newOperands.push_back(rewriteChainToEncoding(orig, enc, b, cache));
+  Operation *newOp = b.clone(*def);
+  for (auto [operand, newVal] : llvm::zip(newOp->getOpOperands(), newOperands))
+    operand.set(newVal);
+  for (Value result : newOp->getResults())
+    if (auto rty = dyn_cast<RankedTensorType>(result.getType()))
+      result.setType(rty.cloneWithEncoding(enc));
+  cache[v] = newOp->getResult(0);
+  return newOp->getResult(0);
+}
+
+// Eliminate conflict-prone cross-warp reduce->store conversions: when a store
+// consumes a reduction's slice result through a slice->blocked convert_layout,
+// align the store pointer/mask chain to the slice layout so the store writes the
+// slice result directly, avoiding the shared-memory redistribution. The store
+// lowering handles slice replication via its redundant-thread predicate.
+void mergeReduceStoreConversions(ModuleOp module) {
+  module.walk([&](FuncOp funcOp) {
+    SmallVector<triton::StoreOp> stores;
+    funcOp.walk([&](triton::StoreOp s) { stores.push_back(s); });
+    for (triton::StoreOp store : stores) {
+      auto cvt = store.getValue().getDefiningOp<ConvertLayoutOp>();
+      if (!cvt)
+        continue;
+      auto srcTy = dyn_cast<RankedTensorType>(cvt.getSrc().getType());
+      auto dstTy = dyn_cast<RankedTensorType>(cvt.getType());
+      if (!srcTy || !dstTy)
+        continue;
+      auto sliceEnc = dyn_cast<SliceEncodingAttr>(srcTy.getEncoding());
+      if (!sliceEnc || !isa<BlockedEncodingAttr>(dstTy.getEncoding()))
+        continue;
+      if (!isConflictProneConversion(cvt))
+        continue;
+      // The slice source must derive from a reduction (possibly through casts
+      // or elementwise mixes with a loop-carried accumulator). Search all
+      // operands recursively; defining-op chains terminate at block arguments.
+      std::function<bool(Operation *)> derivesFromReduce = [&](Operation *op) -> bool {
+        if (!op)
+          return false;
+        if (isa<ReduceOp>(op))
+          return true;
+        if (op->hasTrait<OpTrait::Elementwise>() ||
+            isa<arith::TruncFOp, arith::ExtFOp>(op)) {
+          for (Value operand : op->getOperands())
+            if (derivesFromReduce(operand.getDefiningOp()))
+              return true;
+        }
+        return false;
+      };
+      if (!derivesFromReduce(cvt.getSrc().getDefiningOp()))
+        continue;
+      Value ptr = store.getPtr();
+      Value newPtr;
+      if (auto blockArg = dyn_cast<BlockArgument>(ptr)) {
+        // Loop-carried store pointer: rewrite the scf.for iter arg (init, yield
+        // and type) to the slice layout so the carried pointer stays slice.
+        auto forOp = dyn_cast<scf::ForOp>(blockArg.getOwner()->getParentOp());
+        if (!forOp)
+          continue;
+        unsigned idx = blockArg.getArgNumber() - forOp.getNumInductionVars();
+        auto newTy =
+            cast<RankedTensorType>(blockArg.getType()).cloneWithEncoding(sliceEnc);
+        OpBuilder bInit(forOp);
+        DenseMap<Value, Value> initCache;
+        Value newInit = rewriteChainToEncoding(forOp.getInitArgs()[idx], sliceEnc,
+                                               bInit, initCache);
+        forOp.getInitArgsMutable()[idx].assign(newInit);
+        blockArg.setType(newTy);
+        forOp.getResult(idx).setType(newTy);
+        auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
+        OpBuilder bYield(yieldOp);
+        DenseMap<Value, Value> yieldCache;
+        Value newYield = rewriteChainToEncoding(yieldOp.getOperand(idx), sliceEnc,
+                                                bYield, yieldCache);
+        yieldOp.setOperand(idx, newYield);
+        newPtr = blockArg;
+      } else {
+        OpBuilder b(store);
+        DenseMap<Value, Value> cache;
+        newPtr = rewriteChainToEncoding(ptr, sliceEnc, b, cache);
+      }
+      OpBuilder bStore(store);
+      DenseMap<Value, Value> maskCache;
+      Value newMask = store.getMask()
+                          ? rewriteChainToEncoding(store.getMask(), sliceEnc, bStore, maskCache)
+                          : Value();
+      store.getPtrMutable().assign(newPtr);
+      store.getValueMutable().assign(cvt.getSrc());
+      if (newMask)
+        store.getMaskMutable().assign(newMask);
+    }
+  });
+}
 } // namespace
 
 class TritonGPURemoveLayoutConversionsPass
@@ -1704,6 +1846,14 @@ public:
     hoistConvert(m);
     LLVM_DEBUG({
       DBGS() << "Module after hoisting converts:\n";
+      m.dump();
+    });
+
+    // 3b. Merge conflict-prone reduce->store conversions by aligning the store
+    // pointer chain to the reduction's slice layout.
+    mergeReduceStoreConversions(m);
+    LLVM_DEBUG({
+      DBGS() << "Module after merging reduce->store conversions:\n";
       m.dump();
     });
 
