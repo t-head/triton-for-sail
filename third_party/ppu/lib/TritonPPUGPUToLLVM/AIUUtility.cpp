@@ -21,8 +21,11 @@
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "Utility.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
+#include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
+#include "triton/Tools/LayoutUtils.h"
 
 namespace mlir {
 namespace LLVM {
@@ -177,134 +180,96 @@ Value getSliceKOffset(ConversionPatternRewriter &rewriter, Location loc,
   }
 }
 
-DenseMap<unsigned, Value> getPPUAIUV1SwizzledSharedPtrs(
-    Location loc, const TargetInfoBase &target, unsigned inVec,
-    RankedTensorType srcTy, triton::gpu::MemDescType memTy,
-    triton::gpu::PPUAIUSharedEncodingAttr resSharedLayout, Type resElemTy,
-    SharedMemoryObject smemObj, RewriterBase &rewriter,
-    SmallVectorImpl<Value> &offsetVals) {
-  auto b = TritonLLVMOpBuilder(loc, rewriter);
-  auto dstPtrTy = ptr_ty(rewriter.getContext(), 3);
-  auto dstOffset =
-      dot(rewriter, loc, offsetVals, getStrides(smemObj, memTy, loc, rewriter));
-  Value dstPtrBase = b.gep(dstPtrTy, resElemTy, smemObj.getBase(), dstOffset);
-
-  auto srcEncoding = srcTy.getEncoding();
-  auto srcShape = srcTy.getShape();
-  auto srcShapePerCTA = triton::gpu::getShapePerCTA(srcTy);
-  unsigned numElems = triton::gpu::getTotalElemsPerThread(srcTy);
-  // swizzling params as described in TritonGPUAttrDefs.td
-  auto elemBytes = resElemTy.getIntOrFloatBitWidth() / 8;
-  // number of elements in one 32-byte channel slice
-  unsigned sliceElems = 32 / elemBytes;
-  // swizzle chunk is 16 bytes (8 elems for b16, 16 elems for b8)
-  unsigned outVec = sliceElems / 2;
-  auto outOrder = resSharedLayout.getOrder();
-
-  // Return values
-  DenseMap<unsigned, Value> ret;
-  // Tensor indices held by the current thread, as LLVM values
-  auto srcIndices = emitIndices(loc, rewriter, target, srcEncoding, srcTy,
-                                /*withCTAOffset=*/false);
-
-  auto aiuLoad = resSharedLayout.getAIUStrategy();
-  unsigned cubeC = aiuLoad[0];
-  unsigned cubeW = aiuLoad[1];
-  unsigned aiuWarpCopyC = aiuLoad[2];
-  unsigned aiuWarpCopyW = aiuLoad[3];
-  unsigned minVec = std::min(outVec, inVec);
-  unsigned elemsPerSlice = sliceElems * cubeW;
-  unsigned elemsPerCopy = cubeC * cubeW * aiuWarpCopyC * aiuWarpCopyW;
-  unsigned elemsPerCube = cubeC * cubeW;
-
-  for (unsigned elemIdx = 0; elemIdx < numElems; elemIdx += minVec) {
-    auto idx = srcIndices[elemIdx];
-    Value idxCol = idx[outOrder[0]]; // contiguous dimension
-    Value idxRow;
-    if (outOrder.size() >= 2) {
-      idxRow = idx[outOrder[1]]; // discontiguous dimension
-    } else {
-      idxRow = b.i32_val(0);
-    }
-
-    // element row index inside cube
-    Value idxRowInnerCube = b.urem(idxRow, b.i32_val(cubeW));
-    // cube row index inside tensor
-    Value idxRowCube = b.udiv(idxRow, b.i32_val(cubeW));
-    // element column index inside cube
-    Value idxColInnerCube = b.urem(idxCol, b.i32_val(cubeC));
-    // cube col index inside tensor
-    Value idxColCube = b.udiv(idxCol, b.i32_val(cubeC));
-    // warp channel index inside copy
-    Value warpCIdx = b.urem(idxColCube, b.i32_val(aiuWarpCopyC));
-    // warp width index insice copy
-    Value warpWIdx = b.urem(idxRowCube, b.i32_val(aiuWarpCopyW));
-    // copy index inside tensor
-    Value copyIdx = b.udiv(idxColCube, b.i32_val(aiuWarpCopyC));
-    // slice ID inside cube
-    Value sliceID = b.udiv(idxColInnerCube, b.i32_val(sliceElems));
-    // slice offset inside cube
-    Value sliceOffset = b.mul(sliceID, b.i32_val(elemsPerSlice));
-    // warp offset inside copy
-    Value warpOffset =
-        b.add(b.mul(warpWIdx, b.i32_val(elemsPerCube * aiuWarpCopyC)),
-              b.mul(warpCIdx, b.i32_val(elemsPerCube)));
-    // copy offset insice tensor
-    Value copyOffset = b.mul(copyIdx, b.i32_val(elemsPerCopy));
-
-    Value sliceStartOffset = b.add(copyOffset, b.add(warpOffset, sliceOffset));
-    Value sliceStartPtr =
-        b.gep(dstPtrTy, resElemTy, dstPtrBase, sliceStartOffset);
-
-    // column index inside slice, slice shape is (cubeW, sliceElems)
-    Value idxColInnerSlice = b.urem(idxColInnerCube, b.i32_val(sliceElems));
-    // new swizzled row index inside slice, swizzled slice shape is
-    // (cubeW/4, 4*sliceElems)
-    Value rowSwizzleID = b.udiv(idxRowInnerCube, b.i32_val(4));
-    // new linear slice index inside slice, slice shape is (cubeW/4,
-    // 4*sliceElems)
-    Value idxColSlicelinear = b.urem(
-        b.add(b.mul(idxRowInnerCube, b.i32_val(sliceElems)), idxColInnerSlice),
-        b.i32_val(4 * sliceElems));
-    // new column slice ID, vec=outVec
-    Value colSliceID = b.udiv(idxColSlicelinear, b.i32_val(outVec));
-
-    // rotated length: (((sliceID>1)|(sliceID<1))&0x3) << 1
-    // sliceID 0, 1, 2, 3 ---> rotated length: 0, 4, 2, 6
-    Value rotateLen = b.and_(
-        b.or_(b.lshr(sliceID, b.i32_val(1)), b.shl(sliceID, b.i32_val(1))),
-        b.i32_val(3));
-    rotateLen = b.shl(rotateLen, b.i32_val(1));
-    // rotate position bit
-    Value colBitPos = b.sub(b.i32_val(7), colSliceID);
-    Value ROrL = b.icmp_uge(colBitPos, rotateLen);
-    Value rotR = b.sub(colBitPos, rotateLen);
-    Value rotL = b.add(colBitPos, b.sub(b.i32_val(8), rotateLen));
-    Value colRotBitPos = b.select(ROrL, rotR, rotL);
-    Value colRotID = b.sub(b.i32_val(7), colRotBitPos);
-    Value colSwizzleID = b.xor_(colRotID, b.urem(rowSwizzleID, b.i32_val(2)));
-
-    Value swizzleOffset = b.add(b.mul(rowSwizzleID, b.i32_val(4 * sliceElems)),
-                                b.mul(colSwizzleID, b.i32_val(outVec)));
-
-    // for minVec is not equal to outVec
-    swizzleOffset = b.or_(swizzleOffset, b.urem(idxCol, b.i32_val(outVec)));
-    ret[elemIdx] = b.gep(dstPtrTy, resElemTy, sliceStartPtr, swizzleOffset);
-  }
-
-  return ret;
+// AIU copies tile the channel dimension first, with one cube per warp.
+static Value getCubeOffset(TritonLLVMOpBuilder &b, Value col, Value row,
+                           ArrayRef<unsigned> strategy, unsigned cubeElems) {
+  unsigned warpsC = strategy[2], warpsW = strategy[3];
+  Value cubeCol = b.udiv(col, b.i32_val(strategy[0]));
+  Value cubeRow = b.udiv(row, b.i32_val(strategy[1]));
+  Value copy = b.udiv(cubeCol, b.i32_val(warpsC));
+  Value warpC = b.urem(cubeCol, b.i32_val(warpsC));
+  Value warpW = b.urem(cubeRow, b.i32_val(warpsW));
+  Value warp = b.add(b.mul(warpW, b.i32_val(warpsC)), warpC);
+  Value cube = b.add(b.mul(copy, b.i32_val(warpsC * warpsW)), warp);
+  return b.mul(cube, b.i32_val(cubeElems));
 }
 
-DenseMap<unsigned, Value> getAIUSwizzledSharedPtrs(
-    Location loc, const TargetInfoBase &target, unsigned inVec,
-    RankedTensorType srcTy, triton::gpu::MemDescType memTy,
-    triton::gpu::PPUAIUSharedEncodingAttr resSharedLayout, Type resElemTy,
-    SharedMemoryObject smemObj, RewriterBase &rewriter,
-    SmallVectorImpl<Value> &offsetVals) {
-  assert(resSharedLayout.isPPU0010());
-  return getPPUAIUV1SwizzledSharedPtrs(loc, target, inVec, srcTy, memTy,
-                                       resSharedLayout, resElemTy, smemObj,
-                                       rewriter, offsetVals);
+static Value getAIUV1Offset(TritonLLVMOpBuilder &b, Value col, Value row,
+                            ArrayRef<unsigned> strategy, unsigned elemBytes) {
+  unsigned cubeC = strategy[0], cubeW = strategy[1];
+  Value base = getCubeOffset(b, col, row, strategy, cubeC * cubeW);
+  unsigned sliceElems = 32 / elemBytes;
+  unsigned vec = sliceElems / 2;
+  Value innerRow = b.urem(row, b.i32_val(cubeW));
+  Value innerCol = b.urem(col, b.i32_val(cubeC));
+  Value slice = b.udiv(innerCol, b.i32_val(sliceElems));
+  Value sliceOffset = b.mul(slice, b.i32_val(sliceElems * cubeW));
+
+  // Rotate the eight 16-byte groups of each four-row block by 0, 4, 2
+  // or 6 groups for channel slices 0, 1, 2 and 3, respectively.
+  Value block = b.udiv(innerRow, b.i32_val(4));
+  Value group =
+      b.add(b.mul(b.urem(innerRow, b.i32_val(4)), b.i32_val(2)),
+            b.udiv(b.urem(innerCol, b.i32_val(sliceElems)), b.i32_val(vec)));
+  Value rotation = b.or_(b.shl(b.and_(slice, b.i32_val(1)), b.i32_val(2)),
+                         b.and_(slice, b.i32_val(2)));
+  Value rotated = b.urem(b.add(group, rotation), b.i32_val(8));
+  Value swizzled = b.xor_(rotated, b.urem(block, b.i32_val(2)));
+  Value offset = b.add(b.mul(block, b.i32_val(4 * sliceElems)),
+                       b.mul(swizzled, b.i32_val(vec)));
+  return b.add(b.add(base, sliceOffset),
+               b.add(offset, b.urem(col, b.i32_val(vec))));
+}
+
+AIUSharedPtrs
+getAIUSwizzledSharedPtrs(Location loc, const TargetInfoBase &target,
+                         RankedTensorType regTy, triton::gpu::MemDescType memTy,
+                         const SharedMemoryObject &smemObj,
+                         RewriterBase &rewriter, unsigned maxVec) {
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  auto enc = cast<triton::gpu::PPUAIUSharedEncodingAttr>(memTy.getEncoding());
+  assert(enc.isPPU0010());
+  auto order = enc.getOrder();
+  auto strategy = enc.getAIUStrategy();
+  auto elemTy = smemObj.getBaseElemType();
+  unsigned elemBytes = elemTy.getIntOrFloatBitWidth() / 8;
+  auto regLayout = triton::gpu::toLinearLayout(regTy).removeZeroBasesAlongDim(
+      StringAttr::get(rewriter.getContext(), "register"));
+
+  // A vector must be contiguous in both register and physical channel order,
+  // and cannot cross the 16-byte swizzle boundary.
+  auto dims = standardOutDimNames(rewriter.getContext(), regTy.getRank());
+  std::swap(dims.front(), dims[order.front()]);
+  unsigned contiguous = regLayout.transposeOuts(dims).getNumConsecutiveInOut();
+  unsigned vec = std::min({maxVec, contiguous, 16u / elemBytes});
+  auto indices = emitIndices(loc, rewriter, target, regLayout, regTy,
+                             /*withCTAOffset=*/false);
+  auto offsets = smemObj.getOffsets();
+  auto shape = triton::gpu::getShapePerCTA(
+      enc, memTy.getAllocShape().take_back(regTy.getRank()));
+  SmallVector<Value> ptrs;
+  ptrs.reserve(indices.size() / vec);
+  for (unsigned i = 0; i < indices.size(); i += vec) {
+    // Subslice offsets are logical coordinates. Swizzling a relative
+    // coordinate and then adding a linear offset changes the phase.
+    auto &idx = indices[i];
+    for (unsigned d = 0; d < idx.size(); ++d)
+      idx[d] = b.add(idx[d], offsets[d]);
+    Value col = idx[order[0]];
+    Value row = order.size() > 1 ? idx[order[1]] : b.i32_val(0);
+    Value offset = getAIUV1Offset(b, col, row, strategy, elemBytes);
+    // Each outer coordinate selects a complete AIU tile.
+    if (order.size() > 2) {
+      unsigned stride = shape[order[0]] * shape[order[1]];
+      for (unsigned d : order.drop_front(2)) {
+        offset = b.add(offset, b.mul(idx[d], b.i32_val(stride)));
+        stride *= shape[d];
+      }
+    }
+    auto base = smemObj.getBase();
+    ptrs.push_back(b.gep(base.getType(), elemTy, base, offset));
+  }
+  return {vec, std::move(ptrs)};
 }
 
 } // namespace PPU

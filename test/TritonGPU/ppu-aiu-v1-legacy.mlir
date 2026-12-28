@@ -110,3 +110,42 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+#aiu = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [64, 16, 1, 1, 4], order = [1, 0]}>
+#trans = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [64, 16, 1, 1, 4], order = [0, 1]}>
+#blocked = #ttg.blocked<{sizePerThread = [1, 2], threadsPerWarp = [4, 8], warpsPerCTA = [1, 1], order = [1, 0]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:80", "ttg.threads-per-warp" = 32 : i32} {
+  // LAYOUT-LABEL: @aiu_transposed_slice
+  // LAYOUT: ttg.memdesc_trans
+  // LOWER-LABEL: @aiu_transposed_slice
+  // LOWER: llvm.load
+  tt.func private @aiu_transposed_slice(%arg: !ttg.memdesc<16x64xf16, #aiu, #smem>) -> tensor<32x16xf16, #blocked> {
+    %slice = ttg.memdesc_subslice %arg[0, 32] : !ttg.memdesc<16x64xf16, #aiu, #smem> -> !ttg.memdesc<16x32xf16, #aiu, #smem, 16x64>
+    %view = ttg.memdesc_trans %slice {order = array<i32: 1, 0>} : !ttg.memdesc<16x32xf16, #aiu, #smem, 16x64> -> !ttg.memdesc<32x16xf16, #trans, #smem, 64x16>
+    %val = ttg.local_load %view : !ttg.memdesc<32x16xf16, #trans, #smem, 64x16> -> tensor<32x16xf16, #blocked>
+    tt.return %val : tensor<32x16xf16, #blocked>
+  }
+}
+
+// -----
+
+#aiu = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [32, 16, 1, 1, 1], order = [1, 0]}>
+#trans = #ttg.ppu_aiu_shared<{versionMajor = 1, AIUStrategy = [32, 16, 1, 1, 1], order = [0, 1]}>
+#mma = #ttg.ppu_mma<{versionMajor = 1, versionMinor = 0, warpsPerCTA = [1, 1], instrShape = [16, 16], vecSize = 2}>
+#dot = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 4}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:80", "ttg.threads-per-warp" = 32 : i32} {
+  // LOWER-LABEL: @aiu_int8_transpose
+  // LOWER-NOT: ldmatrix
+  // LOWER: llvm.load
+  // LOWER-NOT: ldmatrix
+  // LOWER: llvm.return
+  tt.func private @aiu_int8_transpose(%arg: !ttg.memdesc<16x32xi8, #aiu, #smem>) -> tensor<32x16xi8, #dot> {
+    %view = ttg.memdesc_trans %arg {order = array<i32: 1, 0>} : !ttg.memdesc<16x32xi8, #aiu, #smem> -> !ttg.memdesc<32x16xi8, #trans, #smem>
+    %val = ttg.local_load %view : !ttg.memdesc<32x16xi8, #trans, #smem> -> tensor<32x16xi8, #dot>
+    tt.return %val : tensor<32x16xi8, #dot>
+  }
+}
