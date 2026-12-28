@@ -2,6 +2,7 @@
 #include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
@@ -1658,56 +1659,185 @@ void hoistConvert(ModuleOp module) {
   });
 }
 
-// Rewrite the defining chain of `v` to encoding `enc`, cloning layout-polymorphic
-// ops (make_range/splat/addptr/cmpi/...). Stop at values already carrying `enc`
-// (e.g. the reduction's slice result), block arguments, or reductions/loads/
-// stores/conversions themselves. Operands are rewritten before the cloned user
-// so they dominate it.
-static Value rewriteChainToEncoding(Value v, Attribute enc, OpBuilder &b,
-                                    DenseMap<Value, Value> &cache) {
-  auto it = cache.find(v);
-  if (it != cache.end())
-    return it->second;
-  auto ty = dyn_cast<RankedTensorType>(v.getType());
-  if (!ty || ty.getEncoding() == enc) {
-    cache[v] = v;
-    return v;
+class ReduceStoreLayoutPlan {
+public:
+  explicit ReduceStoreLayoutPlan(triton::StoreOp store)
+      : store(store), loop(dyn_cast<scf::ForOp>(store->getParentOp())) {}
+
+  LogicalResult plan(Attribute encoding) {
+    if (failed(planValue(store.getPtr(), encoding, store, storeGraph)) ||
+        (store.getMask() &&
+         failed(planValue(store.getMask(), encoding, store, storeGraph))))
+      return failure();
+    for (size_t i = 0; i < carried.size(); ++i) {
+      auto [arg, enc] = carried[i];
+      unsigned index = arg.getArgNumber() - loop.getNumInductionVars();
+      auto yield = cast<scf::YieldOp>(loop.getBody()->getTerminator());
+      if (failed(planValue(loop.getInitArgs()[index], enc, loop, initGraph)) ||
+          failed(planValue(yield.getOperand(index), enc, yield, yieldGraph)))
+        return failure();
+    }
+    return success();
   }
-  Operation *def = v.getDefiningOp();
-  if (!def || isa<ReduceOp, LoadOp, StoreOp, ConvertLayoutOp>(def)) {
-    cache[v] = v;
-    return v;
+
+  void apply(Value reduced) {
+    OpBuilder builder(store);
+    IRMapping shadow;
+    if (!carried.empty()) {
+      builder.setInsertionPoint(loop);
+      IRMapping init = materialize(initGraph, {}, builder);
+      SmallVector<Value> initArgs;
+      for (const auto &entry : carried)
+        initArgs.push_back(init.lookupOrDefault(
+            loop.getInitArgs()[entry.first.getArgNumber() -
+                               loop.getNumInductionVars()]));
+      unsigned originalArgs = loop.getNumRegionIterArgs();
+      unsigned inductionVars = loop.getNumInductionVars();
+      // Keep the original recurrence for users that still need its layout.
+      auto newLoop = replaceForOpWithNewSignature(builder, loop, initArgs);
+      for (auto [entry, arg] : llvm::zip(
+               carried, newLoop.getRegionIterArgs().drop_front(originalArgs)))
+        shadow.map(entry.first, arg);
+      auto yield = cast<scf::YieldOp>(newLoop.getBody()->getTerminator());
+      builder.setInsertionPoint(yield);
+      IRMapping next = materialize(yieldGraph, shadow, builder);
+      auto operands = llvm::to_vector(yield.getOperands());
+      for (const auto &entry : carried)
+        operands.push_back(next.lookupOrDefault(
+            yield.getOperand(entry.first.getArgNumber() - inductionVars)));
+      scf::YieldOp::create(builder, yield.getLoc(), operands);
+      yield.erase();
+      loop.erase();
+    }
+    builder.setInsertionPoint(store);
+    IRMapping values = materialize(storeGraph, shadow, builder);
+    store.getPtrMutable().assign(values.lookupOrDefault(store.getPtr()));
+    if (store.getMask())
+      store.getMaskMutable().assign(values.lookupOrDefault(store.getMask()));
+    store.getValueMutable().assign(reduced);
   }
-  // A constant carries its value in a typed attribute; cloning it and only
-  // retyping the result leaves the attribute's encoding stale and fails the
-  // arith.constant value/result type verifier. Rebuild the attribute with the
-  // target encoding (same shape/element type) so value and result agree.
-  if (auto constOp = dyn_cast<arith::ConstantOp>(def)) {
-    auto newTy = ty.cloneWithEncoding(enc);
-    auto newAttr = cast<DenseElementsAttr>(constOp.getValue()).reshape(newTy);
-    Value newConst =
-        arith::ConstantOp::create(b, constOp.getLoc(), newTy, newAttr);
-    cache[v] = newConst;
-    return newConst;
+
+private:
+  struct Graph {
+    DenseMap<Value, Attribute> encodings;
+    SmallVector<Value> order;
+    SmallVector<BlockArgument> carriedArgs;
+  };
+
+  LogicalResult planValue(Value value, Attribute encoding, Operation *before,
+                          Graph &graph) {
+    if (!dominance.properlyDominates(value, before))
+      return failure();
+    auto type = dyn_cast<RankedTensorType>(value.getType());
+    if (!type)
+      return success(!isa<ShapedType>(value.getType()));
+    auto distributed = dyn_cast_or_null<DistributedEncodingTrait>(encoding);
+    if (!distributed || distributed.getRepOrder().size() != type.getRank())
+      return failure();
+    auto [position, inserted] = graph.encodings.try_emplace(value, encoding);
+    if (!inserted)
+      return success(position->second == encoding);
+    if (type.getEncoding() == encoding)
+      return success();
+
+    auto *interface =
+        encoding.getDialect()
+            .getRegisteredInterface<DialectVerifyTensorLayoutInterface>();
+    ScopedDiagnosticHandler diagnostics(store.getContext(),
+                                        [](Diagnostic &) { return success(); });
+    if (!interface || failed(interface->verifyTensorLayout(
+                          encoding, type.cloneWithEncoding(encoding), before,
+                          [&] { return emitError(before->getLoc()); })))
+      return failure();
+
+    if (auto arg = dyn_cast<BlockArgument>(value)) {
+      if (!loop || arg.getOwner() != loop.getBody() ||
+          arg.getArgNumber() < loop.getNumInductionVars())
+        return failure();
+      auto [entry, added] = carriedEncodings.try_emplace(arg, encoding);
+      if (!added && entry->second != encoding)
+        return failure();
+      if (added)
+        carried.emplace_back(arg, encoding);
+      graph.carriedArgs.push_back(arg);
+      return success();
+    }
+
+    Operation *op = value.getDefiningOp();
+    if (op->getNumResults() != 1 || op->getNumRegions() || !isPure(op))
+      return failure();
+    if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+      if (!isa<DenseElementsAttr>(constant.getValue()))
+        return failure();
+    } else if (auto convert = dyn_cast<ConvertLayoutOp>(op)) {
+      if (failed(planValue(convert.getSrc(), encoding, before, graph)))
+        return failure();
+    } else if (isa<MakeRangeOp>(op)) {
+      if (type.getRank() != 1)
+        return failure();
+    } else {
+      bool expand = isa<ExpandDimsOp>(op);
+      bool splat = isa<SplatOp>(op);
+      bool broadcast = isa<BroadcastOp>(op);
+      bool elementwise = isa<AddPtrOp>(op) ||
+                         (op->getName().getDialectNamespace() == "arith" &&
+                          op->hasTrait<OpTrait::Elementwise>());
+      if (!expand && !splat && !broadcast && !elementwise)
+        return failure();
+      Attribute source = inferSrcEncoding(op, encoding);
+      if (!source || inferDstEncoding(op, source) != encoding)
+        return failure();
+      for (Value operand : op->getOperands()) {
+        auto operandTy = dyn_cast<RankedTensorType>(operand.getType());
+        if ((splat && operandTy) ||
+            (elementwise && operandTy &&
+             operandTy.getShape() != type.getShape()) ||
+            failed(planValue(operand, source, before, graph)))
+          return failure();
+      }
+    }
+    graph.order.push_back(value);
+    return success();
   }
-  SmallVector<Value> newOperands;
-  for (Value orig : def->getOperands())
-    newOperands.push_back(rewriteChainToEncoding(orig, enc, b, cache));
-  Operation *newOp = b.clone(*def);
-  for (auto [operand, newVal] : llvm::zip(newOp->getOpOperands(), newOperands))
-    operand.set(newVal);
-  for (Value result : newOp->getResults())
-    if (auto rty = dyn_cast<RankedTensorType>(result.getType()))
-      result.setType(rty.cloneWithEncoding(enc));
-  cache[v] = newOp->getResult(0);
-  return newOp->getResult(0);
-}
+
+  static IRMapping materialize(const Graph &graph, const IRMapping &shadow,
+                               OpBuilder &builder) {
+    IRMapping mapping;
+    for (BlockArgument arg : graph.carriedArgs)
+      mapping.map(arg, shadow.lookup(arg));
+    for (Value value : graph.order) {
+      Operation *op = value.getDefiningOp();
+      auto newType = cast<RankedTensorType>(value.getType())
+                         .cloneWithEncoding(graph.encodings.lookup(value));
+      if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+        auto attr =
+            cast<DenseElementsAttr>(constant.getValue()).reshape(newType);
+        mapping.map(value, arith::ConstantOp::create(builder, op->getLoc(),
+                                                     newType, attr)
+                               .getResult());
+      } else if (auto convert = dyn_cast<ConvertLayoutOp>(op)) {
+        mapping.map(value, mapping.lookupOrDefault(convert.getSrc()));
+      } else {
+        Operation *clone = builder.clone(*op, mapping);
+        clone->getResult(0).setType(newType);
+      }
+    }
+    return mapping;
+  }
+
+  triton::StoreOp store;
+  scf::ForOp loop;
+  DominanceInfo dominance;
+  Graph storeGraph, initGraph, yieldGraph;
+  DenseMap<Value, Attribute> carriedEncodings;
+  SmallVector<std::pair<BlockArgument, Attribute>> carried;
+};
 
 // Eliminate conflict-prone cross-warp reduce->store conversions: when a store
 // consumes a reduction's slice result through a slice->blocked convert_layout,
-// align the store pointer/mask chain to the slice layout so the store writes the
-// slice result directly, avoiding the shared-memory redistribution. The store
-// lowering handles slice replication via its redundant-thread predicate.
+// align the store pointer/mask chain to the slice layout so the store writes
+// the slice result directly, avoiding the shared-memory redistribution. The
+// store lowering handles slice replication via its redundant-thread predicate.
 void mergeReduceStoreConversions(ModuleOp module) {
   module.walk([&](FuncOp funcOp) {
     SmallVector<triton::StoreOp> stores;
@@ -1728,7 +1858,8 @@ void mergeReduceStoreConversions(ModuleOp module) {
       // The slice source must derive from a reduction (possibly through casts
       // or elementwise mixes with a loop-carried accumulator). Search all
       // operands recursively; defining-op chains terminate at block arguments.
-      std::function<bool(Operation *)> derivesFromReduce = [&](Operation *op) -> bool {
+      std::function<bool(Operation *)> derivesFromReduce =
+          [&](Operation *op) -> bool {
         if (!op)
           return false;
         if (isa<ReduceOp>(op))
@@ -1743,45 +1874,9 @@ void mergeReduceStoreConversions(ModuleOp module) {
       };
       if (!derivesFromReduce(cvt.getSrc().getDefiningOp()))
         continue;
-      Value ptr = store.getPtr();
-      Value newPtr;
-      if (auto blockArg = dyn_cast<BlockArgument>(ptr)) {
-        // Loop-carried store pointer: rewrite the scf.for iter arg (init, yield
-        // and type) to the slice layout so the carried pointer stays slice.
-        auto forOp = dyn_cast<scf::ForOp>(blockArg.getOwner()->getParentOp());
-        if (!forOp)
-          continue;
-        unsigned idx = blockArg.getArgNumber() - forOp.getNumInductionVars();
-        auto newTy =
-            cast<RankedTensorType>(blockArg.getType()).cloneWithEncoding(sliceEnc);
-        OpBuilder bInit(forOp);
-        DenseMap<Value, Value> initCache;
-        Value newInit = rewriteChainToEncoding(forOp.getInitArgs()[idx], sliceEnc,
-                                               bInit, initCache);
-        forOp.getInitArgsMutable()[idx].assign(newInit);
-        blockArg.setType(newTy);
-        forOp.getResult(idx).setType(newTy);
-        auto yieldOp = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
-        OpBuilder bYield(yieldOp);
-        DenseMap<Value, Value> yieldCache;
-        Value newYield = rewriteChainToEncoding(yieldOp.getOperand(idx), sliceEnc,
-                                                bYield, yieldCache);
-        yieldOp.setOperand(idx, newYield);
-        newPtr = blockArg;
-      } else {
-        OpBuilder b(store);
-        DenseMap<Value, Value> cache;
-        newPtr = rewriteChainToEncoding(ptr, sliceEnc, b, cache);
-      }
-      OpBuilder bStore(store);
-      DenseMap<Value, Value> maskCache;
-      Value newMask = store.getMask()
-                          ? rewriteChainToEncoding(store.getMask(), sliceEnc, bStore, maskCache)
-                          : Value();
-      store.getPtrMutable().assign(newPtr);
-      store.getValueMutable().assign(cvt.getSrc());
-      if (newMask)
-        store.getMaskMutable().assign(newMask);
+      ReduceStoreLayoutPlan rewrite(store);
+      if (succeeded(rewrite.plan(sliceEnc)))
+        rewrite.apply(cvt.getSrc());
     }
   });
 }

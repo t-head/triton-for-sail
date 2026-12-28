@@ -4056,3 +4056,89 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, "ttg.thr
     tt.return %3 : tensor<32xf32, #ttg.slice<{dim = 0, parent = #ttg.slice<{dim = 0, parent = #blocked1}>}>>
   }
 }
+
+// -----
+
+#reduction = #ttg.blocked<{sizePerThread = [1, 1, 1], threadsPerWarp = [1, 32, 1], warpsPerCTA = [1, 1, 2], order = [1, 0, 2]}>
+#reduced = #ttg.slice<{dim = 2, parent = #reduction}>
+#output = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [2, 1], order = [1, 0]}>
+#row = #ttg.slice<{dim = 1, parent = #output}>
+
+module attributes {"ttg.num-warps" = 2 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @reduce_store_rank_changing_mask
+  // CHECK: %[[RED:.+]] = "tt.reduce"
+  // CHECK: %[[SHARED:.+]] = ttg.convert_layout %[[RED]]
+  // CHECK: tt.store %{{.+}}, %[[RED]], %{{.+}} : tensor<4x32x!tt.ptr<f32>, #{{.+}}>
+  // CHECK: tt.store %arg2, %[[SHARED]]
+  tt.func public @reduce_store_rank_changing_mask(%input: tensor<4x32x8xf32, #reduction>, %dst: !tt.ptr<f32>, %original_ptr: tensor<4x32x!tt.ptr<f32>, #output>) {
+    %reduced = "tt.reduce"(%input) <{axis = 2 : i32}> ({
+    ^bb0(%lhs: f32, %rhs: f32):
+      %sum = arith.addf %lhs, %rhs : f32
+      tt.reduce.return %sum : f32
+    }) : (tensor<4x32x8xf32, #reduction>) -> tensor<4x32xf32, #reduced>
+    %value = ttg.convert_layout %reduced : tensor<4x32xf32, #reduced> -> tensor<4x32xf32, #output>
+    %row = tt.make_range {end = 4 : i32, start = 0 : i32} : tensor<4xi32, #row>
+    %expanded = tt.expand_dims %row {axis = 1 : i32} : tensor<4xi32, #row> -> tensor<4x1xi32, #output>
+    %offsets = tt.broadcast %expanded : tensor<4x1xi32, #output> -> tensor<4x32xi32, #output>
+    %ptrs = tt.splat %dst : !tt.ptr<f32> -> tensor<4x32x!tt.ptr<f32>, #output>
+    %ptr = tt.addptr %ptrs, %offsets : tensor<4x32x!tt.ptr<f32>, #output>, tensor<4x32xi32, #output>
+    %limit = arith.constant dense<3> : tensor<4x32xi32, #output>
+    %mask = arith.cmpi slt, %offsets, %limit : tensor<4x32xi32, #output>
+    tt.store %ptr, %value, %mask : tensor<4x32x!tt.ptr<f32>, #output>
+    tt.store %original_ptr, %value : tensor<4x32x!tt.ptr<f32>, #output>
+    tt.return
+  }
+
+  // CHECK-LABEL: @reduce_store_unsupported_mask
+  // CHECK: %[[RED:.+]] = "tt.reduce"
+  // CHECK: %[[CVT:.+]] = ttg.convert_layout %[[RED]]
+  // CHECK: tt.store %{{.+}}, %[[CVT]], %arg2
+  tt.func public @reduce_store_unsupported_mask(%input: tensor<4x32x8xf32, #reduction>, %dst: !tt.ptr<f32>, %mask: tensor<4x32xi1, #output>) {
+    %reduced = "tt.reduce"(%input) <{axis = 2 : i32}> ({
+    ^bb0(%lhs: f32, %rhs: f32):
+      %sum = arith.addf %lhs, %rhs : f32
+      tt.reduce.return %sum : f32
+    }) : (tensor<4x32x8xf32, #reduction>) -> tensor<4x32xf32, #reduced>
+    %value = ttg.convert_layout %reduced : tensor<4x32xf32, #reduced> -> tensor<4x32xf32, #output>
+    %ptr = tt.splat %dst : !tt.ptr<f32> -> tensor<4x32x!tt.ptr<f32>, #output>
+    tt.store %ptr, %value, %mask : tensor<4x32x!tt.ptr<f32>, #output>
+    tt.return
+  }
+}
+
+// -----
+
+#reduction = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [32, 1], warpsPerCTA = [1, 2], order = [0, 1]}>
+#reduced = #ttg.slice<{dim = 1, parent = #reduction}>
+#output = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [2], order = [0]}>
+
+module attributes {"ttg.num-warps" = 2 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @reduce_store_preserves_original_recurrence
+  // CHECK: %[[RED:.+]] = "tt.reduce"
+  // CHECK: %[[LOOP:[^: ]+]]:2 = scf.for
+  // CHECK-SAME: iter_args(%[[ORIGINAL:[^ ]+]] = {{[^,]+}}, %[[SHADOW:[^ ]+]] =
+  // CHECK: tt.store %[[SHADOW]], %[[RED]]
+  // CHECK: tt.store %[[ORIGINAL]], %arg2
+  // CHECK: scf.yield %{{[^,]+}}, %{{.+}}
+  // CHECK: tt.store %[[LOOP]]#0, %arg2
+  tt.func public @reduce_store_preserves_original_recurrence(%input: tensor<128x8xf32, #reduction>, %dst: !tt.ptr<f32>, %other: tensor<128xf32, #output>, %end: i32) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %reduced = "tt.reduce"(%input) <{axis = 1 : i32}> ({
+    ^bb0(%lhs: f32, %rhs: f32):
+      %sum = arith.addf %lhs, %rhs : f32
+      tt.reduce.return %sum : f32
+    }) : (tensor<128x8xf32, #reduction>) -> tensor<128xf32, #reduced>
+    %value = ttg.convert_layout %reduced : tensor<128xf32, #reduced> -> tensor<128xf32, #output>
+    %init = tt.splat %dst : !tt.ptr<f32> -> tensor<128x!tt.ptr<f32>, #output>
+    %offset = arith.constant dense<128> : tensor<128xi32, #output>
+    %last = scf.for %i = %c0 to %end step %c1 iter_args(%ptr = %init) -> (tensor<128x!tt.ptr<f32>, #output>) : i32 {
+      tt.store %ptr, %value : tensor<128x!tt.ptr<f32>, #output>
+      tt.store %ptr, %other : tensor<128x!tt.ptr<f32>, #output>
+      %next = tt.addptr %ptr, %offset : tensor<128x!tt.ptr<f32>, #output>, tensor<128xi32, #output>
+      scf.yield %next : tensor<128x!tt.ptr<f32>, #output>
+    }
+    tt.store %last, %other : tensor<128x!tt.ptr<f32>, #output>
+    tt.return
+  }
+}
