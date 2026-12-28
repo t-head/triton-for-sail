@@ -3687,7 +3687,8 @@ def test_shared_dynamic_stage_synchronization(high_base, fresh_knobs):
 
     if is_ppu():
         llir = compiled.asm["llir"]
-        load = re.search(r"\bcall\b[^\n]*@llvm\.(?:nvvm|ppu)\.ldmatrix\.", llir)
+        load = re.search(r'\bcall\b[^\n]*(?:@llvm\.(?:nvvm|ppu)\.ldmatrix\.|\basm (?:sideeffect )?"ppu\.ldmatrix\.)',
+                         llir)
         stores = list(
             re.finditer(
                 r"\b(?:store\b[^\n]*addrspace\(3\)|call\b[^\n]*@llvm\.(?:nvvm|ppu)\.stmatrix\.|"
