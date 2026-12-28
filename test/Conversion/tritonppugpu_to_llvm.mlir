@@ -481,6 +481,65 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 
 // -----
 
+#blocked_scalar = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [4], order = [0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: llvm.func @reduce_scalar_i16_to_uniform
+  // CHECK: llvm.zext {{.*}} : i16 to i32
+  // CHECK: ppu.to.uniform.b32
+  // CHECK: llvm.trunc {{.*}} : i32 to i16
+  tt.func @reduce_scalar_i16_to_uniform(%arg0: tensor<128xi16, #blocked_scalar>) {
+    %0 = "tt.reduce"(%arg0) ({
+    ^bb0(%arg1: i16, %arg2: i16):
+      %1 = arith.addi %arg1, %arg2 : i16
+      tt.reduce.return %1 : i16
+    }) {allocation.offset = 0 : i32, axis = 0 : i32} : (tensor<128xi16, #blocked_scalar>) -> i16
+    tt.return
+  }
+
+  // CHECK-LABEL: llvm.func @reduce_scalar_f16_to_uniform
+  // CHECK: llvm.bitcast {{.*}} : f16 to i16
+  // CHECK: llvm.zext {{.*}} : i16 to i32
+  // CHECK: ppu.to.uniform.b32
+  // CHECK: llvm.trunc {{.*}} : i32 to i16
+  // CHECK: llvm.bitcast {{.*}} : i16 to f16
+  tt.func @reduce_scalar_f16_to_uniform(%arg0: tensor<128xf16, #blocked_scalar>) {
+    %0 = "tt.reduce"(%arg0) ({
+    ^bb0(%arg1: f16, %arg2: f16):
+      %1 = arith.addf %arg1, %arg2 : f16
+      tt.reduce.return %1 : f16
+    }) {allocation.offset = 0 : i32, axis = 0 : i32} : (tensor<128xf16, #blocked_scalar>) -> f16
+    tt.return
+  }
+
+  // CHECK-LABEL: llvm.func @reduce_scalar_i64_to_uniform
+  // CHECK: ppu.to.uniform.b64
+  // LLVM-LABEL: llvm.func @reduce_scalar_i64_to_uniform
+  // LLVM: llvm.inline_asm {{.*}}"=l,l"
+  tt.func @reduce_scalar_i64_to_uniform(%arg0: tensor<128xi64, #blocked_scalar>) {
+    %0 = "tt.reduce"(%arg0) ({
+    ^bb0(%arg1: i64, %arg2: i64):
+      %1 = arith.addi %arg1, %arg2 : i64
+      tt.reduce.return %1 : i64
+    }) {allocation.offset = 0 : i32, axis = 0 : i32} : (tensor<128xi64, #blocked_scalar>) -> i64
+    tt.return
+  }
+
+  // CHECK-LABEL: llvm.func @reduce_scalar_f64_to_uniform
+  // CHECK: llvm.bitcast {{.*}} : f64 to i64
+  // CHECK: ppu.to.uniform.b64
+  // CHECK: llvm.bitcast {{.*}} : i64 to f64
+  tt.func @reduce_scalar_f64_to_uniform(%arg0: tensor<128xf64, #blocked_scalar>) {
+    %0 = "tt.reduce"(%arg0) ({
+    ^bb0(%arg1: f64, %arg2: f64):
+      %1 = arith.addf %arg1, %arg2 : f64
+      tt.reduce.return %1 : f64
+    }) {allocation.offset = 0 : i32, axis = 0 : i32} : (tensor<128xf64, #blocked_scalar>) -> f64
+    tt.return
+  }
+}
+
+// -----
+
 #shared = #ttg.swizzled_shared<{vec = 8, perPhase = 1, maxPhase = 8, order = [1, 0]}>
 #mma = #ttg.ppu_mma<{versionMajor = 3, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16, 16]}>
 #dot_a = #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>
