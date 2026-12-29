@@ -47,10 +47,6 @@ void populateConvertLayoutOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                            PatternBenefit benefit,
                                            bool isFpSanInstrumented);
 
-SmallVector<unsigned> inspectSharedReaderPlan(Type source, Type target,
-                                              uint64_t affineMaskBytes,
-                                              int32_t readerPlan);
-
 void populateMemoryOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                     const TargetInfo &targetInfo,
                                     RewritePatternSet &patterns,

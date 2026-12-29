@@ -708,7 +708,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     if (numWarps <= 0 || op.getShape().size() != 2 || op.getCoord().size() != 2)
       return op.emitOpError(
           "PPU0015 AIU copy requires a 2D tile and a positive warp count");
-    auto strategy = LLVM::PPU::getPPU0015AIUCopyStrategy(tensorType, numWarps);
+    auto strategy =
+        LLVM::PPU::getPPU0015AIUCopyStrategy(op, tensorType, numWarps);
     if (failed(strategy))
       return op.emitOpError(
           "PPU0015 AIU copy has unsupported physical shared root or warp "

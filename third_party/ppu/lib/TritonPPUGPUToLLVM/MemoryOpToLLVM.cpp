@@ -25,6 +25,7 @@
 #include "PatternTritonGPUOpToLLVM.h"
 #include "TargetInfo.h"
 #include "TritonPPUGPUToLLVM/AIUUtility.h"
+#include "TritonPPUGPUToLLVM/SharedReaderPlan.h"
 #include "TritonPPUGPUToLLVM/TIXAsmFormat.h"
 #include "Utility.h"
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
@@ -1535,8 +1536,11 @@ private:
 };
 } // namespace
 
-SmallVector<unsigned> mlir::triton::ppu::inspectSharedReaderPlan(
-    Type source, Type target, uint64_t affineMaskBytes, int32_t readerPlan) {
+std::optional<mlir::triton::ppu::SharedReaderInfo>
+mlir::triton::ppu::inspectSharedReaderPlan(Type source, Type target,
+                                           uint64_t affineMaskBytes,
+                                           int32_t readerPlan,
+                                           bool includeFootprint) {
   auto mem = dyn_cast<MemDescType>(source);
   auto tensor = dyn_cast<RankedTensorType>(target);
   if (!mem || !tensor || !tensor.getElementType().isIntOrFloat() ||
@@ -1563,11 +1567,35 @@ SmallVector<unsigned> mlir::triton::ppu::inspectSharedReaderPlan(
   unsigned actions = 0;
   if (plan->routing)
     actions = decomposeWarpLocalRouting(*plan->routing)->size();
-  return {plan->alignment, unsigned(plan->packets.size()), actions,
-          unsigned(plan->routing.has_value()),
-          unsigned(readerPlan == 1 ||
-                   isCheapPPUBulkRead(*plan, addresses->getInDimSize(reg),
-                                      shared.getAlignment()))};
+  bool enabled =
+      readerPlan == 1 || isCheapPPUBulkRead(*plan, addresses->getInDimSize(reg),
+                                            shared.getAlignment());
+  SharedReaderInfo info{plan->alignment, unsigned(plan->packets.size()),
+                        actions, plan->routing.has_value(), enabled};
+  if (!includeFootprint)
+    return info;
+
+  // A bulk packet reads 16 bytes per lane. Project its low register and
+  // lane bases to 128-byte regions after routing. Changing the packet,
+  // warp or affine origin XORs a constant, preserving the number of
+  // distinct regions and the smallest aligned power-of-two envelope.
+  auto lane = StringAttr::get(source.getContext(), "lane");
+  auto warp = StringAttr::get(source.getContext(), "warp");
+  unsigned elemBytes = bits / 8;
+  SmallVector<unsigned> regions;
+  unsigned regionMask = 0;
+  for (unsigned r = 0; r < 16 / elemBytes; ++r)
+    for (unsigned l = 0; l < 32; ++l) {
+      auto address = plan->addresses.apply(
+          {{reg, int32_t(r)}, {lane, int32_t(l)}, {warp, 0}});
+      unsigned region = unsigned(address[0].second) * elemBytes / 128;
+      regions.push_back(region);
+      regionMask |= region;
+    }
+  llvm::sort(regions);
+  info.regions = std::unique(regions.begin(), regions.end()) - regions.begin();
+  info.envelope = llvm::PowerOf2Ceil(regionMask + 1);
+  return info;
 }
 
 void mlir::triton::ppu::populateMemoryOpToLLVMPatterns(

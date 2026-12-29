@@ -134,19 +134,46 @@ AIULoadStrategy(unsigned numWarps, unsigned xElems, unsigned channelElems,
   return failure();
 }
 
+// A schedule belongs to the writer only. Both paths must materialize the
+// same physical root, and lowering rechecks it after pipelining.
+inline FailureOr<SmallVector<unsigned>>
+getPPU0015FullPanelWriter(unsigned code, unsigned numWarps, unsigned w,
+                          unsigned c, unsigned elemBytes) {
+  unsigned bytes = code >> 16, wc = (code >> 8) & 255, ww = code & 255;
+  if ((bytes != 64 && bytes != 128) || !llvm::isPowerOf2_32(wc) ||
+      !llvm::isPowerOf2_32(ww) || wc * ww > numWarps || w % ww || w / ww < 16 ||
+      w / ww > 2048 || (elemBytes != 1 && elemBytes != 2 && elemBytes != 4) ||
+      c == 0 || c % 16 || c % ((bytes / elemBytes) * wc))
+    return failure();
+  return SmallVector<unsigned>{bytes / elemBytes, w / ww, wc, ww, bytes};
+}
+
+inline FailureOr<SmallVector<unsigned>>
+getPPU0015Strategy(Operation *op, unsigned numWarps, unsigned w, unsigned c,
+                   unsigned elemBytes) {
+  auto legacy = AIULoadStrategy(numWarps, w, c, elemBytes, 2);
+  if (failed(legacy) || !op->hasAttr("ppu.aiu_plan"))
+    return legacy;
+  auto plan = op->getAttrOfType<IntegerAttr>("ppu.aiu_plan");
+  if (!plan || !plan.getValue().isIntN(24))
+    return failure();
+  return getPPU0015FullPanelWriter(plan.getValue().getZExtValue(), numWarps, w,
+                                   c, elemBytes);
+}
+
 // The encoding describes the physical root, including narrow-panel padding.
 // Allocation dimensions must come from its layout, not the logical tile shape.
 inline FailureOr<triton::gpu::SharedLinearEncodingAttr>
-getPPU0015SharedEncoding(RankedTensorType tensorType, unsigned numWarps,
-                         ArrayRef<unsigned> order) {
+getPPU0015SharedEncoding(Operation *op, RankedTensorType tensorType,
+                         unsigned numWarps, ArrayRef<unsigned> order) {
   if (tensorType.getRank() != 2 || order.size() != 2 || order[0] > 1 ||
       order[1] != 1 - order[0] || !tensorType.getEncoding() ||
       !tensorType.getElementType().isIntOrFloat())
     return failure();
   auto shape = tensorType.getShape();
   unsigned bits = tensorType.getElementType().getIntOrFloatBitWidth();
-  auto strategy = AIULoadStrategy(numWarps, shape[order[1]], shape[order[0]],
-                                  bits / 8, /*version=*/2);
+  auto strategy = getPPU0015Strategy(op, numWarps, shape[order[1]],
+                                     shape[order[0]], bits / 8);
   if (failed(strategy))
     return failure();
   auto layout = triton::gpu::ppuAIUSharedToLinearLayout(
@@ -158,9 +185,10 @@ getPPU0015SharedEncoding(RankedTensorType tensorType, unsigned numWarps,
                                                     *layout, 128);
 }
 
-// The default hardware plan is local to the copy, never encoding metadata.
+// The hardware plan is local to the copy, never encoding metadata.
 inline FailureOr<SmallVector<unsigned>>
-getPPU0015AIUCopyStrategy(triton::gpu::MemDescType type, unsigned numWarps) {
+getPPU0015AIUCopyStrategy(Operation *op, triton::gpu::MemDescType type,
+                          unsigned numWarps) {
   auto shared =
       dyn_cast<triton::gpu::SharedLinearEncodingAttr>(type.getEncoding());
   if (!shared || type.getRank() != 2 || shared.getRank() != 2 ||
@@ -174,8 +202,8 @@ getPPU0015AIUCopyStrategy(triton::gpu::MemDescType type, unsigned numWarps) {
   auto order = triton::gpu::getOrder(type);
   auto shape = type.getShape();
   unsigned bits = type.getElementType().getIntOrFloatBitWidth();
-  auto strategy = AIULoadStrategy(numWarps, shape[order[1]], shape[order[0]],
-                                  bits / 8, /*version=*/2);
+  auto strategy = getPPU0015Strategy(op, numWarps, shape[order[1]],
+                                     shape[order[0]], bits / 8);
   if (failed(strategy))
     return failure();
   auto expected = triton::gpu::ppuAIUSharedToLinearLayout(

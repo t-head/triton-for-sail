@@ -26,3 +26,16 @@ add_triton_library(TritonPPUGPUTransforms
 
 target_include_directories(TritonPPUGPUTransforms PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
 target_include_directories(TritonPPUGPUTransforms PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/../../include)
+
+# Only the planner inspects LLVM reader plans. Keep the conversion dependency
+# out of users of TritonPPUGPUTransforms such as triton-llvm-opt.
+add_triton_library(TritonPPUAIULayoutPlanner
+  AIULayoutPlanner.cpp
+
+  DEPENDS
+  TritonPPUGPUTransformsIncGen
+
+  LINK_LIBS PUBLIC
+  TritonPPUGPUToLLVM
+  TritonGPUTransforms
+)

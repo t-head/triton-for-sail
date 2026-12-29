@@ -155,6 +155,9 @@ def llir_get_kernel_name(llir: str) -> str:
             return line.split('(')[0].split('@')[-1]
 
 
+_AIU_STRATEGIES = {"planner": "single", "planner_writer": "writer", "planner_joint": "joint", "static": "pressure"}
+
+
 @dataclass(frozen=True)
 class HGGCOptions:
     num_warps: int = 4
@@ -183,6 +186,10 @@ class HGGCOptions:
     instrumentation_mode: str = ""
     fpsan_homomorphic_casts: bool = False
     ppu_hint: Tuple[str] = ()
+    # Per tt.aiu_load in optimized TTIR walk order. Empty keeps legacy lowering.
+    aiu_plans: str = ""
+    aiu_layout_policy: str = "default"
+    bulk_reader_plan: int = 0
 
     def __post_init__(self):
         default_libdir = Path(__file__).parent / 'lib'
@@ -240,6 +247,16 @@ class PPUBackend(BaseBackend):
             # Instrumentation can require more registers than the user-specified limit.
             args["maxnreg"] = None
         capability = int(self._parse_arch(args["arch"]))
+        policy = args.get("aiu_layout_policy", "default")
+        if policy not in ("default", "auto", *_AIU_STRATEGIES):
+            raise ValueError(f"Invalid aiu_layout_policy, expected default, auto or one of {list(_AIU_STRATEGIES)}")
+        if not isinstance(args.get("aiu_plans", ""), str):
+            raise ValueError("aiu_plans must be a comma-separated string")
+        reader = args.get("bulk_reader_plan", 0)
+        if type(reader) is not int or reader not in (0, 1):
+            raise ValueError("bulk_reader_plan must be 0 or 1")
+        if capability != 89 and (args.get("aiu_plans") or reader or policy != "default"):
+            raise ValueError("AIU tuning requires PPU0015")
 
         if args.get("num_ctas", 1) > 1 and capability < 90:
             raise ValueError((f"num_ctas > 1 requires PPU0017 (capability 90). "
@@ -301,6 +318,9 @@ class PPUBackend(BaseBackend):
 
     @staticmethod
     def make_ttgir(mod, metadata, opt, capability):
+        if opt.aiu_plans or opt.aiu_layout_policy == "auto":
+            from .aiu_planner import apply_plans
+            apply_plans(mod, opt)
         # Set maxnreg on all kernels, if it was provided.
         if opt.maxnreg is not None:
             mod.set_attr("ttg.maxnreg", ir.builder(mod.context).get_int32_attr(opt.maxnreg))
@@ -328,6 +348,12 @@ class PPUBackend(BaseBackend):
             passes.common.add_canonicalizer(pm)
             passes.ttgpuir.add_combine_tensor_select_and_if(pm)
             ppu.passes.ppu0017.add_ppu0017_warpspec(pm, opt.num_stages, dump_enabled)
+            # Dot operand register layouts are known here, but neither copy
+            # lowering has committed to a shared allocation. Explicit per-load
+            # requests (including "default") take precedence over the policy.
+            if capability == 89 and not opt.aiu_plans and opt.aiu_layout_policy in _AIU_STRATEGIES:
+                ppu.passes.ttppugpuir.add_plan_aiu_layouts(pm, opt.bulk_reader_plan,
+                                                           _AIU_STRATEGIES[opt.aiu_layout_policy], opt.num_stages)
             passes.ttgpuir.add_assign_latencies(pm, opt.num_stages)
             passes.ttgpuir.add_schedule_loops(pm)
             passes.ttgpuir.add_pipeline(pm, opt.num_stages, dump_enabled)
@@ -413,7 +439,10 @@ class PPUBackend(BaseBackend):
         if capability == 89:
             # Instrumentation can introduce shared buffers after TTGIR canonicalization.
             ppu.passes.ttgpuir.add_canonicalize_shared_layouts(pm)
-        ppu.passes.ttgpuir.add_to_llvmir(pm, capability, is_enabled(options, "fpsan"))
+        if options.bulk_reader_plan:
+            ppu.passes.ttgpuir.add_to_llvmir(pm, capability, is_enabled(options, "fpsan"), options.bulk_reader_plan)
+        else:
+            ppu.passes.ttgpuir.add_to_llvmir(pm, capability, is_enabled(options, "fpsan"))
         ppu.passes.ttgpuir.add_convert_libdevice_func_to_ppu(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)
