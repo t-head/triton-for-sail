@@ -950,9 +950,9 @@ LogicalResult lowerPPU0010LdMatrix(
   reps =
       reps.reshapeOuts({{kOffset, reps.getOutDimSize(kOffset)}, {kBlock, 1}});
   dynamicAddrLayout = dynamicAddrLayout.reshapeOuts(reps.getOutDims());
-  auto [nAdditive, permStrides] =
-      actionAdditiveStrides(reps, dynamicAddrLayout, /*maskSpanOffsets=*/0,
-                            /*maskSpanBlocks=*/0, step);
+  auto [nAdditive, permStrides] = actionAdditiveStrides(
+      reps, dynamicAddrLayout, smemObj.getMaskSpanOffsets(memDescType),
+      /*maskSpanBlocks=*/0, step);
   reps = permStrides.apply(reps);
   for (int i = 0; i < cvt.getInDimSize(kReg); i += nAdditive) {
     auto regIdx = reps.apply({{kReg, i}, {kLane, 0}, {kWarp, 0}})[0].second;
