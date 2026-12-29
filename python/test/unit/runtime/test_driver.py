@@ -275,8 +275,9 @@ def test_gsan_runner_terminates_stalled_pytest_processes():
 
 @pytest.mark.parametrize("backend", ["cuda", "hip"])
 def test_compile_warmup_selects_eligible_markers(monkeypatch, backend):
-    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (8, 0))
+    # The lazy driver caches torch.cuda.get_device_capability on first access.
     monkeypatch.setattr(triton.runtime.driver.active, "get_current_target", lambda: SimpleNamespace(backend=backend))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (8, 0))
     enabled = SimpleNamespace(kwargs={})
     unsupported = SimpleNamespace(kwargs={"min_capability": 9})
     excluded = object()
