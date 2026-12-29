@@ -4141,4 +4141,56 @@ module attributes {"ttg.num-warps" = 2 : i32, "ttg.threads-per-warp" = 32 : i32}
     tt.store %last, %other : tensor<128x!tt.ptr<f32>, #output>
     tt.return
   }
+
+  // The first operand has 2^32 paths to a block argument. Search it once,
+  // then find the reduction in the second operand.
+  // CHECK-LABEL: @reduce_store_shared_dag
+  // CHECK: %[[MIX:.+]] = arith.addf %{{.+}}, %{{.+}} : tensor<128xf32, #{{.+}}>
+  // CHECK: tt.store %{{.+}}, %[[MIX]] :
+  tt.func public @reduce_store_shared_dag(%input: tensor<128x8xf32, #reduction>, %x0: tensor<128xf32, #reduced>, %dst: !tt.ptr<f32>) {
+    %red = "tt.reduce"(%input) <{axis = 1 : i32}> ({
+    ^bb0(%lhs: f32, %rhs: f32):
+      %sum = arith.addf %lhs, %rhs : f32
+      tt.reduce.return %sum : f32
+    }) : (tensor<128x8xf32, #reduction>) -> tensor<128xf32, #reduced>
+    %x1 = arith.mulf %x0, %x0 : tensor<128xf32, #reduced>
+    %x2 = arith.mulf %x1, %x1 : tensor<128xf32, #reduced>
+    %x3 = arith.mulf %x2, %x2 : tensor<128xf32, #reduced>
+    %x4 = arith.mulf %x3, %x3 : tensor<128xf32, #reduced>
+    %x5 = arith.mulf %x4, %x4 : tensor<128xf32, #reduced>
+    %x6 = arith.mulf %x5, %x5 : tensor<128xf32, #reduced>
+    %x7 = arith.mulf %x6, %x6 : tensor<128xf32, #reduced>
+    %x8 = arith.mulf %x7, %x7 : tensor<128xf32, #reduced>
+    %x9 = arith.mulf %x8, %x8 : tensor<128xf32, #reduced>
+    %x10 = arith.mulf %x9, %x9 : tensor<128xf32, #reduced>
+    %x11 = arith.mulf %x10, %x10 : tensor<128xf32, #reduced>
+    %x12 = arith.mulf %x11, %x11 : tensor<128xf32, #reduced>
+    %x13 = arith.mulf %x12, %x12 : tensor<128xf32, #reduced>
+    %x14 = arith.mulf %x13, %x13 : tensor<128xf32, #reduced>
+    %x15 = arith.mulf %x14, %x14 : tensor<128xf32, #reduced>
+    %x16 = arith.mulf %x15, %x15 : tensor<128xf32, #reduced>
+    %x17 = arith.mulf %x16, %x16 : tensor<128xf32, #reduced>
+    %x18 = arith.mulf %x17, %x17 : tensor<128xf32, #reduced>
+    %x19 = arith.mulf %x18, %x18 : tensor<128xf32, #reduced>
+    %x20 = arith.mulf %x19, %x19 : tensor<128xf32, #reduced>
+    %x21 = arith.mulf %x20, %x20 : tensor<128xf32, #reduced>
+    %x22 = arith.mulf %x21, %x21 : tensor<128xf32, #reduced>
+    %x23 = arith.mulf %x22, %x22 : tensor<128xf32, #reduced>
+    %x24 = arith.mulf %x23, %x23 : tensor<128xf32, #reduced>
+    %x25 = arith.mulf %x24, %x24 : tensor<128xf32, #reduced>
+    %x26 = arith.mulf %x25, %x25 : tensor<128xf32, #reduced>
+    %x27 = arith.mulf %x26, %x26 : tensor<128xf32, #reduced>
+    %x28 = arith.mulf %x27, %x27 : tensor<128xf32, #reduced>
+    %x29 = arith.mulf %x28, %x28 : tensor<128xf32, #reduced>
+    %x30 = arith.mulf %x29, %x29 : tensor<128xf32, #reduced>
+    %x31 = arith.mulf %x30, %x30 : tensor<128xf32, #reduced>
+    %x32 = arith.mulf %x31, %x31 : tensor<128xf32, #reduced>
+    %mix = arith.addf %x32, %red : tensor<128xf32, #reduced>
+    %out = ttg.convert_layout %mix : tensor<128xf32, #reduced> -> tensor<128xf32, #output>
+    %base = tt.splat %dst : !tt.ptr<f32> -> tensor<128x!tt.ptr<f32>, #output>
+    %idx = tt.make_range {start = 0 : i32, end = 128 : i32} : tensor<128xi32, #output>
+    %ptr = tt.addptr %base, %idx : tensor<128x!tt.ptr<f32>, #output>, tensor<128xi32, #output>
+    tt.store %ptr, %out : tensor<128x!tt.ptr<f32>, #output>
+    tt.return
+  }
 }

@@ -24,6 +24,7 @@
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/TritonGPUConversion.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include <deque>
 
 namespace mlir::triton::gpu {
@@ -1833,6 +1834,24 @@ private:
   SmallVector<std::pair<BlockArgument, Attribute>> carried;
 };
 
+// Shared operands can create exponentially many paths through the same DAG.
+// Visit each defining op once and stop at block arguments.
+static bool derivesFromReduce(Value value) {
+  SmallVector<Value> worklist{value};
+  llvm::SmallPtrSet<Operation *, 16> visited;
+  while (!worklist.empty()) {
+    Operation *op = worklist.pop_back_val().getDefiningOp();
+    if (!op || !visited.insert(op).second)
+      continue;
+    if (isa<ReduceOp>(op))
+      return true;
+    if (op->hasTrait<OpTrait::Elementwise>() ||
+        isa<arith::TruncFOp, arith::ExtFOp>(op))
+      llvm::append_range(worklist, llvm::reverse(op->getOperands()));
+  }
+  return false;
+}
+
 // Eliminate conflict-prone cross-warp reduce->store conversions: when a store
 // consumes a reduction's slice result through a slice->blocked convert_layout,
 // align the store pointer/mask chain to the slice layout so the store writes
@@ -1855,24 +1874,7 @@ void mergeReduceStoreConversions(ModuleOp module) {
         continue;
       if (!isConflictProneConversion(cvt))
         continue;
-      // The slice source must derive from a reduction (possibly through casts
-      // or elementwise mixes with a loop-carried accumulator). Search all
-      // operands recursively; defining-op chains terminate at block arguments.
-      std::function<bool(Operation *)> derivesFromReduce =
-          [&](Operation *op) -> bool {
-        if (!op)
-          return false;
-        if (isa<ReduceOp>(op))
-          return true;
-        if (op->hasTrait<OpTrait::Elementwise>() ||
-            isa<arith::TruncFOp, arith::ExtFOp>(op)) {
-          for (Value operand : op->getOperands())
-            if (derivesFromReduce(operand.getDefiningOp()))
-              return true;
-        }
-        return false;
-      };
-      if (!derivesFromReduce(cvt.getSrc().getDefiningOp()))
+      if (!derivesFromReduce(cvt.getSrc()))
         continue;
       ReduceStoreLayoutPlan rewrite(store);
       if (succeeded(rewrite.plan(sliceEnc)))
