@@ -6,9 +6,11 @@ import argparse
 import hashlib
 import importlib.metadata
 import importlib.util
+import os
 import platform
 import sys
 import time
+import traceback
 import zipfile
 from pathlib import Path
 
@@ -70,7 +72,7 @@ def installed_identity(control, identity, request, side):
                 hashlib.sha256(data).digest() == hashlib.sha256(archive.read(name)).digest(),
                 "installed_wheel_file_mismatch")
     require(platform.python_version_tuple()[:2] == ("3", "12"), "python_version")
-    require(torch.__version__.split("+")[0].split(".")[:2] == ["2", "13"], "torch_version")
+    require(torch.__version__.split("+")[0].split(".")[:2] == ["2", "14"], "torch_version")
     require(torch.cuda.is_available() and torch.cuda.device_count() == 1, "one_visible_device_required")
     require(torch.cuda.current_device() == 0, "device_index")
     device = triton.runtime.driver.active.get_active_torch_device()
@@ -83,7 +85,7 @@ def installed_identity(control, identity, request, side):
     provenance = {
         "source_sha": source_sha, "control_sha": request["control_sha"], "suite_sha256": request["suite_sha256"],
         "manifest_sha256": request["manifest_sha256"], "image": request["image"], "board": request["board"], "python":
-        platform.python_version(), "torch": torch.__version__, "sdk": "2.2.0", "sdk_source":
+        platform.python_version(), "torch": torch.__version__, "sdk": "2.2.2", "sdk_source":
         "deployment_verified_image_contract", "event_backend": "torch.cuda", "device_index": 0, "device_fingerprint":
         fingerprint, "wheel_sha256": identity["wheel_sha256"], "extension_sha256": control.digest(extension_data),
         "source_archive_sha256": identity["source_archive_sha256"], "triton_file": str(module_file), "extension_file":
@@ -138,6 +140,8 @@ def torch_event_samples(torch, unit, timing, *, attempt=1):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", required=True)
+    # 套件在 pod 内从暂存目录运行，不能按仓库层级反推根目录；可信 controller 的路径由调用方给出。
+    parser.add_argument("--control", required=True)
     parser.add_argument("--request", required=True)
     parser.add_argument("--identity", required=True)
     parser.add_argument("--instance", required=True)
@@ -145,8 +149,9 @@ def main():
     parser.add_argument("--round", type=int, choices=(1, 2, 3), required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
-    repository = Path(__file__).resolve().parents[3]
-    control = load_module(repository / ".github/ppu-ci/model_op_perf.py", "model_op_trusted_control")
+    control_path = Path(args.control).resolve()
+    repository = control_path.parents[2]
+    control = load_module(control_path, "model_op_trusted_control")
     try:
         request = control.check_request(control.load_json(args.request))
         control.verify_local_control(request, repository)
@@ -189,6 +194,9 @@ def main():
         # 详细异常不进入公共产物；控制端标记进程失败并保留已完成轮次。
         code = str(exc) if isinstance(exc, control.Rejected) else "correctness_or_measurement_failed"
         print("model-op-measurement: " + code, file=sys.stderr)
+        if os.environ.get("MODEL_OP_TRACEBACK") == "1":
+            # 仅 push 调试路径由 controller 开启；日志留在 NAS，不进入报告产物。
+            traceback.print_exc()
         return 1
 
 

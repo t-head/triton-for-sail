@@ -813,6 +813,9 @@ def execute(args):
                 "source_archive_identity")
             extract_source(archive_path, source)
             env = isolated_environment(side_root)
+            # push 调试路径的测量进程记录完整异常；评论触发的正式路径仍只保留脱敏原因码。
+            if request["event_name"] == "push":
+                env["MODEL_OP_TRACEBACK"] = "1"
             seed_llvm(source, env, args.shared_archives)
             venv = side_root / "venv"
             build_started = time.monotonic()
@@ -887,14 +890,15 @@ def execute(args):
                     try:
                         rc = run_process([
                             str(python), "-I",
-                            str(measurement), "--suite",
+                            str(measurement), "--control",
+                            str(Path(args.repository) / CONTROLLER), "--suite",
                             str(Path(args.staging) / "suite"), "--request",
                             str(Path(args.staging) / "request.json"), "--identity",
                             str(identity_path), "--instance", instance, "--side", side, "--round",
                             str(round_index), "--output",
                             str(output)
                         ], side_root, env, log, 300, deadline)
-                        require(rc == 0, "measurement_failed")
+                        require_succeeded(rc, log, "measurement_failed")
                         status = "succeeded"
                     finally:
                         finish_process(results, remote, completion, instance, side, round_index, status)
@@ -1131,9 +1135,9 @@ def validate_record(record, request, key, attempt):
                          ("image", request["image"]), ("board", request["board"])):
         require(provenance.get(field) == value, "provenance_request_mismatch")
     require(re.fullmatch(r"3\.12\.\d+", provenance["python"]), "python_version")
-    require(re.fullmatch(r"2\.13\.\d+(?:[+.-][A-Za-z0-9_.-]+)?", provenance["torch"]), "torch_version")
+    require(re.fullmatch(r"2\.14\.\d+[A-Za-z0-9_.+!-]*", provenance["torch"]), "torch_version")
     require(
-        provenance["sdk"] == "2.2.0" and provenance["event_backend"] == "torch.cuda"
+        provenance["sdk"] == "2.2.2" and provenance["event_backend"] == "torch.cuda"
         and provenance["sdk_source"] == "deployment_verified_image_contract", "environment_protocol")
     require(type(provenance["device_index"]) is int and provenance["device_index"] == 0, "device_index")
     for field in ("device_fingerprint", "wheel_sha256", "extension_sha256", "source_archive_sha256"):
@@ -1172,7 +1176,11 @@ def expected_processes():
 
 def expected_logs():
     names = {f"{instance}.{side}.r{round_index}.log" for instance, side, round_index in expected_processes()}
-    return names | {side + suffix for side in ("OLD", "NEW") for suffix in (".build.log", ".install.log", ".venv.log")}
+    return names | {
+        side + suffix
+        for side in ("OLD", "NEW")
+        for suffix in (".build.log", ".install.log", ".venv.log", ".dependencies.log")
+    }
 
 
 def log_metadata(root):
@@ -1205,7 +1213,7 @@ def reconcile(root, request, artifact_dir):
     expected = expected_processes()
     stems = {f"{instance}.{side}.r{round_index}" for instance, side, round_index in expected}
     allowed = {stem + suffix for stem in stems for suffix in (".jsonl", ".log")}
-    allowed |= {side + suffix for side in ("OLD", "NEW") for suffix in (".build.log", ".install.log", ".venv.log")}
+    allowed |= expected_logs()
     allowed |= {"request.json", "completion.json"}
     require(names <= allowed, "unexpected_result_file")
     require(canonical(load_json(Path(root) / "request.json")) == canonical(request), "delivered_request_changed")

@@ -10,6 +10,7 @@ import importlib.util
 import io
 import os
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -85,7 +86,7 @@ def record(req, instance=None, side="OLD", round_index=1, attempt=1, samples=Non
     provenance = {
         "source_sha": req["base_sha"] if side == "OLD" else req["head_sha"], "control_sha": req["control_sha"],
         "suite_sha256": req["suite_sha256"], "manifest_sha256": req["manifest_sha256"], "image": req["image"], "board":
-        req["board"], "python": "3.12.8", "torch": "2.13.0", "sdk": "2.2.0", "sdk_source":
+        req["board"], "python": "3.12.8", "torch": "2.14.1", "sdk": "2.2.2", "sdk_source":
         "deployment_verified_image_contract", "event_backend": "torch.cuda", "device_index": 0, "device_fingerprint":
         "2" * 64, "wheel_sha256": "3" * 64, "extension_sha256": "4" * 64, "source_archive_sha256":
         req["source_archive_sha256"][side], "triton_file": root + "triton/__init__.py", "extension_file":
@@ -1819,6 +1820,23 @@ class BuildEnvironmentTests(unittest.TestCase):
                     self.assertRaisesRegex(CONTROL.Rejected, "^process_timeout$"):
                 CONTROL.run_process(command, root, {}, log, 2)
             self.assertIn("model-op-perf: process_timeout; last lines of slow.log:\nstarted", errors.getvalue())
+
+    def test_every_build_step_log_is_an_expected_result_log(self):
+        # execute 为两侧各交付四份构建步骤日志；报告与NAS元数据按同一份清单核对，缺一项即判为意外文件。
+        logs = CONTROL.expected_logs()
+        for side in ("OLD", "NEW"):
+            for step in ("venv", "dependencies", "build", "install"):
+                self.assertIn(side + "." + step + ".log", logs)
+        self.assertEqual(len(logs), 2 * 3 * len(CONTROL.INSTANCES) + 8)
+
+    def test_measurement_receives_the_trusted_controller_path(self):
+        # 套件在 pod 内从暂存目录运行，measurement.py 不能按仓库层级反推根目录：路径由 controller 的参数给出。
+        self.assertRegex(PATH.read_text(encoding="utf-8"),
+                         r'str\(measurement\), "--control",\s*str\(Path\(args\.repository\) / CONTROLLER\)')
+        completed = subprocess.run([sys.executable, "-I", str(TIMER_PATH), "--suite", "unused"], capture_output=True,
+                                   text=True)
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("--control", completed.stderr)
 
 
 if __name__ == "__main__":
