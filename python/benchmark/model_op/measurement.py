@@ -14,6 +14,10 @@ import traceback
 import zipfile
 from pathlib import Path
 
+# wheel 的解压体积在构建安装时已落盘；上限只约束单次读入与声明总量。
+MAX_WHEEL_FILE = 8 * 1024 * 1024 * 1024
+MAX_WHEEL_TOTAL = 16 * 1024 * 1024 * 1024
+
 
 def load_module(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -23,6 +27,23 @@ def load_module(path, name):
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def stream_digest(stream, limit, require):
+    """分块计算摘要，共享库不整体读入内存；累计超过上限即拒绝。"""
+    digest = hashlib.sha256()
+    total = 0
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        total += len(chunk)
+        require(total <= limit, "wheel_expansion_limit")
+        digest.update(chunk)
+    return digest.digest()
+
+
+def installed_digest(path, limit, require):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(descriptor, "rb") as stream:
+        return stream_digest(stream, limit, require)
 
 
 def installed_identity(control, identity, request, side):
@@ -65,12 +86,11 @@ def installed_identity(control, identity, request, side):
             require(".." not in Path(name).parts and "\\" not in name, "wheel_path")
             info = archive.getinfo(name)
             total += info.file_size
-            require(info.file_size <= 512 * 1024 * 1024 and total <= 1024 * 1024 * 1024, "wheel_expansion_limit")
-            path = root / name
-            data = control.bounded_read(path.parent, path.name, 512 * 1024 * 1024)
-            require(
-                hashlib.sha256(data).digest() == hashlib.sha256(archive.read(name)).digest(),
-                "installed_wheel_file_mismatch")
+            require(info.file_size <= MAX_WHEEL_FILE and total <= MAX_WHEEL_TOTAL, "wheel_expansion_limit")
+            # 解压体积在构建安装时已落盘，上限只用于约束单次读入；逐项分块比对，不整体读入内存。
+            with archive.open(name) as stream:
+                packed = stream_digest(stream, MAX_WHEEL_FILE, require)
+            require(installed_digest(root / name, MAX_WHEEL_FILE, require) == packed, "installed_wheel_file_mismatch")
     require(platform.python_version_tuple()[:2] == ("3", "12"), "python_version")
     require(torch.__version__.split("+")[0].split(".")[:2] == ["2", "14"], "torch_version")
     require(torch.cuda.is_available() and torch.cuda.device_count() == 1, "one_visible_device_required")
@@ -81,13 +101,13 @@ def installed_identity(control, identity, request, side):
     uuid = getattr(properties, "uuid", None)
     require(uuid is not None and bool(str(uuid)), "device_uuid_unavailable_pilot_required")
     fingerprint = control.digest(str(uuid).encode())
-    extension_data = control.bounded_read(extension_file.parent, extension_file.name, 512 * 1024 * 1024)
+    extension_digest = control.digest(installed_digest(extension_file, MAX_WHEEL_FILE, require))
     provenance = {
         "source_sha": source_sha, "control_sha": request["control_sha"], "suite_sha256": request["suite_sha256"],
         "manifest_sha256": request["manifest_sha256"], "image": request["image"], "board": request["board"], "python":
         platform.python_version(), "torch": torch.__version__, "sdk": "2.2.2", "sdk_source":
         "deployment_verified_image_contract", "event_backend": "torch.cuda", "device_index": 0, "device_fingerprint":
-        fingerprint, "wheel_sha256": identity["wheel_sha256"], "extension_sha256": control.digest(extension_data),
+        fingerprint, "wheel_sha256": identity["wheel_sha256"], "extension_sha256": extension_digest,
         "source_archive_sha256": identity["source_archive_sha256"], "triton_file": str(module_file), "extension_file":
         str(extension_file), "distribution_root": str(root) + "/"
     }
@@ -140,7 +160,7 @@ def torch_event_samples(torch, unit, timing, *, attempt=1):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--suite", required=True)
-    # 套件在 pod 内从暂存目录运行，不能按仓库层级反推根目录；可信 controller 的路径由调用方给出。
+    # 可信 controller 的路径由调用方给出，不依赖本文件所在的目录层级。
     parser.add_argument("--control", required=True)
     parser.add_argument("--request", required=True)
     parser.add_argument("--identity", required=True)

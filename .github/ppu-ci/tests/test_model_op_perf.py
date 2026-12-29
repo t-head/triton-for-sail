@@ -1830,13 +1830,28 @@ class BuildEnvironmentTests(unittest.TestCase):
         self.assertEqual(len(logs), 2 * 3 * len(CONTROL.INSTANCES) + 8)
 
     def test_measurement_receives_the_trusted_controller_path(self):
-        # 套件在 pod 内从暂存目录运行，measurement.py 不能按仓库层级反推根目录：路径由 controller 的参数给出。
+        # controller 显式给出可信 controller 的路径，measurement.py 不依赖自身所在的目录层级。
         self.assertRegex(PATH.read_text(encoding="utf-8"),
                          r'str\(measurement\), "--control",\s*str\(Path\(args\.repository\) / CONTROLLER\)')
         completed = subprocess.run([sys.executable, "-I", str(TIMER_PATH), "--suite", "unused"], capture_output=True,
                                    text=True)
         self.assertEqual(completed.returncode, 2)
         self.assertIn("--control", completed.stderr)
+
+    def test_wheel_files_are_hashed_in_chunks_within_bounds(self):
+        # libtriton.so 等共享库远大于普通文件：逐块计算摘要，不整体读入，超限按原因码拒绝。
+        body = bytes(range(256)) * 5000
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "lib.so"
+            path.write_bytes(body)
+            self.assertEqual(TIMER.installed_digest(path, len(body), CONTROL.require), hashlib.sha256(body).digest())
+            with self.assertRaisesRegex(CONTROL.Rejected, "^wheel_expansion_limit$"):
+                TIMER.installed_digest(path, len(body) - 1, CONTROL.require)
+        packed = io.BytesIO(body)
+        packed.read(1000)
+        self.assertEqual(TIMER.stream_digest(packed, len(body), CONTROL.require), hashlib.sha256(body[1000:]).digest())
+        with self.assertRaisesRegex(CONTROL.Rejected, "^wheel_expansion_limit$"):
+            TIMER.stream_digest(io.BytesIO(body), 1024, CONTROL.require)
 
 
 if __name__ == "__main__":
