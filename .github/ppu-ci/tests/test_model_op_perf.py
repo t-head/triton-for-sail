@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import hashlib
 import importlib.util
@@ -1713,6 +1714,68 @@ class FrozenSuiteTests(unittest.TestCase):
             path.symlink_to(target)
             with self.assertRaises(OSError):
                 CONTROL.check_staged_suite(root, req)
+
+
+class BuildEnvironmentTests(unittest.TestCase):
+    """pod 内构建：构建依赖来源、隔离环境与失败日志尾部。"""
+
+    def test_requirements_cover_declared_build_requirements(self):
+        # execute 用 --no-build-isolation 构建，构建依赖只能来自 python/requirements.txt。
+        pyproject = (PATH.parents[2] / "pyproject.toml").read_text(encoding="utf-8")
+        declared = re.search(r"^\[build-system\]\s*\nrequires\s*=\s*\[(.*?)\]", pyproject, re.S)
+        self.assertIsNotNone(declared)
+        required = set(re.findall(r'"([^"]+)"', declared.group(1)))
+        installed = {
+            line.strip()
+            for line in (PATH.parents[2] / "python/requirements.txt").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")
+        }
+        self.assertTrue(required)
+        self.assertEqual(sorted(required - installed), [])
+
+    def test_dependency_environment_matches_integration_test_pip_configuration(self):
+        # integration-tests-ppu.yml：unset PIP_INDEX_URL 后直接 pip install，使用镜像自带的 pip 配置。
+        env = {
+            "PATH": "/usr/bin", "HOME": "/side/home", "PIP_CACHE_DIR": "/side/pip-cache", "PIP_NO_INDEX": "1",
+            "PIP_CONFIG_FILE": os.devnull
+        }
+        opened = CONTROL.dependency_environment(env, "/root")
+        for key in ("PIP_INDEX_URL", "PIP_NO_INDEX", "PIP_CONFIG_FILE"):
+            self.assertNotIn(key, opened)
+        self.assertEqual(opened, {"PATH": "/usr/bin", "HOME": "/root", "PIP_CACHE_DIR": "/side/pip-cache"})
+        self.assertEqual(env["PIP_NO_INDEX"], "1")
+        self.assertNotIn("HOME", CONTROL.dependency_environment({"PATH": "/usr/bin"}, ""))
+
+    def test_isolated_environment_ignores_baked_pip_index_and_credentials(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
+                "PIP_INDEX_URL": "http://unreachable.internal/simple", "PIP_TRUSTED_HOST": "internal", "GH_TOKEN":
+                "secret"
+        }):
+            env = CONTROL.isolated_environment(Path(directory).resolve())
+        for key in ("PIP_INDEX_URL", "PIP_TRUSTED_HOST", "GH_TOKEN"):
+            self.assertNotIn(key, env)
+        self.assertEqual(env["PIP_NO_INDEX"], "1")
+        self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
+
+    def test_failed_step_reports_reason_with_log_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "step.log").write_text("".join(f"line {index}\n" for index in range(60)), encoding="utf-8")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors), \
+                    self.assertRaisesRegex(CONTROL.Rejected, "^wheel_build_failed$"):
+                CONTROL.require_succeeded(1, root / "step.log", "wheel_build_failed")
+            self.assertIn("model-op-perf: wheel_build_failed; last lines of step.log:", errors.getvalue())
+            self.assertIn("line 20\n", errors.getvalue())
+            self.assertNotIn("line 19\n", errors.getvalue())
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors), self.assertRaisesRegex(CONTROL.Rejected, "^step_failed$"):
+                CONTROL.require_succeeded(1, root / "missing.log", "step_failed")
+            self.assertEqual(errors.getvalue(), "")
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                CONTROL.require_succeeded(0, root / "step.log", "unused")
+            self.assertEqual(errors.getvalue(), "")
 
 
 if __name__ == "__main__":

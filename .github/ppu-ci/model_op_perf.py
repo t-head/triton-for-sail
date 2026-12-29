@@ -607,6 +607,19 @@ def run_process(command, cwd, env, log, timeout, deadline=None):
             terminate_group(process)
 
 
+def require_succeeded(returncode, log, reason, limit=40):
+    """步骤失败时先把日志末尾若干行写到 stderr，再按原因码失败；完整日志仍按原样交付。"""
+    if returncode != 0:
+        try:
+            tail = bounded_read(Path(log).parent, Path(log).name, MAX_LOG).decode("utf-8", "replace").splitlines()
+        except (Rejected, OSError):
+            tail = []
+        if tail:
+            print(f"model-op-perf: {reason}; last lines of {Path(log).name}:", file=sys.stderr)
+            print("\n".join(tail[-limit:]), file=sys.stderr)
+    require(returncode == 0, reason)
+
+
 def extract_source(archive, target):
     """不调用候选脚本；归档中的特殊文件、链接、路径穿越均拒绝。"""
     target = Path(target)
@@ -666,6 +679,15 @@ def isolated_environment(side_root):
         os.devnull, "PIP_NO_INDEX": "1", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"
     })
     return env
+
+
+def dependency_environment(env, home):
+    """仅构建依赖安装访问 pip 源，配置与 integration-tests-ppu.yml 的 pip install 相同：不带 PIP_INDEX_URL
+    （pod 命令已 unset），使用镜像自带的 pip 配置（不屏蔽配置文件、还原标题 HOME）；其余变量不变。"""
+    opened = {key: value for key, value in env.items() if key not in ("PIP_NO_INDEX", "PIP_CONFIG_FILE")}
+    if home:
+        opened["HOME"] = home
+    return opened
 
 
 def seed_llvm(source, env, shared_archives):
@@ -775,20 +797,36 @@ def execute(args):
                                   str(venv)], side_root, env, results / venv_log, 300, deadline)
             finally:
                 transfer_available(results, remote, [venv_log])
-            require(rc == 0, "venv_failed")
+            require_succeeded(rc, results / venv_log, "venv_failed")
             python = venv / "bin/python"
             env["PATH"] = str(venv / "bin") + os.pathsep + env.get("PATH", "/usr/bin:/bin")
             env["VIRTUAL_ENV"] = str(venv)
             wheel_dir = side_root / "wheels"
+            wheel_dir.mkdir()
+            # 与 integration-tests-ppu.yml 相同：先安装 python/requirements.txt（覆盖 pyproject 声明的构建依赖，由测试
+            # 校验），再做不启用隔离的构建；只有这一步访问 pip 源。
+            dependency_log = side + ".dependencies.log"
+            try:
+                rc = run_process([
+                    str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check", "-r",
+                    str(source / "python" / "requirements.txt")
+                ], side_root, dependency_environment(env, os.environ.get("HOME")), results / dependency_log, 900,
+                                 deadline)
+            finally:
+                transfer_available(results, remote, [dependency_log])
+            require_succeeded(rc, results / dependency_log, "build_dependencies_install_failed")
             build_log = side + ".build.log"
             try:
-                rc = run_process([str(python), "setup.py", "bdist_wheel", "--dist-dir",
-                                  str(wheel_dir)], source, env, results / build_log,
-                                 5400 - (time.monotonic() - build_started), deadline)
+                rc = run_process([
+                    str(python), "-I", "-m", "pip", "wheel", "--no-index", "--no-deps", "--no-build-isolation",
+                    "--wheel-dir",
+                    str(wheel_dir),
+                    str(source)
+                ], source, env, results / build_log, 5400 - (time.monotonic() - build_started), deadline)
             finally:
                 if (results / build_log).exists():
                     transfer(results, remote, build_log, MAX_LOG)
-            require(rc == 0, "wheel_build_failed")
+            require_succeeded(rc, results / build_log, "wheel_build_failed")
             wheels = list(wheel_dir.glob("*.whl"))
             require(len(wheels) == 1, "expected_one_wheel")
             wheel = wheels[0]
@@ -802,7 +840,7 @@ def execute(args):
                 ], side_root, env, results / install_log, 5400 - (time.monotonic() - build_started), deadline)
             finally:
                 transfer_available(results, remote, [install_log])
-            require(rc == 0, "wheel_install_failed")
+            require_succeeded(rc, results / install_log, "wheel_install_failed")
             identity = {
                 "schema_version": 1, "request_id": request["request_id"], "side": side, "source_sha": request[field],
                 "wheel_sha256": wheel_sha, "wheel": str(wheel), "venv": str(venv), "source_archive_sha256":
