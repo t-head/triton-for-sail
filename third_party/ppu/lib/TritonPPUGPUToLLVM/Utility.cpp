@@ -338,8 +338,8 @@ LogicalResult lowerLdStMatrix(
                    {{kOffset, reps.getOutDimSize(kOffset)}}, false);
   // Compute the bits that are moved by one instruction
   // Compute elements for which we can swap the xor by an add
-  auto [nAdditive, permStrides] =
-      actionAdditiveStrides(reps, addrLayout, maskSpanAffineOffset);
+  auto [nAdditive, permStrides] = actionAdditiveStrides(
+      reps, addrLayout, maskSpanAffineOffset, fullTileVec.getInDimSize(kReg));
   reps = permStrides.apply(reps);
   if (isStore) {
     vals = permStrides.apply(vals);
@@ -480,8 +480,8 @@ Value toUniformB64(Location loc, PatternRewriter &rewriter, Value val) {
   std::string tixInst = "ppu.to.uniform.b64 $0, $1;";
   mlir::triton::ppu::TIXBuilder tixBuilder;
   SmallVector<mlir::triton::ppu::TIXBuilder::Operand *> opnds;
-  opnds.push_back(tixBuilder.newOperand("=r")); // return value
-  opnds.push_back(tixBuilder.newOperand(val, "r"));
+  opnds.push_back(tixBuilder.newOperand("=l")); // return value
+  opnds.push_back(tixBuilder.newOperand(val, "l"));
   auto &uniform = *tixBuilder.create<>(tixInst);
   uniform(opnds, /*onlyAttachMLIRArgs=*/true);
 
