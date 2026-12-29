@@ -560,4 +560,21 @@ def TTPG_TensormapFenceproxyAcquireOp : TT_PPUGPU_Op<"tensormap_fenceproxy_acqui
   }];
 }
 
+def TTPG_UnpermuteMmaRowsOp : TT_PPUGPU_Op<"unpermute_mma_rows", [
+  Pure,
+  SameOperandsAndResultType
+]> {
+  let summary = "Restore PPUMmaV2Tile M-dimension rows from (2*gid, 2*gid+1) to (gid, gid+8)";
+  let description = [{
+    Restores the M-dimension row ownership of a 2D `PPUMmaEncodingAttr`
+    accumulator tensor from `(2*gid, 2*gid+1)` (produced when a transposed
+    8-bit `local_load` skips in-loop row un-permutation) back to standard
+    `PPUMmaV2Tile` `(gid, gid+8)` lane ownership via intra-warp shuffles.
+  }];
+  let arguments = (ins TT_FpIntTensor:$src);
+  let results = (outs TT_FpIntTensor:$result);
+  let assemblyFormat = "$src attr-dict `:` type($src)";
+  let hasVerifier = 1;
+}
+
 #endif

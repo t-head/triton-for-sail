@@ -44,4 +44,10 @@
 #define GET_OP_CLASSES
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Ops.h.inc"
 
+namespace mlir::triton::ppu_gpu {
+// Marker attribute set on a transposed 8-bit local_load when its in-loop
+// non-K row un-permutation has been hoisted to ttpg.unpermute_mma_rows.
+inline constexpr llvm::StringLiteral kPermutedNonKAttr = "ppu.permuted_nonk";
+} // namespace mlir::triton::ppu_gpu
+
 #endif // TRITON_THIRD_PARTY_PPU_INCLUDE_DIALECT_TRITONPPUGPU_IR_DIALECT_H_
