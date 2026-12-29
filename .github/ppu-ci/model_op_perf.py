@@ -70,6 +70,9 @@ IMAGE = re.compile(r"[a-zA-Z0-9./:_-]+(?::[a-zA-Z0-9._-]+|@sha256:[0-9a-f]{64})\
 COMMAND = re.compile(r"\s*@ppu-regression\s+([0-9a-fA-F]{40})\s*\Z")
 MAX_JSON = 2 * 1024 * 1024
 MAX_LOG = 8 * 1024 * 1024
+# 镜像烘入的 PIP_INDEX_URL 不可达，pod 出口网络拒绝 pypi.org 及其包文件服务器；构建依赖均为公开包，
+# 与 integration-tests-ppu.yml 相同，按命令用 -i 指定公开镜像。
+DEPENDENCY_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
 MAX_TOTAL = 160 * 1024 * 1024
 PERMISSIONS = {"write", "maintain", "admin"}
 
@@ -691,13 +694,10 @@ def isolated_environment(side_root):
     return env
 
 
-def dependency_environment(env, home):
-    """仅构建依赖安装访问 pip 源，配置与 integration-tests-ppu.yml 的 pip install 相同：不带 PIP_INDEX_URL
-    （pod 命令已 unset），使用镜像自带的 pip 配置（不屏蔽配置文件、还原标题 HOME）；其余变量不变。"""
-    opened = {key: value for key, value in env.items() if key not in ("PIP_NO_INDEX", "PIP_CONFIG_FILE")}
-    if home:
-        opened["HOME"] = home
-    return opened
+def dependency_environment(env):
+    """仅构建依赖安装访问 pip 源：解除索引禁令，源地址由命令行的 -i 指定（与 integration-tests-ppu.yml 相同）；
+    其余变量不变，镜像自带的 pip 配置仍被屏蔽。"""
+    return {key: value for key, value in env.items() if key != "PIP_NO_INDEX"}
 
 
 def seed_llvm(source, env, shared_archives):
@@ -819,9 +819,8 @@ def execute(args):
             try:
                 rc = run_process([
                     str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check", "-r",
-                    str(source / "python" / "requirements.txt")
-                ], side_root, dependency_environment(env, os.environ.get("HOME")), results / dependency_log, 900,
-                                 deadline)
+                    str(source / "python" / "requirements.txt"), "-i", DEPENDENCY_INDEX
+                ], side_root, dependency_environment(env), results / dependency_log, 900, deadline)
             finally:
                 transfer_available(results, remote, [dependency_log])
             require_succeeded(rc, results / dependency_log, "build_dependencies_install_failed")

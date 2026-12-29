@@ -1745,17 +1745,18 @@ class BuildEnvironmentTests(unittest.TestCase):
         self.assertEqual(sorted(required - installed), [])
 
     def test_dependency_environment_matches_integration_test_pip_configuration(self):
-        # integration-tests-ppu.yml：unset PIP_INDEX_URL 后直接 pip install，使用镜像自带的 pip 配置。
+        # integration-tests-ppu.yml：pip install -r python/requirements.txt -i <镜像>，不依赖环境变量里的源。
         env = {
             "PATH": "/usr/bin", "HOME": "/side/home", "PIP_CACHE_DIR": "/side/pip-cache", "PIP_NO_INDEX": "1",
             "PIP_CONFIG_FILE": os.devnull
         }
-        opened = CONTROL.dependency_environment(env, "/root")
-        for key in ("PIP_INDEX_URL", "PIP_NO_INDEX", "PIP_CONFIG_FILE"):
-            self.assertNotIn(key, opened)
-        self.assertEqual(opened, {"PATH": "/usr/bin", "HOME": "/root", "PIP_CACHE_DIR": "/side/pip-cache"})
+        opened = CONTROL.dependency_environment(env)
+        self.assertNotIn("PIP_NO_INDEX", opened)
+        self.assertEqual(opened, {
+            "PATH": "/usr/bin", "HOME": "/side/home", "PIP_CACHE_DIR": "/side/pip-cache", "PIP_CONFIG_FILE": os.devnull
+        })
         self.assertEqual(env["PIP_NO_INDEX"], "1")
-        self.assertNotIn("HOME", CONTROL.dependency_environment({"PATH": "/usr/bin"}, ""))
+        self.assertTrue(CONTROL.DEPENDENCY_INDEX.startswith("https://"))
 
     def test_isolated_environment_ignores_baked_pip_index_and_credentials(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
