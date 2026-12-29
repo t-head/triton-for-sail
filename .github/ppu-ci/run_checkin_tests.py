@@ -90,7 +90,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         "ppu/aiu/test_aiu_load_padding.py",
         "ppu/aiu/test_aiu_descending.py",
     ]
-    main_args = ["--tb=short", "-n", "2"]
+    main_args = ["--tb=short", "-n", "6"]
     for rel in main_ignored:
         main_args.append(f"--ignore={os.path.join(unit, rel)}")
     main_args += [
@@ -119,7 +119,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         "--deselect", "python/test/unit/test_debug.py::test_sanitize_int_sub_overflow[-2147483648-1-int32-int32-True-True]",
         "--deselect", "python/test/unit/test_debug.py::test_sanitize_int_sub_overflow[2147483647--1-int32-int32-True-True]",
     ]
-    _test_debug_args = ["--tb=short", "-n", "2"] + _test_debug_deselects
+    _test_debug_args = ["--tb=short", "-n", "4"] + _test_debug_deselects
 
     return [
         # ------------------------ test-unit ----------------------
@@ -131,12 +131,12 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # 1.1) subprocess 测试会 spawn 子进程, 单独跑
         TestConfig(
             file_path=os.path.join(unit, "language", "test_subprocess.py"),
-            extra_args=["--tb=short", "-n", "2"],
+            extra_args=["--tb=short", "-n", "4"],
         ),
         # 1.2) test_debug — global --forked would fork the xdist worker after
         #       the module-scoped process_pool fixture has already initialised
         #       CUDA, causing "Cannot re-initialize CUDA in forked subprocess".
-        #       Without --forked, xdist (-n 2) is retained; most cases already
+        #       Run under xdist without --forked. Most cases already
         #       isolate via run_in_process (forkserver pool), while
         #       test_static_assert runs in-process (compile-only, no device use).
         TestConfig(
@@ -146,7 +146,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # 1.3) line info 测试，需要显式启用 line info
         TestConfig(
             file_path=os.path.join(unit, "language", "test_line_info.py"),
-            extra_args=["--tb=short"],
+            extra_args=["--tb=short", "-n", "6"],
             env={"TRITON_DISABLE_LINE_INFO": "0"},
         ),
         # 1.4) Triton pass 插件测试，同Makefile保持一致
@@ -171,7 +171,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         TestConfig(
             file_path=os.path.join(unit, "language", "test_matmul.py"),
             extra_args=[
-                "--tb=short", "-n", "2",
+                "--tb=short", "-n", "6",
                 "-k", "test_block_scale_fp4 or test_mxfp8_mxfp4_matmul or test_simple_persistent_matmul or test_mxfp or test_blocked_scale_mxfp",
             ],
         ),
@@ -199,7 +199,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # 3) regression 回归测试
         TestConfig(
             file_path=os.path.join(test_dir, "python", "test", "regression"),
-            extra_args=["--tb=short", "-n", "2"],
+            extra_args=["--tb=short", "-n", "6"],
         ),
         # ------------------------ test-gsan ----------------------
         # 4) gsan 测试套件 (triton-for-sail 暂无 python/test/gsan 目录, 先注释)
@@ -223,7 +223,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # 6) gluon 前端测试套件
         TestConfig(
             file_path=os.path.join(test_dir, "python", "test", "gluon"),
-            extra_args=["--tb=short", "-n", "1"],
+            extra_args=["--tb=short", "-n", "6"],
         ),
         # ------------------------ test-triton-kernels ----------------------
         # 7) triton_kernels 套件 — 暂时跳过（PPU 未构建 triton._C.libproton）
