@@ -277,6 +277,17 @@ def read_request_zip(data):
         raise Rejected("request_zip_invalid") from exc
 
 
+def api_rejection(exc):
+    """HTTP 错误的原因码：状态码加 GitHub 返回的 message（仅小写字母、数字、下划线，限长）；不含 URL 与其余响应体。"""
+    code = f"github_api_http_{exc.code}"
+    try:
+        message = parse_json(exc.read(4096))["message"]
+    except (Rejected, AttributeError, OSError, ValueError, TypeError, KeyError):
+        return code
+    slug = re.sub(r"[^a-z0-9]+", "_", str(message).lower()).strip("_")[:60].rstrip("_")
+    return code + "_" + slug if slug else code
+
+
 class GitHub:
 
     def __init__(self, repository, token):
@@ -301,8 +312,7 @@ class GitHub:
                 require(len(data) <= MAX_JSON, "api_response_too_large")
                 return parse_json(data)
         except urllib.error.HTTPError as exc:
-            # HTTPError 是 URLError 子类；单独带出状态码（不含 URL/响应体），区分鉴权/权限与网络失败。
-            raise Rejected(f"github_api_http_{exc.code}") from exc
+            raise Rejected(api_rejection(exc)) from exc
         except (urllib.error.URLError, TimeoutError) as exc:
             raise Rejected("github_api_failed") from exc
 

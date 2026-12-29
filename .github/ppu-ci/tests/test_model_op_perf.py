@@ -1005,6 +1005,17 @@ class Request721Tests(unittest.TestCase):
                 self.assertRaisesRegex(CONTROL.Rejected, "^github_api_http_403$"):
             opener.return_value.open.side_effect = refused
             self.api.call("/issues/1/comments", "POST", {"body": "x"})
+        # 有响应体时附带 GitHub 的 message（仅小写字母、数字、下划线）。
+        refused = CONTROL.urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", {},
+                                                 io.BytesIO(b'{"message": "Resource not accessible by integration"}'))
+        with mock.patch.object(CONTROL.urllib.request, "build_opener") as opener, \
+                self.assertRaisesRegex(CONTROL.Rejected, "^github_api_http_403_resource_not_accessible_by_integration$"):
+            opener.return_value.open.side_effect = refused
+            self.api.call("/issues/1/comments", "POST", {"body": "x"})
+        self.assertEqual(
+            CONTROL.api_rejection(
+                CONTROL.urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", {},
+                                               io.BytesIO(b"not json"))), "github_api_http_403")
         with mock.patch.object(self.api, "call", return_value={"total_count": 2, "artifacts": [{"id": 1}]}), \
                 self.assertRaisesRegex(CONTROL.Rejected, "pagination_incomplete"):
             self.api.pages("/actions/runs/123/artifacts", "artifacts")
