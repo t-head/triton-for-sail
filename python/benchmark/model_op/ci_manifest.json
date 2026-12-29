@@ -1,0 +1,303 @@
+{
+  "schema_version": 1,
+  "default_only": true,
+  "cases": {
+    "attn_bwd_triton_basic": {
+      "dtype": "fp16",
+      "test": {"Z": 4, "H": 32, "N_CTX": 1024, "HEAD_DIM": 64, "causal": true},
+      "tiling": {
+        "BLOCK_M1": 32,
+        "BLOCK_N1": 128,
+        "BLOCK_M2": 128,
+        "BLOCK_N2": 32,
+        "num_warps": 4,
+        "num_stages": 2
+      },
+      "correctness": {"seed": 42, "atol": 0.02, "rtol": 0.02},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "attn_fwd_aiu_triton_basic": {
+      "dtype": "fp16",
+      "test": {"Z": 4, "H": 32, "N_CTX": 512, "HEAD_DIM": 64, "causal": false},
+      "tiling": {"BLOCK_M": 64, "BLOCK_N": 32, "num_warps": 4, "num_stages": 2},
+      "correctness": {"seed": 42, "atol": 0.03, "rtol": 0.0},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "attn_fwd_triton_basic": {
+      "dtype": "fp16",
+      "test": {"Z": 4, "H": 32, "N_CTX": 1024, "HEAD_DIM": 64, "causal": false},
+      "tiling": {
+        "BLOCK_M": 64,
+        "BLOCK_N": 32,
+        "warp_specialize": false,
+        "num_warps": 4,
+        "num_stages": 2
+      },
+      "correctness": {"seed": 42, "atol": 0.03, "rtol": 0.0},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "block_scale_fp4_matmul_aiu_triton_basic": {
+      "dtype": "mxfp4",
+      "test": {"M": 1024, "N": 1024, "K": 1024},
+      "tiling": {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64, "num_warps": 4, "num_stages": 3},
+      "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic": {
+      "dtype": "mxfp4",
+      "test": {"M": 1024, "N": 1024, "K": 1024},
+      "tiling": {
+        "BLOCK_M": 128,
+        "BLOCK_N": 128,
+        "BLOCK_K": 128,
+        "GROUP_SIZE_M": 32,
+        "USE_2D_SCALE_LOAD": true,
+        "num_warps": 4,
+        "num_stages": 2
+      },
+      "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "block_scale_fp4_matmul_triton_basic": {
+      "dtype": "mxfp4",
+      "test": {"M": 2048, "N": 2048, "K": 2048},
+      "tiling": {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64, "num_warps": 4, "num_stages": 3},
+      "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "bmm_kernel_triton_vllm": {
+      "dtype": "fp16",
+      "test": {"B": 4, "M": 1024, "N": 4096, "K": 4096},
+      "tiling": {
+        "BLOCK_SIZE_M": 64,
+        "BLOCK_SIZE_N": 128,
+        "BLOCK_SIZE_K": 32,
+        "num_warps": 4,
+        "num_stages": 2
+      },
+      "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.1},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "causal_conv1d_fwd_kernel_triton_sglang": {
+      "dtype": "bf16",
+      "test": {"batch": 4, "dim": 64, "seqlen": 8, "width": 4},
+      "tiling": {"num_warps": 2, "num_stages": 1},
+      "correctness": {"seed": 42, "atol": 0.05, "rtol": 0.05},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "chunk_fwd_kernel_h_reduction_triton_fla": {
+      "dtype": "fp32",
+      "test": {"B": 4, "T": 2048, "H": 16, "K": 128, "V": 128},
+      "tiling": {"BK": 16, "BV": 32, "num_warps": 2, "num_stages": 2},
+      "correctness": {"seed": 42, "atol": 1e-05, "rtol": 0.001},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "chunk_local_cumsum_scalar_kernel_triton_fla": {
+      "dtype": "fp32",
+      "test": {"B": 1, "T": 8192, "H": 96, "BT": 64},
+      "tiling": {"num_warps": 1},
+      "correctness": {"seed": 42, "atol": 1e-05, "rtol": 1e-05},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "chunk_scan_fwd_kernel_triton_vllm": {
+      "dtype": "fp16",
+      "test": {
+        "batch": 1,
+        "seqlen": 2048,
+        "nheads": 128,
+        "headdim": 64,
+        "chunk_size": 256,
+        "dstate": 128
+      },
+      "tiling": {
+        "BLOCK_SIZE_M": 32,
+        "BLOCK_SIZE_N": 32,
+        "BLOCK_SIZE_K": 32,
+        "num_warps": 4,
+        "num_stages": 2
+      },
+      "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01},
+      "scope": "original_wrapper_preallocated_output"
+    },
+    "elementwise_mul_kernel_triton_fla": {
+      "dtype": "bf16",
+      "test": {"N": 4194304, "D": 4096},
+      "tiling": {"num_warps": 1},
+      "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "fused_add_rms_norm_forward_kernel_triton_liger": {
+      "dtype": "bf16",
+      "test": {"batch_size": 1024, "hidden_size": 4096},
+      "tiling": {"num_warps": 1},
+      "correctness": {"seed": 42, "atol": 0.2, "rtol": 0.02},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "fused_moe_kernel_triton_vllm": {
+      "dtype": "fp16",
+      "test": {
+        "num_tokens": 1,
+        "hidden_dim": 4096,
+        "intermediate_dim": 28672,
+        "num_experts": 8,
+        "top_k": 2
+      },
+      "tiling": {
+        "BLOCK_SIZE_M": 16,
+        "BLOCK_SIZE_N": 32,
+        "BLOCK_SIZE_K": 64,
+        "GROUP_SIZE_M": 1,
+        "num_warps": 4,
+        "num_stages": 3
+      },
+      "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm": {
+      "dtype": "bf16",
+      "test": {"B": 128, "H": 16, "K": 128, "T": 1, "V": 128},
+      "tiling": {"BV": 8, "num_warps": 1, "num_stages": 1},
+      "correctness": {"seed": 42, "atol": 0.02, "rtol": 0.02},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "fwd_kernel_triton_sglang_extend_attention": {
+      "dtype": "bf16",
+      "test": {"B": 32, "H_Q": 64, "H_KV": 8, "D": 128, "ext": 512, "pref": 0},
+      "tiling": {"BLOCK_M": 64, "BLOCK_N": 64, "num_warps": 4, "num_stages": 1},
+      "correctness": {"seed": 42, "atol": 0.05, "rtol": 0.02},
+      "scope": "original_wrapper_preallocated_output"
+    },
+    "kernel_paged_attention_2d_triton_vllm": {
+      "dtype": "fp16",
+      "test": {
+        "batch": 16,
+        "seq_len": 512,
+        "head_dim": 128,
+        "num_heads": 32,
+        "num_kv_heads": 8,
+        "page_size": 16
+      },
+      "tiling": {"BLOCK_SIZE": 16, "num_warps": 1},
+      "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01},
+      "scope": "original_wrapper_preallocated_output"
+    },
+    "layer_norm_backward_kernel_triton_liger": {
+      "dtype": "bf16",
+      "test": {"D": 4096, "G": "NA", "T": 1024},
+      "tiling": {"num_warps": 8},
+      "correctness": {"seed": 42, "atol": 0.02, "rtol": 0.02},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "masked_compaction_triton_triton_kernels": {
+      "dtype": "fp32",
+      "test": {"B": 8192, "K": 4, "n_words": 4},
+      "tiling": {"num_warps": 1},
+      "correctness": {"seed": 42, "atol": 0.0, "rtol": 0.0},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "matmul_aiu_kernel_triton_basic": {
+      "dtype": "fp16",
+      "test": {"M": 1024, "N": 1024, "K": 1024},
+      "tiling": {
+        "BLOCK_SIZE_M": 128,
+        "BLOCK_SIZE_N": 256,
+        "BLOCK_SIZE_K": 64,
+        "GROUP_SIZE_M": 8,
+        "num_warps": 8,
+        "num_stages": 3
+      },
+      "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.0},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "matmul_kernel_descriptor_persistent_triton_basic": {
+      "dtype": "fp16",
+      "test": {"M": 2048, "N": 2048, "K": 2048},
+      "tiling": {
+        "BLOCK_SIZE_M": 128,
+        "BLOCK_SIZE_N": 128,
+        "BLOCK_SIZE_K": 64,
+        "GROUP_SIZE_M": 8,
+        "EPILOGUE_SUBTILE": true,
+        "WARP_SPECIALIZE": false,
+        "FLATTEN": true,
+        "num_warps": 4,
+        "num_stages": 2
+      },
+      "correctness": {"seed": 42, "atol": 0.08, "rtol": 0.0},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "matmul_kernel_triton_basic": {
+      "dtype": "fp16",
+      "test": {"M": 2048, "N": 2048, "K": 2048},
+      "tiling": {
+        "BLOCK_SIZE_M": 128,
+        "BLOCK_SIZE_N": 256,
+        "BLOCK_SIZE_K": 64,
+        "GROUP_SIZE_M": 8,
+        "num_warps": 8,
+        "num_stages": 3,
+        "ACTIVATION": ""
+      },
+      "correctness": {"seed": 42, "atol": 0.08, "rtol": 0.0},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "mean_kernel_triton_vllm": {
+      "dtype": "fp16",
+      "test": {"D0": 1024, "D1": 4096, "D2": 1, "dim": 0},
+      "tiling": {"BLOCK_SIZE": 128, "num_warps": 1},
+      "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "parallel_nsa_fwd_kernel_triton_fla": {
+      "dtype": "bf16",
+      "test": {"B": 1, "H": 1, "HQ": 32, "K": 128, "V": 128, "S": 16, "T": 8192, "BS": 64},
+      "tiling": {"BV": 16, "num_warps": 1, "num_stages": 1},
+      "correctness": {"seed": 42, "atol": 0.06, "rtol": 0.01, "lse_atol": 0.01, "lse_rtol": 0.001},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "rms_norm_kernel_triton_vllm": {
+      "dtype": "fp16",
+      "test": {"batch_size": 64, "hidden_size": 4096, "eps": 1e-6},
+      "tiling": {"BLOCK_SIZE": 1024, "num_warps": 4},
+      "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "softmax_single_block_forward_kernel_triton_liger": {
+      "dtype": "bf16",
+      "test": {"M": 1024, "N": 4096},
+      "tiling": {"num_warps": 4},
+      "correctness": {"seed": 42, "atol": 0.05, "rtol": 0.05},
+      "scope": "original_wrapper_including_output_allocation"
+    },
+    "topk_backward_triton_triton_kernels": {
+      "dtype": "bf16",
+      "test": {"n_rows": 1024, "n_expts": 128, "k": 4, "apply_softmax": true},
+      "tiling": {"num_warps": 1},
+      "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01},
+      "scope": "preallocated_direct_kernel_launch"
+    },
+    "triton_rope_triton_liger": {
+      "dtype": "bf16",
+      "test": {"B": 1, "D": 128, "H": 32, "T": 1024},
+      "tiling": {"num_warps": 1},
+      "correctness": {"seed": 42, "atol": 0.1, "rtol": 1e-05},
+      "scope": "original_wrapper_preallocated_output"
+    }
+  },
+  "timing": {
+    "helper": "torch_event_v1",
+    "prewarm": 5,
+    "warmup_ms": 25,
+    "rep_ms": 100,
+    "min_samples": 20,
+    "max_attempts": 2,
+    "max_samples": 10000,
+    "cache_clear": {
+      "method": "torch_zero_uint8_before_each_sample",
+      "bytes": 268435456,
+      "included_in_timed_region": false
+    },
+    "unit": "us",
+    "std": "sample_ddof_1"
+  }
+}

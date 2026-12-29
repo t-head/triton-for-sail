@@ -1,0 +1,415 @@
+model_op 下游归属说明（不是冒充上游 NOTICE）
+
+目前收录以下二十八个实例的 bench.py、source.py、test.py，共84份实例文件：
+rms_norm_kernel_triton_vllm、mean_kernel_triton_vllm、bmm_kernel_triton_vllm、
+fwd_kernel_triton_sglang_extend_attention、causal_conv1d_fwd_kernel_triton_sglang、
+elementwise_mul_kernel_triton_fla、chunk_local_cumsum_scalar_kernel_triton_fla、
+softmax_single_block_forward_kernel_triton_liger、chunk_fwd_kernel_h_reduction_triton_fla、
+fused_add_rms_norm_forward_kernel_triton_liger、triton_rope_triton_liger、
+layer_norm_backward_kernel_triton_liger、chunk_scan_fwd_kernel_triton_vllm、
+fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm、kernel_paged_attention_2d_triton_vllm、
+fused_moe_kernel_triton_vllm、parallel_nsa_fwd_kernel_triton_fla、
+masked_compaction_triton_triton_kernels、topk_backward_triton_triton_kernels、
+matmul_kernel_triton_basic、matmul_aiu_kernel_triton_basic、
+block_scale_fp4_matmul_aiu_triton_basic、block_scale_fp4_matmul_reshape_aiu_triton_basic、
+block_scale_fp4_matmul_triton_basic、attn_fwd_triton_basic、attn_bwd_triton_basic、
+attn_fwd_aiu_triton_basic、matmul_kernel_descriptor_persistent_triton_basic。
+仅 GEMM 与 RMSNorm 两个规范配置列为独立 CI 默认实例，其余26例仅收录、未配置为默认实例。
+全部28例均未执行运行验收；静态接口匹配不是设备可运行或正确性已通过的证明。
+固定收录为 ppu_test_org/triton-perf @ a790a381535d6495b71433972f55d78ef5f2d33c 的 tests/model_op/。
+逐文件修改、归属与84份目标字节 SHA-256 见 source_audit.json；目标摘要不等于固定 MR Git blob。
+
+vLLM
+Copyright contributors to the vLLM project
+https://github.com/vllm-project/vllm
+公开对照提交：51a99565c398c8320de8131e07731c75c52eb87c
+Apache License 2.0 全文见 licenses/Apache-2.0.txt。
+该固定对照的完整递归 tree 未包含上游 NOTICE 文件。
+保留内核与 wrapper 正文及版权；增加固定来源说明。
+RMSNorm 仅清理失效公开行号、历史说明和任意2的幂调度合法保证，执行正文与 Apache-2.0 许可不变。
+独立 CI 只启用 BLOCK_SIZE=1024，不表示其他 override 已在目标设备执行或验收。
+bench 删除禁止公开的内部辅助脚本路径；RMSNorm、Mean、BMM 和 Gated Delta 的 wrapper 包含输出分配，Chunk Scan 和 Paged Attention 的输出则由调用者预分配。
+
+SGLang
+Copyright 2023-2024 SGLang Team
+https://github.com/sgl-project/sglang
+公开对照提交：33062339616b1e09b1cf81e015575799dd4246c2
+Apache License 2.0 全文见 licenses/Apache-2.0.txt。
+固定完整 tree 未包含 root/python NOTICE；sgl-kernel 的其他组件 notices 不自动适用于这两个 Python 提取。
+Extend Attention 保留固定 MR 提取及 launch override 修改，不声称上游整文件原样。
+Causal Conv1d 保留以下原归属：
+Copyright contributors to the vLLM project
+Copyright (c) 2024, Tri Dao.
+Adapted from https://github.com/Dao-AILab/causal-conv1d/blob/main/causal_conv1d/causal_conv1d_interface.py
+and https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/mamba/ops/causal_conv1d.py
+Causal helper 为内联并修改：MR 使用 CUDA major >=10 并捕获异常；固定上游为 >=9 且 HIP/MUSA False。
+Causal bench 明确计时为完整 wrapper（含输出分配、元数据准备与 launch），不是纯 kernel 时间。
+
+causal-conv1d 适配归属
+https://github.com/Dao-AILab/causal-conv1d
+公开许可与 AUTHORS 对照提交：cd81f0413cad2fc1e6f17e785ac39f59aae690cd
+此对照不是对历史 SGLang 适配 SHA 的声明。
+Copyright (c) 2022, the respective contributors, as shown by the AUTHORS file.
+All rights reserved.
+BSD-3-Clause 全文见 licenses/causal-conv1d-BSD-3-Clause.txt；
+同一提交的完整 AUTHORS（Tri Dao）另存为 licenses/causal-conv1d-AUTHORS.txt。
+此补充归属不把 Causal source 的 Apache SPDX 改为 BSD，也不删除其 vLLM、Tri Dao 或 SGLang 版权。
+
+FLA Elementwise Multiply
+Copyright (c) 2023-2026 Songlin Yang, Yu Zhang, Zhiyuan Li
+https://github.com/fla-org/flash-linear-attention
+公开对照提交：15bab370c7bf372feee445a81dc30f9ca7454786
+MIT 全文见 licenses/flash-linear-attention-MIT.txt；固定完整 tree（774 条，truncated=false）无 NOTICE。
+该公开提交日期晚于 MR source 的提取日期，不声明其就是历史提取 SHA。
+只收录固定 MR 的 Elementwise 缩放内核，保留 STATIC_WARPS=32；不声称上游整文件字节一致。
+bench 保留原输入、参数和计时行为；修正 scope、失效行号及 TRIGGER/provenance 文本，删除内部辅助说明。
+bench/test 为已获公开授权的内部新增代码，适用仓库根 MIT；所调用内核另保留以下适配归属。
+
+FLA Chunk Local Cumsum Scalar
+Copyright (c) 2023-2026 Songlin Yang, Yu Zhang, Zhiyuan Li
+https://github.com/fla-org/flash-linear-attention
+公开对照提交：15bab370c7bf372feee445a81dc30f9ca7454786，fla/ops/utils/cumsum.py。
+MIT 全文见 licenses/flash-linear-attention-MIT.txt；沿用同一固定完整 tree 的无 NOTICE 证据。
+保留固定 MR 的 scalar 内核和定长 wrapper 正文；MR 移除了缓存 autotune/heuristics，并改写 wrapper。
+wrapper 固定 IS_VARLEN=False，不接收 cu_seqlens；不收录 prepare_chunk_indices、dispatch 或其他上游 helper。
+BT 是改变输出分区的 workload 参数；不声称上游整文件字节一致或该对照即历史提取 SHA。
+bench 保留原执行行为，修正为包含输出分配、参数准备与单内核 launch 的完整 wrapper 时间。
+bench/test 为已获公开授权的内部新增代码，适用仓库根 MIT；未执行测试，未验收为 CI 实例。
+此 cumsum 提取未见 Elementwise 的 Liger 适配声明，不把以下适配 BSD/NOTICE 自动套用于 cumsum。
+
+FLA H Reduction
+Copyright (c) 2023-2026, Songlin Yang, Yu Zhang
+Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li
+公开对照提交：15bab370c7bf372feee445a81dc30f9ca7454786，fla/ops/common/chunk_h_parallel.py、fla/ops/utils/op.py。
+MIT 全文见 licenses/flash-linear-attention-MIT.txt；沿用固定完整 tree 的无 NOTICE 证据，保留原 MR 版权并补完整上游归属。
+保留 parallel/reduction 两个 forward kernel 与三个内联数学 helper；MR 移除 autotune/heuristics，launch 显式传 constexpr。
+exp/exp2 对照上游默认路径，不保留环境选择；softplus 在两 kernel 中未调用，不声称来自公开 op.py。
+bench 保留四组 shape、180 组 tiling 和原计时/失败行为；直接 reduction 原地修改 h，重复调用不重置输入。
+kvt 在 STORE_FINAL_STATE=False 时不访问；开启时 reduction 读取 kvt、写 ht，已修正原 scratch 写入说明。
+test 的参考复用相同两 kernel 的本地定长 wrapper，不是独立数学参考；保留原参数与容差，未执行测试或验收为 CI 实例。
+bench/test 保留原 MIT SPDX 与 FLA 版权，内部新增辅助/测试已获公开授权，另适用仓库根 MIT。
+不收录 backward、上游 host wrapper 或 varlen 准备 helper，不声称整文件字节一致或历史提取 SHA；不套用 Elementwise 的 Liger 适配条款。
+
+Liger-Kernel 适配归属
+Code adapted from https://github.com/linkedin/Liger-Kernel/blob/main/src/liger_kernel/ops/fused_linear_cross_entropy.py
+Copyright 2024 LinkedIn Corporation
+All Rights Reserved.
+公开许可与 NOTICE 对照提交：e44a5fe86d3ee00def43913329e4c4ff70c3b416
+此对照不是对历史 FLA 适配 SHA 的声明。
+BSD-2-Clause 全文见 licenses/Liger-Kernel-BSD-2-Clause.txt；
+固定完整 tree（529 条，truncated=false）含真实根 NOTICE，原文完整保留于 licenses/Liger-Kernel-NOTICE.txt。
+本提取不含 calculate_settings、Norm/MLP、Linear Cross Entropy 主体、automodel、端到端测试或数据集；
+原 NOTICE 对其他组件的说明不自动扩展为本次 Elementwise 内核的适用许可。
+
+Liger Softmax Single Block Forward
+Copyright 2024 LinkedIn Corporation
+All Rights Reserved.
+公开对照提交：e44a5fe86d3ee00def43913329e4c4ff70c3b416，src/liger_kernel/ops/softmax.py、utils.py。
+保留 BSD-2-Clause SPDX；全文见 licenses/Liger-Kernel-BSD-2-Clause.txt，真实上游 NOTICE 见 licenses/Liger-Kernel-NOTICE.txt。
+保留固定 MR 的单块 softmax、内联设置 helper 和 wrapper；增加双来源归属与修改说明，不声称上游整文件字节一致。
+bench 的原 SPDX 为 BSD-2-Clause；测试为已获公开授权的内部新增代码，适用仓库根 MIT。
+bench 使用完整本地 wrapper，包含 contiguous/view、设置计算、输出分配和单 launch，不调用上游 autograd Function。
+本提取包含下述 Unsloth helper，相关 Apache 归属适用；不把其他未提取组件的 NOTICE 说明自动扩大为本例许可。
+
+Unsloth calculate_settings helper
+Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+固定来源：unslothai/unsloth @ fd753fed99ed5f10ef8a9b7139588d9de9ddecfb，unsloth/kernels/utils.py。
+Liger utils.py 明确 incorporates code from Unsloth licensed under Apache-2.0，并保留以下修改归属：
+Modifications made by Yanning Chen, 2024.
+Apache-2.0 全文及原 LICENSE 附录见 licenses/Unsloth-Apache-2.0.txt；固定完整 tree（59 条，truncated=false）无 NOTICE。
+不将该 helper 改标 BSD；不收录 Unsloth 的 bitsandbytes、量化或 LoRA helper。
+MR 内联 HIP 检查、移动 MAX_FUSED_SIZE 并改写错误文本，增加 wrapper launch override；修改范围另见 source_audit.json。
+
+Liger Fused Add RMSNorm Forward
+Copyright 2024 LinkedIn Corporation. All Rights Reserved.
+公开对照提交：e44a5fe86d3ee00def43913329e4c4ff70c3b416，src/liger_kernel/ops/fused_add_rms_norm.py、rms_norm.py、utils.py。
+保留固定 MR 的 BSD-2-Clause SPDX，许可证和真实上游 NOTICE 分别见 licenses/Liger-Kernel-BSD-2-Clause.txt、licenses/Liger-Kernel-NOTICE.txt。
+保留单 forward kernel、casting 常量、内联设置 helper 和七项返回 wrapper；MR 增加三级 rsqrt 导入回退、contiguous、shape 检查及 warps/stages override。
+不收录 backward、autograd Function、XPU/NPU 或多块路径，不声称上游整文件字节一致；原设备元数据不表示设备兼容或 CI 验收。
+bench 保留原 BSD SPDX 和六组 warps；计时完整 wrapper，含设置、contiguous/view、Y/S/RSTD 分配与 launch，不是纯 kernel 时间。
+X/R 为 bf16，W 使用 Torch 默认浮点 dtype；不声称代码强制 fp32。全部失败仍无显式失败退出，原 timer/退出码不用于独立 CI 成功协议。
+公开 benchmark 的默认首项以 probe/配置构造成功为前提，静态推导不是实际运行结果，上游 module/autograd 的测量范围也不同。
+test 为已获公开授权的内部新增代码，适用仓库根 MIT；保留独立 Torch 数学参考、原容差和 override，不追加公开测试的 xfail/skip/rerun/backward。
+该提取另保留以下 Unsloth RMSNorm 和 Triton tutorial 适配归属；不将 Apache/MIT 代码改标 BSD。
+
+Unsloth RMSNorm 适配归属
+Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+Modifications made by Yanning Chen, 2024.
+固定来源：unslothai/unsloth @ fd753fed99ed5f10ef8a9b7139588d9de9ddecfb，unsloth/kernels/rms_layernorm.py、utils.py。
+Apache-2.0 全文及原附录见 licenses/Unsloth-Apache-2.0.txt；沿用固定完整 tree 的无 NOTICE 证据。
+仅保留本提取的 RMSNorm/calculate_settings 适配归属，不收录 bitsandbytes、量化、LoRA 或其他未提取 helper。
+
+Triton layer-norm tutorial 适配归属
+Copyright 2018-2020 Philippe Tillet
+Copyright 2020-2022 OpenAI
+Copyright (c) 2023 OpenAI
+公开许可与 tutorial 对照：triton-lang/triton @ da40a1e984bf57c4708daf603eb427442025f99b（v2.1.0），python/tutorials/05-layer-norm.py、LICENSE。
+MIT 全文原样保留于 licenses/Triton-Tutorial-MIT.txt；2023 OpenAI 归属来自 Liger 的真实 NOTICE，也予以保留。
+完整读取根、python、python/tutorials 三个路径祖先 tree，未发现覆盖本 tutorial 的额外 LICENSE/NOTICE；这不是全仓递归无 NOTICE 的声明。
+此公开对照不冒称 Liger/Unsloth 的历史适配 SHA，不收录 layer-norm tutorial 的 Apex、backward、测试或 benchmark；九例 GEMM/Attention 的授权收录依据另见下节，不冒称私有固定根许可已访问。
+
+Liger RoPE
+Copyright 2024 LinkedIn Corporation. All Rights Reserved.
+公开对照提交：e44a5fe86d3ee00def43913329e4c4ff70c3b416，src/liger_kernel/ops/rope.py。
+保留固定 MR 的 BSD-2-Clause SPDX；完整许可证及真实上游 NOTICE 见 licenses/Liger-Kernel-BSD-2-Clause.txt、licenses/Liger-Kernel-NOTICE.txt。
+保留单 kernel 的 forward/backward constexpr 分支、GQA/MQA、cos batch 广播和合并 wrapper；MR 增加 warps/stages override 与本地表生成 helper。
+kernel 原地修改实际连续化缓冲区；transpose 后不连续时 contiguous 会分配副本，不能无条件保证修改调用者原存储。
+本地 build_cos_sin helper 和测试已获公开授权，另适用仓库根 MIT；不复制 Transformers 文件，不收录上游 autograd Function 或版本分发。
+本例不提取 calculate_settings、Unsloth RMSNorm 或 Triton layer-norm tutorial，不将其他 Liger 组件的 Apache/MIT 适配条款自动扩大到本 RoPE kernel。
+bench 保留四组 T ×六组 warps 共24单元、bf16 与原计时/失败行为；计时完整 wrapper，不是纯 kernel 时间。
+bench 的具体布局使连续化为 no-op，重复旋转同一存储且每样本不重置；输入、表生成和 empty_cache 在计时闭包外。
+公开 sweep 受内存 probe 限制，静态候选长度不表示已运行全部四项；公开 autograd/provider 的测量范围不同。
+test 保留独立 Torch 旋转参考、参考 autograd、原容差和 override；表生成共享本地 helper，仅覆盖偶数 head_dim，不追加 skip/xfail/rerun。
+未执行测试或构建，未验收为 CI 实例；原 timer 和全部失败仍无显式失败退出的行为不用于独立 CI 成功协议。
+
+Liger LayerNorm Backward
+Copyright 2024 LinkedIn Corporation. All Rights Reserved.
+公开对照提交：e44a5fe86d3ee00def43913329e4c4ff70c3b416，src/liger_kernel/ops/layer_norm.py、utils.py。
+保留固定 MR 的 BSD-2-Clause SPDX；完整许可证和真实上游 NOTICE 见 licenses/Liger-Kernel-BSD-2-Clause.txt、licenses/Liger-Kernel-NOTICE.txt。
+内联 calculate_settings 保留上述 Unsloth Apache-2.0 归属、版权和 Modifications made by Yanning Chen, 2024.，不改标 BSD。
+本地统计 helper 和测试已获公开授权，另适用仓库根 MIT；没有提取 Unsloth RMSNorm 或 Triton tutorial，不自动扩大其适配条款。
+保留单 backward Triton 定义及 wrapper 执行正文；MR 内联 HIP 检查、移动 MAX_FUSED_SIZE、改写错误文本，增加连续化、可选统计和 warps/stages override。
+grid=(sm_count,)，每 program 处理 ceil(n_rows/sm_count) 行，不是一行一 program；一个 Triton launch 后仍执行 Torch DW/DB sum 和 dtype 转换。
+缺失任一 Mean/RSTD 时重新计算二者；FP32 计算后转 X.dtype，与公开统计存储 dtype 策略一致，不保证跨实现逐位相同。
+B 只决定 DB 返回 dtype，B=None 时回退 W.dtype；不收录 forward/autograd 或 XPU/NPU，llm.c/arXiv 仅保留原公式参考链接，未复制其文档。
+bench 保留 T=1024、D=4096、G=NA、bf16、eps=1e-6、W=ones/B=zeros、未固定 seed 和原顺序 warps=8/4/16/32 四单元，stages 未覆盖。
+计时完整 wrapper，含分配、设备属性查询、设置、单 launch 和 Torch 梯度归约；输入、Mean/RSTD 和 dY 生成在闭包外，不是纯 kernel 时间。
+公开默认模型支持 D=4096/bf16，但首项 T=1024 以 probe/配置构造成功为前提；静态推导不是实际运行，公开 autograd backward/grad_to_none/retain_graph 的测量范围不同。
+保留原 do_bench、舍入统计、最多一次补采、连续切片、JSONL flush 和组合失败跳过；全部失败仍无显式失败退出，原 timer/退出码不用于独立 CI 成功协议。
+test 保留独立可微 Torch DX 参考、fp64 DW/DB 参考、seed=0 和原容差；DW/DB 原 atol 按参考张量幅度缩放，不是本次放宽。
+3D 项只比较 DX 数值及 DW/DB shape；supplied/recomputed 的零容差比较同一 Torch helper 路径；保留调度 override 和超宽拒绝，不追加 skip/xfail/rerun/pytest.main。
+未执行测试或构建，未验收为 CI 实例；原设备元数据不表示设备兼容或 CI 验收。
+
+vLLM Chunk Scan Forward / Mamba 适配归属
+Copyright contributors to the vLLM project
+Copyright (c) 2024, Tri Dao, Albert Gu.
+Adapted from https://github.com/state-spaces/mamba/blob/v2.2.4/mamba_ssm/ops/triton/ssd_chunk_scan.py
+固定 vLLM 对照：51a99565c398c8320de8131e07731c75c52eb87c，vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py、triton_helpers.py。
+保留 Apache-2.0 SPDX；vLLM 完整许可见 licenses/Apache-2.0.txt，沿用固定完整递归 tree 的无 NOTICE 证据。
+Mamba v2.2.4 直接指向 commit 95d8aba8a8c75aedcaa6143713b11e745e7cd0d9。
+该提交完整真实 LICENSE 和 AUTHORS 分别保留于 licenses/Mamba-Apache-2.0.txt、licenses/Mamba-AUTHORS.txt。
+原 LICENSE 附录 Copyright 2023 Tri Dao, Albert Gu 与 source 的上述 2024 版权均保留，不以通用 Apache 文本替换原附录。
+完整读取固定 Mamba 递归 tree（truncated=false），没有 NOTICE 或覆盖所选 source 的嵌套许可；不填写未核验的 tree SHA 或条目数。
+Mamba source 仅读取选定 forward 范围，不声称1830行全文回读或收录；vLLM 改变布局、序列索引、状态选择和指数计算，不是直接原样提取 Mamba。
+保留固定 MR 的 forward kernel、内联 fast_exp 和 wrapper；本地 min(dim,64) 默认 block/grid 与 override 不是公开 autotune 的默认策略。
+helper 内联并适配 constexpr 写法，保留 log2(e) 缩放后 exp2；hasattr(__version__) 不是公开版本比较，当前 kernel 未使用 IS_TRITON_22，不构成兼容证明。
+保留 FP32 累加、低精度 dot 输入转换、dstate 两路径、可选 D/z/initial_states、预分配 out 写入与返回 None；不收录 WIP/backward。
+bench 保留三组 seqlen ×32组 tiling 共96合成单元与原计时/补采/失败跳过行为，只有部分组合对应公开 Config。
+计时完整 wrapper 的检查、stride/meta/grid 准备和单 launch；输入和 out 分配在闭包外，kernel 不读取 out，重复覆盖输出。
+bench 的 states/cb/dA 为随机合成输入，dA 不由 dt*A cumsum 构造，不启用 D/z/initial_states，不是完整 SSD 流水线或模型端到端性能。
+bench 保留原 Apache SPDX；内部新增适配与计时辅助已获公开授权，另适用仓库根 MIT。全部失败仍无显式失败退出，关闭文件无 finally，原 timer/退出码不用于独立 CI 成功协议。
+test 为已获公开授权的内部新增代码，适用仓库根 MIT；保留独立 Torch FP32 参考、四组 dtype/shape、seed=42 与 fp16 1e-2/bf16 5e-2 的原 atol/rtol。
+测试只覆盖同序列两个完整等长 chunk，不传 D/z/initial_states，不覆盖序列切换、短尾、大 dstate>128、override 或 benchmark 大 shape，不追加 skip/xfail/rerun/pytest.main。
+未执行测试或构建，未验收为 CI 实例；原设备元数据不表示设备兼容或 CI 验收。
+
+vLLM Recurrent Gated Delta / FLA MIT 复制归属
+Copyright contributors to the vLLM project
+SPDX-FileCopyrightText: Songlin Yang, Yu Zhang
+This file contains code copied from the flash-linear-attention project.
+The original source code was licensed under the MIT license and included the following copyright notice:
+Copyright (c) 2023-2025, Songlin Yang, Yu Zhang
+固定 vLLM 对照：51a99565c398c8320de8131e07731c75c52eb87c，vllm/model_executor/layers/fla/ops/fused_recurrent.py、op.py。
+保留原 Apache-2.0 SPDX 和上述原 FLA MIT 声明，不将 MIT 代码改标 Apache；Apache 全文见 licenses/Apache-2.0.txt。
+FLA 固定许可/source 对照：15bab370c7bf372feee445a81dc30f9ca7454786，fla/ops/gated_delta_rule/fused_recurrent.py、LICENSE。
+完整 MIT 许可见 licenses/flash-linear-attention-MIT.txt，保留该对照原 Copyright (c) 2023-2026 Songlin Yang, Yu Zhang, Zhiyuan Li。
+此 FLA 对照不是 vLLM 历史复制 SHA 的声明，不替换固定 MR 执行正文；原 vLLM 嵌入2023–2025版权也保留。
+沿用固定完整 vLLM/FLA tree 的适用无 NOTICE 证据；不套用 Elementwise 的 Liger 适配条款。
+保留固定 MR 的单 forward kernel 与两 wrapper；移除 heuristics、显式 constexpr、tl.exp 对照默认路径，不收录环境 fast 选择。
+本地 BV/warps/stages override 沿用原 or 回退；修正整个 wrapper 原样及任意 BV 正确的误述，不保证非法/过大调度可执行。
+非原地 state 按总 token 数 B*T 或 varlen token 数分配，而公开 wrapper 仅分配 T；外层直接连续化调用，不使用公开 autograd 或 scale>0 断言。
+每 program 串行循环 T，FP32 state/输入转换/归约，先 decay 再 delta 和更新；单 launch 不等于每 token 单独 launch。
+保留 kernel varlen/continuous batching/spec decoding/beta-vector/QK L2 分支，本地固定 IS_KDA=False；不收录 packed decode/backward。
+initial_state=None 仍被下层读取 dtype/stride，原地写入要求可用 ssm_state_indices；保留原指针/stride 行为，不扩大兼容保证。
+bench 保留四个 self_chosen workload ×80 tiling 共320合成单元、HV=H、bf16、seed=0、预归一化 k 和 FP32 g/beta/零 h0。
+计时完整非原地 fwd wrapper，包括输出和逐 token state 分配、stride/meta/grid 和单 launch；输入准备在闭包外，结果 state 不作为下次输入。
+不启用 varlen/continuous batching/spec decoding/kernel 内 QK L2，不是 vLLM serving、packed decode 或模型端到端性能。
+完整读取固定 Qwen3-Next 配置、SchedulerConfig 和 GDN metadata，仅作为部分参数参考，不声明全仓无同算子 benchmark。
+Qwen3-Next 默认 key heads=16/value heads=32，本地首项 HV=16 不是完整默认头配置；batch=128 为可覆盖类内默认，T=4/16 不等于真实 speculative serving。
+保留原 do_bench、舍入微秒统计、至多一次补采、局部 low_sample、连续切片和 JSONL flush；原字段列表不输出 low_sample。
+组合失败打印后跳过、不发 error record；保留原 finally 关闭文件，全部失败无显式失败退出，原 timer/退出码不用于独立 CI 成功协议。
+bench 保留原 Apache SPDX，内部新增 wrapper/计时辅助已获公开授权，另适用仓库根 MIT；被调用 source 的 FLA MIT 归属不变。
+test 为内部新增独立 Torch FP32 recurrent 参考，已获公开授权，适用仓库根 MIT；保留六项、seed=42、非零初始 state 和原 atol=rtol=2e-2。
+只比较输出 o，不比较 final_state；第二 shape 覆盖 HV>H，不覆盖 varlen/continuous batching/spec decoding/原地 state/缺省 state/beta-vector/QK L2/override/benchmark 大 shape。
+保留固定原 test 已有 pytest.main，不是本次新增入口；不追加 skip/xfail/rerun，不放宽容差。
+未执行测试或构建，未验收为 CI 实例；原设备元数据不表示设备兼容或 CI 验收。
+
+vLLM Paged KV Decode Attention
+Copyright contributors to the vLLM project
+Authors:
+ - Burkhard Ringlein <ngl@zurich.ibm.com>
+ - Jan van Lunteren <jvl@zurich.ibm.com>
+ - Chih-Chieh Yang <chih.chieh.yang@ibm.com>
+ - Thomas Parnell <tpa@zurich.ibm.com>
+固定公开对照：51a99565c398c8320de8131e07731c75c52eb87c，vllm/v1/attention/ops/chunked_prefill_paged_decode.py。
+保留原 Apache-2.0 SPDX、vLLM contributors 并补回上述四位公开作者；完整根许可见 licenses/Apache-2.0.txt。
+本例完整读取固定公开 source 和根 LICENSE，沿用此前固定完整递归 vLLM tree 的无 NOTICE 证据。
+MR 原 header 仅记录 main，不声明公开对照就是历史提取 SHA；所选文件未见 Mamba 或 FLA MIT 适配声明，不套用其他实例条款。
+保留固定 MR kernel、cdiv helper 和 decode-only wrapper 执行正文；MR 内联 FP8 常量并固定 e4m3fn，显式 KV heads、可选 query_start_loc、增加 BLOCK_SIZE_OVERRIDE/num_warps。
+不收录 prefill、ROCm custom dispatch、native layout 查询、物理地址 block-table 转换或缓存更新，不声称上游整文件字节一致。
+未设 override 只复用公开 tile 启发式；block-table 加载无尾部 mask，K/V 仅 head-dimension mask且在 score mask 之前，调用者仍须提供可访问表/cache。
+保留原 or 回退与 FP8 tl.load scale 指针约定，不保证任意尾部、非连续映射、非法/过大调度或 Python scalar scale 兼容。
+保留 ALiBi/sliding-window/sinks/query-length filter/FP8 可选分支，不扩大验证覆盖；grid=(num_seqs,num_kv_heads)、FP32在线 softmax、预分配 output、wrapper 返回 None。
+bench 保留 self_chosen 四个合成 GQA/MHA workload ×30 tiling，共120单元，fp16、seed=0、x=8、连续 int32 page ID。
+保留 BLOCK_SIZE=16/32/64/128/256、warps=1/2/4/8/16/32；256 超过公开 wrapper cap=128，不保证所有组合合法，num_stages 未传入或扫描。
+seq_len 均可被256整除，表及物理 cache 另留一最大 tile 容量，不将其扩大为任意输入安全保证，也不声明生产模型或全仓 benchmark 归属。
+计时完整本地 decode wrapper 的参数/stride/grid、block_table.to(int32)和单 launch；本例表已为 int32通常不复制，全部输入和 output 在闭包外分配，重复覆盖 output且不读 output。
+不启用上述可选分支，不含 prefill、KV cache 写入、scheduler 或模型端到端性能。
+保留原 do_bench、prewarm=5/warmup=25ms/实际 rep=400ms、至多一次补采、舍入统计及样本标准差；MAX_REP_PASSES=4 不构成四次循环，局部 low_sample 不在原输出字段中。
+保留连续切片、JSONL flush、组合失败跳过且不发 error record、关闭无 finally、全部失败无显式失败退出；原 timer/退出码不用于独立 CI 成功协议。
+bench 保留原 Apache SPDX；内部新增 wrapper/计时辅助已获公开授权，另适用仓库根 MIT。
+test 为已获公开授权的内部新增独立 Torch FP32 gather/matmul/softmax 参考，适用仓库根 MIT；保留六个 fp16 CUDA 项、seed=0、x=8和原 atol=rtol=1e-2。
+仅默认 tile、完整等长物理块、连续页表；cache 多4块而表没有 benchmark 额外 tile 容量，不覆盖可选分支、非2的幂 page、尾部、非连续映射、override 或 benchmark 大 shape。
+保留固定原 test 已有 pytest.main，不是本次新增入口，不追加 skip/xfail/rerun、不放宽容差；仅新增说明及中文注释，未执行测试或构建，未验收为 CI 实例。
+原设备元数据不表示设备兼容或 CI 验收。
+
+vLLM Fused MoE 单 expert GEMM
+Copyright contributors to the vLLM project
+固定公开对照：51a99565c398c8320de8131e07731c75c52eb87c，vllm/model_executor/layers/fused_moe/fused_moe.py、moe_align_block_size.py。
+三文件保留固定 MR 原 Apache-2.0 SPDX；完整根许可见 licenses/Apache-2.0.txt，沿用固定完整递归 vLLM tree 的无 NOTICE 证据。
+原 header 短 commit 51a99565c3 与完整公开 SHA 前缀一致，但执行正文有差异，不声称整文件字节一致或完整公开 dispatch 原样。
+保留 MR 不含 SWAP_AB 的单 kernel、内联写零 helper、本地 Torch alignment 和单 GEMM wrapper；SPLIT_K 在 kernel 中不拆分 K，wrapper 固定1。
+FP32 累加、可选量化/bias/路由乘权重后一次转换输出 dtype，按原 token/top-k slot 写回；wrapper 返回 [tokens*top_k,N]，不沿 top-k 求和。
+专家 ID 由调用者提供，不执行 router 选择、第二 GEMM、activation、top-k sum、专家并行通信或模型推理。
+本地 alignment 按专家 sum().item()/nonzero 和 padding count.item()，含设备操作及 host 同步，不是纯 host 排序；不调用上游 C++ custom op。
+不支持公开 expert_map/pad_sorted_ids/ignore_invalid_experts 接口，不追加非法路由、空输入或非法调度安全保证。
+公开主文件两处 SGLang 声明在未提取的配置命名/加载 helper 附近；所选 kernel/helper 未见 Mamba/FLA MIT 声明，不套用其他实例适配条款。
+bench 保留51 workload和原 tiling 筛选；148 tiling、7548单元为人工推导，非执行枚举或设备合法性证明。
+计时一次直接 kernel launch，闭包内仍求值 stride 等调用参数；输入、路由、alignment、输出分配、权重展平、dummy 和 grid 在闭包外。
+固定路由、重复覆盖同一输出且不读取原输出；不是完整 wrapper 或完整 MoE 层测量。
+保留 fp16、seed=0、专家权重*0.01、FP32 logits/softmax/topk/归一化后权重转fp16和 ID 转int32；幅度控制不保证无溢出。
+本地固定非量化、无 bias、MUL_ROUTED_WEIGHT=True、非 naive assignment、SPLIT_K=1。
+公开 shape 表与 token ladder 仅作参数参考；全部本地输入为 fp16，FP8/FP4 表的 intermediate 本地直接作单矩阵 N，而公开首层另乘2。
+不声称量化模型、完整 gate-up 或端到端复现；公开 fused_topk/fused_experts 的 CUDA Graph 计时不同于本地单 launch。
+保留 BENCH_SHARD_SIZE=37、do_bench/prewarm=5/warmup=25ms/rep=100ms、最多一次补采、舍入微秒统计和样本标准差。
+局部 low_sample 不输出；连续切片、JSONL flush、组合失败跳过且不发 error record、关闭无 finally、全部失败无显式失败退出，原 timer/退出码不用于独立 CI 成功协议。
+内部新增 alignment/wrapper、计时辅助和独立 Torch 测试已获公开授权，新增部分另适用仓库根 MIT；原 test 的 Apache SPDX 不改标 MIT。
+test 保留四项加权加一项不加权、seed=42/123、fp16 CUDA、默认 wrapper 配置、原 atol=rtol=1e-2 和原 pytest.main。
+参考逐 token/top-k slot 选专家并 x@W.T、可选乘路由权重，计算保留输入低精度，末尾转FP32仅用于比较，不是独立 FP32 累加参考。
+测试调用完整 wrapper；随机归一化权重与可重复的默认整数 randint ID 不等于 bench 的 logits/softmax/topk 和 int32 ID 构造。
+不覆盖量化/bias/naive/缺 rank 专家/非法路由调度或 benchmark 大 shape，不追加 skip/xfail/rerun、不放宽容差。
+未执行测试或构建，未验收为 CI 实例；原设备元数据不表示设备兼容或 CI 验收。
+
+FLA NSA 选块 Attention Forward
+Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li
+https://github.com/fla-org/flash-linear-attention/graphs/contributors
+固定公开对照：15bab370c7bf372feee445a81dc30f9ca7454786，fla/ops/nsa/parallel.py、fla/ops/utils/op.py、benchmarks/ops/registry.py、tests/ops/test_nsa.py。
+固定 MR source 没有原 SPDX/版权；补回具体 FLA MIT 版权和完整许可，全文见 licenses/flash-linear-attention-MIT.txt。
+原提取 header 记录 fla/nsa/fla_nsa.py，未记录历史 SHA；此公开对照不冒称历史提取提交或整文件字节一致。
+沿用此前同一固定完整 FLA tree（774条、truncated=false）的无 NOTICE 证据，不套用 Elementwise 的 Liger 或其他实例的 Mamba 适配条款。
+保留固定 MR 单 forward kernel 和内联默认 exp/log；MR 移除 heuristics/autotune、显式传 constexpr，不保留环境 fast 分支。
+MR varlen 端点 int32、定长偏移无显式 int64，公开对照使用 int64；不追加公开改动，不扩大超大序列或任意布局/调度保证。
+q 乘 scale 后转回 q dtype，概率转 q dtype 后 dot，在线 softmax 和输出 FP32 累加；BK 必须覆盖 K，没有 K 分块归约。
+BV program 写不同 o 切片但重复写同一 lse，不声称无竞争或逐位一致；无有效 causal key 时分母0，不增加空选择处理。
+不收录 host wrapper、topk、compression、backward 或完整 NSA，不宣称模型或设备兼容验收。
+bench/test 保留原 Apache-2.0 SPDX，全文见 licenses/Apache-2.0.txt；复用 FLA selection/launch 适配部分另保留上述 MIT 归属，不将整文件改标 MIT。
+内部新增适配、计时辅助和独立 Torch 参考/测试已获公开授权，新增部分另适用仓库根 MIT，不把 FLA 版权归给根许可作者。
+bench 保留三 workload ×64 tiling=192静态单元、bf16、seed=0、输入乘0.3；前两 shape 参数参考 registry，第三 shape 参数参考公开 test。
+第三项公开为 fp16、scale=0.1、seed=42，本地为 bf16、scale=K**-0.5、seed=0，不声明完整配置或输入复现。
+BV=16/32/64/128/256 是本地 sweep；warps=1/2/4/8、stages=1/2/3 对照公开 autotune，四项 anchor 扩展为本地追加；BK 固定 cap=256而非公开设备分支。
+BS 是改变选块 token 分区的 workload 参数，不是自由 tiling 轴；保留 BENCH_SHARD_SIZE=8，不保证全部调度合法或分片隔离。
+计时一次直接 kernel launch，输入/选块/输出/lse/grid 在闭包外，定长 TQ=TK、整数 S_eff、关闭 varlen/tensor block_counts，重复覆盖同一输出。
+仅 latency，不以 shape 推断真实稀疏 FLOPS，不是完整 wrapper/NSA/模型时间。
+保留 do_bench、prewarm=5/warmup=25ms/rep=100ms、至多一次补采、舍入统计和样本标准差；MAX_REP_PASSES=4不是四次循环，局部 low_sample 不输出。
+保留连续切片、JSONL flush、组合失败跳过、无 finally 关闭和全部失败无显式失败退出；原 timer/退出码不用于独立 CI 成功协议。
+test 保留四 shape ×两 dtype、五 BV 和一 BK 共14静态项、三个 CUDA skipif、seed=0 和原 sys.exit(pytest.main(...))。
+独立 dense Torch FP32 参考返回 o/natural-log lse/validity mask，低精度内核输入转换不同；排除无有效 key 行不是空选择支持证明。
+保留 o 的 bf16 atol=6e-2/fp16 atol=3e-2、rtol=1e-2，lse atol=1e-2/rtol=1e-3；删除错误公开容差说明，不以公开 assert_close ratio 替换原 allclose 或放宽。
+BV 同内核比较保留原函数名及 rel_o/rel_l<5e-3，不是 exact equality；完整 BK 先匹配数学参考，再检查 K=128/BK=64 相对差>1e-2。
+不覆盖 varlen/decode/compression/backward 或 benchmark 大 shape，不追加 skip/xfail/rerun；顶层 DEVICE 查询可能在 skip 前失败，不保证 CPU 可导入。
+删除历史设备观测、内部辅助引用、旧行号和无条件行为保证；保留执行正文，未执行测试或构建，未验收为 CI 实例。
+
+Triton triton_kernels Masked Compaction / Top-K Backward
+Copyright 2018-2020 Philippe Tillet
+Copyright 2020-2022 OpenAI
+固定公开对照：triton-lang/triton @ a1afb13b3be67593717bad636d18d5ac70ecd857。
+所选路径：python/triton_kernels/triton_kernels/compaction_details/_masked_compaction.py、compaction.py、topk_details/_topk_backward.py、topk.py。
+完整读取该提交真实根 MIT，与已有全文一致，复用 licenses/Triton-Tutorial-MIT.txt；不因文件名含 Tutorial 而限制真实许可范围。
+此前完整读取根、python、python/triton_kernels、内层 triton_kernels 包及两个 details 路径祖先 tree，truncated=false。
+未见覆盖本提取的额外 LICENSE/NOTICE；这不是全仓递归无 NOTICE 的声明，不冒充上游 NOTICE。
+原 MR 没有历史提取 SHA，Masked header 另写 triton-ppu-dev/triton_kernels，而 docstring 明确公开 Triton 提取；准确记录二者，不伪造历史提交。
+本例公开提取的许可证据不冒称私有 ppu_open_source/triton @ 7d55ea282d0cb5d24a901aa83ef58577fd29d291 根许可已直接核验。
+该历史提取链仍有9实例/7不同上游路径的直接访问证据缺口，准确映射见 source_audit.json。
+715与用户已解除现有正文收录门禁：九例均已按真实 MIT 声明、版权、完整许可和内部新增公开授权收录；默认 GEMM 不再缺 source。
+
+Masked kernel 计算正文人工逐行对照一致；整文件和 wrapper 不是公开字节原样。
+本地 wrapper 增加一维 bitmask unsqueeze、K 向上取整和显式 num_warps，未提取公开 Tensor storage.data 分支。
+原代码只取整 constexpr，没有实际 padding 或边界 mask；非2的幂 K 会改变行偏移并可能越界，保留风险，不移植修复或扩大安全保证。
+保留每 program 一行、位对应元素左到右稳定压缩、丢弃写 sentinel；不收录完整 Tensor/SparseMatrix/forward/autograd/distributed/MoE。
+bench 保留 fp32 values/int32 indices和bitmask、seed=0、四 workload×六 warps=24静态单元；warps 是本地 sweep，不保证全部组合合法。
+前三项 B=8192/16384/31744、K=4、n_words=4 数值保留，provenance 改为 self_chosen，不沿用未证历史 ladder 或前三大 token 数声明。
+固定公开 bench_mlp 的 batch_per_expt 为1/2/4/8/16/32/64，128专家/4 active专家对应 global batch 为32至2048，各 rank 输入行数还除以 n_ranks。
+第四项 B=8192/K=4/n_words=2 只参考公开 compaction test 的 shape 参数；公开 values 为 bf16并按 keep 概率生成 mask，本地 fp32/随机 int32 mask 不等于完整输入或性能复现。
+计时一次直接 kernel launch，输入、两个输出和 grid 在闭包外，bitmask stride 在闭包内求值；绕过完整 wrapper 分配，重复覆盖输出，不是完整 MoE 时间。
+bench 为内部新增已授权代码，适用根 MIT；被调用 kernel 的上述具体 Triton MIT 版权独立保留。
+test 的 bit展开/gather/stable argsort 参考适配另保留上述 MIT 归属；本地增加1D处理/where填充，新增测试已授权并另适用根 MIT。
+保留七项、设备 Generator seed=0、int32/int64 indices、fp32/fp16 values与 values/indices 的 atol=rtol=0。
+randint indices 可重复，不等于 bench 唯一排列；全部 K 为2的幂，不覆盖非2的幂K、任意布局/调度或 benchmark 大 shape。
+
+Top-K kernel 保留本地直接 active k tl.arange，无固定公开版本新增的 active padding/load-store mask；不移植公开修复，不声称原样或任意 k 安全。
+本地 wrapper 按 x.shape 取行数、NRows=None、显式 num_warps；公开另接收动态 n_rows、检查 dy_vals 末维并按其行数启动，不改本地接口。
+保留 FP32 selected softmax/归约、先清零输出再 barrier/scatter；False 分支前仍有 softmax/归约正文，只最终写 dy。
+indices 需合法且每行不重复，不增加重复/非法 indices、非2的幂 k、任意布局/调度或设备保证。
+bench 保留原 Apache-2.0 SPDX及完整许可 licenses/Apache-2.0.txt；topk_torch 索引选择适配另保留上述 Triton MIT版权及全文，不将 MIT适配改标 Apache。
+内部新增基准/计时辅助及独立 Torch autograd 参考/测试已获公开授权，新增部分另适用根 MIT。
+五 self_chosen workload×六 warps=30静态单元，bf16、seed=0、k=4/8、全部启用 softmax；stages 不扫描，warps 不保证全部合法。
+FP32随机输入后转bf16，stable argsort(-x.float())截取连续化并转int16使该构造每行indices唯一，不保证任意indices输入。
+计时单 kernel 直接 launch，输入/dx/N_EXPTS_PAD/grid 在闭包外，stride/tiling参数在闭包内；不含 wrapper 输出分配、forward 或完整 MoE。
+test 保留九项、seed=0、三 dtype、True/False、200专家与不规则行数；实际参考是固定 indices 的 gather/可选softmax/autograd，不是 torch.topk。
+indices 独立 stable argsort 生成，未调用 forward；保留 atol=rtol=1e-2，不放宽，不覆盖 benchmark 大 shape、非2的幂active k或调度 override。
+
+两 bench 均保留 BENCH_SHARD_SIZE=0、do_bench/prewarm=5/warmup=25ms/rep=400ms、至多一次补采替换首组、舍入微秒统计及样本标准差。
+MAX_REP_PASSES=4不形成四次循环，局部low_sample不输出；保留连续切片与JSONL flush。
+Masked组合失败跳过且全部失败无显式失败退出；Top-K单元异常直接传播；两者关闭文件均无finally，原timer/退出行为不用于独立CI成功协议。
+两 test 不追加 skip/xfail/rerun/pytest.main，保留顶层设备查询，不保证 CPU可导入。
+删除历史设备观测、内部辅助/记录/说明文件引用、取数或回放说明和失效行号；保留执行正文，未执行导入、测试或构建，未验收为CI实例。
+
+Triton GEMM / MXFP4 / Attention 九例获授权收录
+Copyright 2018-2020 Philippe Tillet
+Copyright 2020-2022 OpenAI
+九例 source 明确 MIT 或 SPDX MIT；完整真实 Triton 根 MIT 复用 licenses/Triton-Tutorial-MIT.txt。
+不因文件名含 Tutorial 限制许可范围，也不把此公开许可确认记录为私有7d55固定根已验证。
+用户已允许 internal 框架、wrapper、bench/test 公开；新增部分另适用仓库根 MIT。
+本地根为28例非Git导出、无根LICENSE/NOTICE；715全文检查九source与九test，九例三文件真实可读。
+四source本地全文与固定MR blob对应：默认GEMM、普通Attention forward/backward及AIU Attention forward。
+其他五source此前仅身份/选段对应；Coding使用九例固定MR27文件全文完成收录与逐份回读。
+不宣称全部local文件与固定SHA整文件相同；保留声明，不以缺独立版权行阻断收录。
+未发现新增独立第三方嵌入许可；MXFP4Tensor/MXScaleTensor/TensorDescriptor仅imports，未复制其实现。
+原文真实存在的论文或kernel团队credit予以保留，不由论文引用推导法律代码来源。
+
+默认 GEMM 保留GROUP调度、masked K load/store、FP32累加及fp16输出；leaky_relu内联。
+独立CI为2048³/fp16、BM128/BN256/BK64/GROUP8/warps8/stages3/ACTIVATION为空，预分配直接launch。
+独立Torch matmul参考atol=0.08/rtol=0不替换原test的shape、调度、FP8 skip或容差。
+AIU GEMM保留三shape×四调度、六项原test；AIU load依赖矩阵形状，不保证任意stride。
+Flat-scale AIU MXFP4保留三shape×162调度；数据AIU load、scale未mask，不保证任意尾块。
+Reshape AIU MXFP4保留5D scale和两load分支、三shape×144调度；PACK_ALONG_K不作为数据布局分支。
+普通MXFP4保留两shape、162网格加10逐轴扩展；输入与scale无mask，不保证任意尾块。
+三个MXFP4实例保留量化/packing/scale准备与原解码缩放参考，未放宽测试容差。
+普通Attention forward保留TensorDescriptor、内联inner和base-2 softmax；12shape，非sm90为80调度、sm90过滤后50。
+Attention backward保留普通指针与preprocess/backward两launch；完整wrapper还含分配及Torch K预缩放，六shape×42调度。
+AIU Attention forward保留两个ppu_hint=fwd JIT定义及内联inner；八非causal shape×16调度=128静态单元。
+其bench的LAUNCHED_KERNELS元数据只列实际launch，不把内联inner当第二launch；这是明确的本地元数据修改。
+Descriptor persistent保留device descriptor/persistent循环、WS/FLATTEN/subtile；要求连续A[M,K]/B[N,K]/C[M,N]。
+其allocator/NUM_SMS/grid准备在计时外，保留四项原test和Torch参考。
+以上数量均为静态读取/人工推导，不是运行枚举或目标设备合法性证明。
+原bench保留各自do_bench、估算补采、舍入统计和失败/关闭行为，不替代独立CI固定Event成功协议。
+新增归属、固定来源与范围说明，移除内部获取端点、历史产物/设备噪声、辅助取数说明及失效行号。
+不造placeholder，不声称目标与上游整文件字节原样，不追加skip/xfail/rerun或放宽容差。
+
+独立 CI 控制、适配、计时和必要 CPU 测试由本次实现编写，适用仓库根 MIT LICENSE。
+固定 Torch Event helper 首 attempt 按至少100ms收集；仅校验通过但不足20样本时启动第二独立 attempt。
+第二 attempt 重新预热，同时满足至少100ms与20样本；保留两组未舍入原始记录，不合并、不挑最佳。
+逐样本缓存清理、10000样本和60秒采集墙钟上限、300秒测量进程上限均保留，schema/timing固定数值不变。
+CPU测试保留mock事件补采、schema/授权/超时/partial交付错误路径；新增28例84文件库存、审计路径与目标hash、许可存在性和AST语法检查。
+新增默认source签名/adapter调用/manifest-controller参数静态一致性、非默认/变参/缺失或链接source拒绝，以及冻结base/staged suite错误路径。
+711实现阶段仅编写并回读；CPU测试不导入84实例source，不证明Torch/PPU运行兼容，该阶段Coding未执行测试、lint、导入/编译、构建、打包、硬件或CI。
+controller完整性/构建/正确性/超时/交付失败fail-closed；有效partial尽量保留但不伪装完整通过，性能比较仅advisory。
+同仓维护者授权不是恶意候选代码沙箱隔离；共享可写结果区域、镜像运行契约和部署身份仍需确认。
+部署仍disabled：镜像401与不可变digest、deployment service-account、共享区域条件、静态Verify和单卡pilot待确认，不再因source许可阻塞。
+此声明不改变已收录第三方文件的 Apache-2.0、FLA/Triton MIT 或适用的 BSD-2-Clause/BSD-3-Clause 条款，不对未收录来源改标许可。
+
+718本地 lint 兼容修改：按现有仓库适用规则定位67项诊断，定向修改35份实例文件，不重格式全部84文件。
+拆分多模块 import 与两处分号语句；未用 import 显式同名导出，保留名称及初始化；未用局部仅改名并保留 RHS。
+三处原非模块 docstring 的孤立说明字符串改为原文注释，一处无副作用字符串常量声明移至 source import 后；路径初始化和导入顺序不变，不新增 noqa 或全局/vendor 豁免。
+算法、tiling、timer、正确性配置、bench/test覆盖与CLI不变；版权、原许可、来源hash及来源证据范围不变，逐文件修改补充及更新后的目标SHA-256见 source_audit.json。
+Mamba许可仅去除新增的一行EOF空行，正文、附录版权及原来源尾部空白保留；Liger原LICENSE空格和已授权NOTICE尾部空行不改。
+718仅运行修改前定位诊断并完成编辑、回读和摘要同步，未运行修改后lint、测试、构建、硬件或独立QA，不表示CI验收通过。
