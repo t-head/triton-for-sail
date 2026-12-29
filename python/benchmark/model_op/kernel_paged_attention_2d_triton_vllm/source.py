@@ -96,14 +96,9 @@ def kernel_paged_attention_2d(
     else:
         cur_batch_in_all_start_index = seq_idx
 
-    query_head_idx = kv_head_idx * num_queries_per_kv + tl.arange(
-        0, num_queries_per_kv_padded
-    )
+    query_head_idx = kv_head_idx * num_queries_per_kv + tl.arange(0, num_queries_per_kv_padded)
 
-    query_offset = (
-        cur_batch_in_all_start_index * query_stride_0
-        + query_head_idx[:, None] * query_stride_1
-    )
+    query_offset = (cur_batch_in_all_start_index * query_stride_0 + query_head_idx[:, None] * query_stride_1)
 
     head_mask = query_head_idx < (kv_head_idx + 1) * num_queries_per_kv
     head_mask = head_mask & (query_head_idx < num_query_heads)
@@ -135,9 +130,7 @@ def kernel_paged_attention_2d(
     seq_len = tl.load(seq_lens_ptr + seq_idx)
 
     if USE_ALIBI_SLOPES:
-        alibi_slope = tl.load(
-            alibi_slopes_ptr + query_head_idx, mask=head_mask, other=0.0
-        )
+        alibi_slope = tl.load(alibi_slopes_ptr + query_head_idx, mask=head_mask, other=0.0)
 
     num_blocks = cdiv_fn(seq_len, BLOCK_SIZE)
 
@@ -153,21 +146,13 @@ def kernel_paged_attention_2d(
         internal_offsets = abs_token_idx % PHYSICAL_BLOCK_SIZE
 
         # K 的5D寻址。
-        k_offset = (
-            p_block_idx[None, :] * stride_k_cache_0
-            + kv_head_idx * stride_k_cache_1
-            + (offs_d[:, None] // x) * stride_k_cache_2
-            + internal_offsets[None, :] * stride_k_cache_3
-            + (offs_d[:, None] % x) * stride_k_cache_4
-        )
+        k_offset = (p_block_idx[None, :] * stride_k_cache_0 + kv_head_idx * stride_k_cache_1 +
+                    (offs_d[:, None] // x) * stride_k_cache_2 + internal_offsets[None, :] * stride_k_cache_3 +
+                    (offs_d[:, None] % x) * stride_k_cache_4)
 
         # V 的4D寻址，slot 为最内层。
-        v_offset = (
-            p_block_idx[:, None] * stride_v_cache_0
-            + kv_head_idx * stride_v_cache_1
-            + offs_d[None, :] * stride_v_cache_2
-            + internal_offsets[:, None] * stride_v_cache_3
-        )
+        v_offset = (p_block_idx[:, None] * stride_v_cache_0 + kv_head_idx * stride_v_cache_1 +
+                    offs_d[None, :] * stride_v_cache_2 + internal_offsets[:, None] * stride_v_cache_3)
 
         K_load = tl.load(
             key_cache_ptr + k_offset,
@@ -231,10 +216,7 @@ def kernel_paged_attention_2d(
         acc = acc * tl.load(out_scale_inv)
         acc = tl.clamp(acc, FP8_MIN, FP8_MAX)
 
-    output_offset = (
-        cur_batch_in_all_start_index * output_stride_0
-        + query_head_idx * output_stride_1
-    )
+    output_offset = (cur_batch_in_all_start_index * output_stride_0 + query_head_idx * output_stride_1)
 
     tl.store(
         output_ptr + output_offset[:, None] + tl.arange(0, HEAD_SIZE_PADDED)[None, :],
@@ -265,7 +247,7 @@ def paged_decode_attention(
 ):
     """固定 MR 的 decode-only wrapper，保留 GQA 和可选分支，不表示已验证。"""
     if sm_scale is None:
-        sm_scale = 1.0 / (query.shape[2] ** 0.5)
+        sm_scale = 1.0 / (query.shape[2]**0.5)
 
     if sliding_window is None or sliding_window <= 0:
         sliding_window = 0

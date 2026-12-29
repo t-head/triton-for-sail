@@ -30,13 +30,27 @@ import triton.language as tl
 
 @triton.jit(do_not_specialize=["N", "T"])
 def fused_recurrent_gated_delta_rule_fwd_kernel(
-    q, k, v, g, beta, o, h0, ht,
-    cu_seqlens, ssm_state_indices, num_accepted_tokens,
+    q,
+    k,
+    v,
+    g,
+    beta,
+    o,
+    h0,
+    ht,
+    cu_seqlens,
+    ssm_state_indices,
+    num_accepted_tokens,
     scale,
-    N: tl.int64, T: tl.int64,
-    B: tl.constexpr, H: tl.constexpr, HV: tl.constexpr,
-    K: tl.constexpr, V: tl.constexpr,
-    BK: tl.constexpr, BV: tl.constexpr,
+    N: tl.int64,
+    T: tl.int64,
+    B: tl.constexpr,
+    H: tl.constexpr,
+    HV: tl.constexpr,
+    K: tl.constexpr,
+    V: tl.constexpr,
+    BK: tl.constexpr,
+    BV: tl.constexpr,
     stride_init_state_token: tl.constexpr,
     stride_final_state_token: tl.constexpr,
     stride_indices_seq: tl.constexpr,
@@ -146,9 +160,17 @@ def fused_recurrent_gated_delta_rule_fwd_kernel(
 
 
 def fused_recurrent_gated_delta_rule_fwd(
-    q, k, v, g, beta, scale, initial_state,
-    inplace_final_state=True, cu_seqlens=None,
-    ssm_state_indices=None, num_accepted_tokens=None,
+    q,
+    k,
+    v,
+    g,
+    beta,
+    scale,
+    initial_state,
+    inplace_final_state=True,
+    cu_seqlens=None,
+    ssm_state_indices=None,
+    num_accepted_tokens=None,
     use_qk_l2norm_in_kernel=False,
     # 保留 MR launch override。未设置时沿用公开 block/warps/stages 值，
     # 但 MR 的状态缓冲区分配及外层调用已修改，不能声称整个 wrapper 原样。
@@ -190,12 +212,31 @@ def fused_recurrent_gated_delta_rule_fwd(
 
     grid = (NK, NV, N * HV)
     fused_recurrent_gated_delta_rule_fwd_kernel[grid](
-        q=q, k=k, v=v, g=g, beta=beta, o=o, h0=initial_state, ht=final_state,
-        cu_seqlens=cu_seqlens, ssm_state_indices=ssm_state_indices,
-        num_accepted_tokens=num_accepted_tokens, scale=scale,
-        N=N, T=T, B=B, H=H, HV=HV, K=K, V=V, BK=BK, BV=BV,
-        stride_init_state_token=stride_init, stride_final_state_token=stride_final,
-        stride_indices_seq=si_seq, stride_indices_tok=si_tok,
+        q=q,
+        k=k,
+        v=v,
+        g=g,
+        beta=beta,
+        o=o,
+        h0=initial_state,
+        ht=final_state,
+        cu_seqlens=cu_seqlens,
+        ssm_state_indices=ssm_state_indices,
+        num_accepted_tokens=num_accepted_tokens,
+        scale=scale,
+        N=N,
+        T=T,
+        B=B,
+        H=H,
+        HV=HV,
+        K=K,
+        V=V,
+        BK=BK,
+        BV=BV,
+        stride_init_state_token=stride_init,
+        stride_final_state_token=stride_final,
+        stride_indices_seq=si_seq,
+        stride_indices_tok=si_tok,
         USE_INITIAL_STATE=initial_state is not None,
         IS_BETA_HEADWISE=beta.ndim == v.ndim,
         USE_QK_L2NORM_IN_KERNEL=use_qk_l2norm_in_kernel,
@@ -204,29 +245,44 @@ def fused_recurrent_gated_delta_rule_fwd(
         IS_CONTINUOUS_BATCHING=ssm_state_indices is not None,
         IS_SPEC_DECODING=num_accepted_tokens is not None,
         IS_KDA=False,
-        num_warps=launch_warps, num_stages=launch_stages,
+        num_warps=launch_warps,
+        num_stages=launch_stages,
     )
     o = o.squeeze(0)
     return o, final_state
 
 
 def fused_recurrent_gated_delta_rule(
-    q, k, v, g, beta=None, scale=None, initial_state=None,
-    inplace_final_state=True, cu_seqlens=None,
-    ssm_state_indices=None, num_accepted_tokens=None,
+    q,
+    k,
+    v,
+    g,
+    beta=None,
+    scale=None,
+    initial_state=None,
+    inplace_final_state=True,
+    cu_seqlens=None,
+    ssm_state_indices=None,
+    num_accepted_tokens=None,
     use_qk_l2norm_in_kernel=False,
 ):
     if cu_seqlens is not None and q.shape[0] != 1:
         raise ValueError(f"Batch size must be 1 when using cu_seqlens, got {q.shape[0]}")
     if scale is None:
-        scale = k.shape[-1] ** -0.5
+        scale = k.shape[-1]**-0.5
     if beta is None:
         beta = torch.ones_like(q[..., 0])
     o, final_state = fused_recurrent_gated_delta_rule_fwd(
-        q=q.contiguous(), k=k.contiguous(), v=v.contiguous(),
-        g=g.contiguous(), beta=beta.contiguous(), scale=scale,
-        initial_state=initial_state, inplace_final_state=inplace_final_state,
-        cu_seqlens=cu_seqlens, ssm_state_indices=ssm_state_indices,
+        q=q.contiguous(),
+        k=k.contiguous(),
+        v=v.contiguous(),
+        g=g.contiguous(),
+        beta=beta.contiguous(),
+        scale=scale,
+        initial_state=initial_state,
+        inplace_final_state=inplace_final_state,
+        cu_seqlens=cu_seqlens,
+        ssm_state_indices=ssm_state_indices,
         num_accepted_tokens=num_accepted_tokens,
         use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
     )

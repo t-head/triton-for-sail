@@ -13,19 +13,34 @@ from pathlib import Path
 
 DEFAULT_INSTANCES = (
     # 与 controller INSTANCES 顺序一致：默认实例在前，其余按字母序。
-    "matmul_kernel_triton_basic", "rms_norm_kernel_triton_vllm",
-    "attn_bwd_triton_basic", "attn_fwd_aiu_triton_basic", "attn_fwd_triton_basic",
-    "block_scale_fp4_matmul_aiu_triton_basic", "block_scale_fp4_matmul_reshape_aiu_triton_basic",
-    "block_scale_fp4_matmul_triton_basic", "bmm_kernel_triton_vllm", "causal_conv1d_fwd_kernel_triton_sglang",
-    "chunk_fwd_kernel_h_reduction_triton_fla", "chunk_local_cumsum_scalar_kernel_triton_fla",
-    "chunk_scan_fwd_kernel_triton_vllm", "elementwise_mul_kernel_triton_fla",
-    "fused_add_rms_norm_forward_kernel_triton_liger", "fused_moe_kernel_triton_vllm",
-    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm", "fwd_kernel_triton_sglang_extend_attention",
-    "kernel_paged_attention_2d_triton_vllm", "layer_norm_backward_kernel_triton_liger",
-    "masked_compaction_triton_triton_kernels", "matmul_aiu_kernel_triton_basic",
-    "matmul_kernel_descriptor_persistent_triton_basic", "mean_kernel_triton_vllm",
-    "parallel_nsa_fwd_kernel_triton_fla", "softmax_single_block_forward_kernel_triton_liger",
-    "topk_backward_triton_triton_kernels", "triton_rope_triton_liger",
+    "matmul_kernel_triton_basic",
+    "rms_norm_kernel_triton_vllm",
+    "attn_bwd_triton_basic",
+    "attn_fwd_aiu_triton_basic",
+    "attn_fwd_triton_basic",
+    "block_scale_fp4_matmul_aiu_triton_basic",
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic",
+    "block_scale_fp4_matmul_triton_basic",
+    "bmm_kernel_triton_vllm",
+    "causal_conv1d_fwd_kernel_triton_sglang",
+    "chunk_fwd_kernel_h_reduction_triton_fla",
+    "chunk_local_cumsum_scalar_kernel_triton_fla",
+    "chunk_scan_fwd_kernel_triton_vllm",
+    "elementwise_mul_kernel_triton_fla",
+    "fused_add_rms_norm_forward_kernel_triton_liger",
+    "fused_moe_kernel_triton_vllm",
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm",
+    "fwd_kernel_triton_sglang_extend_attention",
+    "kernel_paged_attention_2d_triton_vllm",
+    "layer_norm_backward_kernel_triton_liger",
+    "masked_compaction_triton_triton_kernels",
+    "matmul_aiu_kernel_triton_basic",
+    "matmul_kernel_descriptor_persistent_triton_basic",
+    "mean_kernel_triton_vllm",
+    "parallel_nsa_fwd_kernel_triton_fla",
+    "softmax_single_block_forward_kernel_triton_liger",
+    "topk_backward_triton_triton_kernels",
+    "triton_rope_triton_liger",
 )
 
 
@@ -78,6 +93,7 @@ def _randn(torch, generator, shape, dtype, device, scale=1.0):
 
 
 class WorkUnit:
+
     def __init__(self, instance, case, source, device):
         import torch
 
@@ -109,10 +125,9 @@ def _build_matmul(u, generator):
     def run():
         import triton
 
-        grid = (triton.cdiv(test["M"], tiling["BLOCK_SIZE_M"]) *
-                triton.cdiv(test["N"], tiling["BLOCK_SIZE_N"]),)
-        source.matmul_kernel[grid](a, b, output, test["M"], test["N"], test["K"],
-                                   *a.stride(), *b.stride(), *output.stride(), **tiling)
+        grid = (triton.cdiv(test["M"], tiling["BLOCK_SIZE_M"]) * triton.cdiv(test["N"], tiling["BLOCK_SIZE_N"]), )
+        source.matmul_kernel[grid](a, b, output, test["M"], test["N"], test["K"], *a.stride(), *b.stride(),
+                                   *output.stride(), **tiling)
         return output
 
     def verify(out):
@@ -125,14 +140,14 @@ def _build_rms_norm(u, generator):
     torch, source, device = u.torch, u.source, u.device
     test, tiling, corr = u.case["test"], u.case["tiling"], u.case["correctness"]
     inp = _randn(torch, generator, (test["batch_size"], test["hidden_size"]), torch.float16, device)
-    weight = _randn(torch, generator, (test["hidden_size"],), torch.float16, device)
+    weight = _randn(torch, generator, (test["hidden_size"], ), torch.float16, device)
     fp32 = inp.float()
-    reference = (fp32 * torch.rsqrt(fp32.square().mean(dim=-1, keepdim=True) + test["eps"])
-                 * weight.float()).to(torch.float16)
+    reference = (fp32 * torch.rsqrt(fp32.square().mean(dim=-1, keepdim=True) + test["eps"]) * weight.float()).to(
+        torch.float16)
 
     def run():
-        return source.rms_norm(inp, weight, eps=test["eps"],
-                               num_warps=tiling["num_warps"], block_size=tiling["BLOCK_SIZE"])
+        return source.rms_norm(inp, weight, eps=test["eps"], num_warps=tiling["num_warps"],
+                               block_size=tiling["BLOCK_SIZE"])
 
     def verify(out):
         _close(torch, out, reference, corr["atol"], corr["rtol"])
@@ -157,8 +172,9 @@ def _build_attn_bwd(u, generator):
     M = torch.empty((Z, H, N), dtype=torch.float32, device=device)
     for start in range(0, Z * H, 512):
         stop = min(start + 512, Z * H)
-        qk = torch.matmul(q.reshape(Z * H, N, D)[start:stop].float(),
-                          k.reshape(Z * H, N, D)[start:stop].float().transpose(-1, -2)) * sm_scale
+        qk = torch.matmul(
+            q.reshape(Z * H, N, D)[start:stop].float(),
+            k.reshape(Z * H, N, D)[start:stop].float().transpose(-1, -2)) * sm_scale
         qk = qk.masked_fill(~causal_mask, float("-inf"))
         M.view(Z * H, N)[start:stop] = torch.logsumexp(qk, dim=-1) * rcp_ln2
         p = torch.softmax(qk, dim=-1)
@@ -173,10 +189,10 @@ def _build_attn_bwd(u, generator):
     torch.matmul(torch.softmax(qk, dim=-1), vf).backward(do.float())
 
     def run():
-        source.attention_bwd(q, k, v, o, do, M, sm_scale, test["causal"], D,
-                             num_warps=tiling["num_warps"], num_stages=tiling["num_stages"],
-                             BLOCK_M1_OVERRIDE=tiling["BLOCK_M1"], BLOCK_N1_OVERRIDE=tiling["BLOCK_N1"],
-                             BLOCK_M2_OVERRIDE=tiling["BLOCK_M2"], BLOCK_N2_OVERRIDE=tiling["BLOCK_N2"])
+        source.attention_bwd(q, k, v, o, do, M, sm_scale, test["causal"], D, num_warps=tiling["num_warps"],
+                             num_stages=tiling["num_stages"], BLOCK_M1_OVERRIDE=tiling["BLOCK_M1"],
+                             BLOCK_N1_OVERRIDE=tiling["BLOCK_N1"], BLOCK_M2_OVERRIDE=tiling["BLOCK_M2"],
+                             BLOCK_N2_OVERRIDE=tiling["BLOCK_N2"])
 
     def verify(out):
         dq, dk, dv = out
@@ -202,9 +218,8 @@ def _build_attn_fwd_aiu(u, generator):
     strides = (*q.stride(), *k.stride(), *v.stride(), *o.stride())
 
     def run():
-        source._attn_fwd_aiu[grid](q, k, v, sm_scale, M_tensor, o, *strides, Z, H,
-                                   N_CTX=N, HEAD_DIM=D, BLOCK_M=BM, BLOCK_N=BN, STAGE=1,
-                                   num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+        source._attn_fwd_aiu[grid](q, k, v, sm_scale, M_tensor, o, *strides, Z, H, N_CTX=N, HEAD_DIM=D, BLOCK_M=BM,
+                                   BLOCK_N=BN, STAGE=1, num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
         return o
 
     def verify(out):
@@ -267,11 +282,10 @@ def _build_attn_fwd(u, generator):
         extra_kern_args["maxnreg"] = 168 if (D == 128 and True) else 80
 
     def run():
-        source._attn_fwd[grid](sm_scale, M_tensor, Z, H, desc_q, desc_k, desc_v, desc_o,
-                               N_CTX=N, HEAD_DIM=D, BLOCK_M=BM, BLOCK_N=BN, FP8_OUTPUT=False,
-                               STAGE=1, warp_specialize=tiling["warp_specialize"], IS_HOPPER=IS_HOPPER,
-                               num_warps=tiling["num_warps"], num_stages=tiling["num_stages"],
-                               **extra_kern_args)
+        source._attn_fwd[grid](sm_scale, M_tensor, Z, H, desc_q, desc_k, desc_v, desc_o, N_CTX=N, HEAD_DIM=D,
+                               BLOCK_M=BM, BLOCK_N=BN, FP8_OUTPUT=False, STAGE=1,
+                               warp_specialize=tiling["warp_specialize"], IS_HOPPER=IS_HOPPER,
+                               num_warps=tiling["num_warps"], num_stages=tiling["num_stages"], **extra_kern_args)
         return o
 
     def verify(out):
@@ -304,18 +318,14 @@ def _build_block_scale_fp4_aiu(u, generator):
     b_scale = MXScaleTensor(data=b_scale_cpu).data.to(device)
     output = torch.empty((M, N), dtype=torch.float32, device=device)
     stride_scale = a_scale.stride(0)
-    grid = (_cdiv(M, BM) * _cdiv(N, BN),)
+    grid = (_cdiv(M, BM) * _cdiv(N, BN), )
 
     def run():
-        source.block_scale_fp4_matmul_aiu[grid](
-            a, b, output, a_scale, b_scale, M, N, K,
-            stride_scale,
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            output.stride(0), output.stride(1),
-            VEC_SIZE,
-            BLOCK_M=BM, BLOCK_N=BN, BLOCK_K=BK, PACK_ALONG_K=True,
-            num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+        source.block_scale_fp4_matmul_aiu[grid](a, b, output, a_scale, b_scale, M, N, K, stride_scale, a.stride(0),
+                                                a.stride(1), b.stride(0), b.stride(1), output.stride(0),
+                                                output.stride(1), VEC_SIZE, BLOCK_M=BM, BLOCK_N=BN, BLOCK_K=BK,
+                                                PACK_ALONG_K=True, num_warps=tiling["num_warps"],
+                                                num_stages=tiling["num_stages"])
         return output
 
     def verify(out):
@@ -323,9 +333,11 @@ def _build_block_scale_fp4_aiu(u, generator):
 
     # 独立 Torch FP32 解码和缩放参考（收录测试路径）。
     a_scale_f32 = MXScaleTensor(data=a_scale_cpu).to(torch.float32).repeat_interleave(VEC_SIZE, dim=1)[:M, :K]
-    b_scale_f32 = MXScaleTensor(data=b_scale_cpu).to(torch.float32).repeat_interleave(VEC_SIZE, dim=1).T.contiguous()[:K, :N]
-    reference = torch.matmul(a_mxfp4.to(torch.float32).to(device) * a_scale_f32.to(device),
-                             b_mxfp4.to(torch.float32).T.to(device) * b_scale_f32.to(device))
+    b_scale_f32 = MXScaleTensor(data=b_scale_cpu).to(torch.float32).repeat_interleave(VEC_SIZE,
+                                                                                      dim=1).T.contiguous()[:K, :N]
+    reference = torch.matmul(
+        a_mxfp4.to(torch.float32).to(device) * a_scale_f32.to(device),
+        b_mxfp4.to(torch.float32).T.to(device) * b_scale_f32.to(device))
 
     return run, verify
 
@@ -349,19 +361,17 @@ def _build_block_scale_fp4_reshape_aiu(u, generator):
     a_scale = MXScaleTensor(data=a_scale_cpu).data.to(device)
     b_scale = MXScaleTensor(data=b_scale_cpu).data.to(device)
     output = torch.empty((M, N), dtype=torch.float32, device=device)
-    grid = (_cdiv(M, BM) * _cdiv(N, BN),)
+    grid = (_cdiv(M, BM) * _cdiv(N, BN), )
 
     def run():
-        source.block_scale_fp4_matmul_reshape_aiu[grid](
-            a, b, output, a_scale, b_scale, M, N, K,
-            a_scale.stride(0), a_scale.stride(1), a_scale.stride(2), a_scale.stride(3),
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            output.stride(0), output.stride(1),
-            VEC_SIZE,
-            BLOCK_M=BM, BLOCK_N=BN, BLOCK_K=BK, GROUP_SIZE_M=tiling["GROUP_SIZE_M"],
-            PACK_ALONG_K=True, USE_2D_SCALE_LOAD=tiling["USE_2D_SCALE_LOAD"],
-            num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+        source.block_scale_fp4_matmul_reshape_aiu[grid](a, b, output, a_scale, b_scale, M, N, K, a_scale.stride(0),
+                                                        a_scale.stride(1), a_scale.stride(2), a_scale.stride(3),
+                                                        a.stride(0), a.stride(1), b.stride(0), b.stride(1),
+                                                        output.stride(0), output.stride(1), VEC_SIZE, BLOCK_M=BM,
+                                                        BLOCK_N=BN, BLOCK_K=BK, GROUP_SIZE_M=tiling["GROUP_SIZE_M"],
+                                                        PACK_ALONG_K=True,
+                                                        USE_2D_SCALE_LOAD=tiling["USE_2D_SCALE_LOAD"],
+                                                        num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
         return output
 
     def verify(out):
@@ -403,27 +413,24 @@ def _build_block_scale_fp4(u, generator):
     b_scale = MXScaleTensor(data=b_scale_cpu).data.to(device)
     output = torch.empty((M, N), dtype=torch.float32, device=device)
     stride_scale = a_scale.stride(0)
-    grid = (_cdiv(M, BM) * _cdiv(N, BN),)
+    grid = (_cdiv(M, BM) * _cdiv(N, BN), )
 
     def run():
-        source.block_scale_fp4_matmul[grid](
-            a, b, output, a_scale, b_scale, M, N, K,
-            stride_scale,
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            output.stride(0), output.stride(1),
-            32,
-            BLOCK_M=BM, BLOCK_N=BN, BLOCK_K=tiling["BLOCK_K"], PACK_ALONG_K=True,
-            num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+        source.block_scale_fp4_matmul[grid](a, b, output, a_scale, b_scale, M, N, K, stride_scale, a.stride(0),
+                                            a.stride(1), b.stride(0), b.stride(1), output.stride(0), output.stride(1),
+                                            32, BLOCK_M=BM, BLOCK_N=BN, BLOCK_K=tiling["BLOCK_K"], PACK_ALONG_K=True,
+                                            num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
         return output
 
     def verify(out):
         _close(torch, out, reference, corr["atol"], corr["rtol"])
 
     a_scale_f32 = MXScaleTensor(data=a_scale_cpu).to(torch.float32).repeat_interleave(VEC_SIZE, dim=1)[:M, :K]
-    b_scale_f32 = MXScaleTensor(data=b_scale_cpu).to(torch.float32).repeat_interleave(VEC_SIZE, dim=1).T.contiguous()[:K, :N]
-    reference = torch.matmul(a_mxfp4.to(torch.float32).to(device) * a_scale_f32.to(device),
-                             b_mxfp4.to(torch.float32).T.to(device) * b_scale_f32.to(device))
+    b_scale_f32 = MXScaleTensor(data=b_scale_cpu).to(torch.float32).repeat_interleave(VEC_SIZE,
+                                                                                      dim=1).T.contiguous()[:K, :N]
+    reference = torch.matmul(
+        a_mxfp4.to(torch.float32).to(device) * a_scale_f32.to(device),
+        b_mxfp4.to(torch.float32).T.to(device) * b_scale_f32.to(device))
 
     return run, verify
 
@@ -436,10 +443,8 @@ def _build_bmm(u, generator):
     reference = torch.bmm(a.float(), b.float())
 
     def run():
-        return source.bmm_batch_invariant(a, b,
-                                          BLOCK_SIZE_M=tiling["BLOCK_SIZE_M"],
-                                          BLOCK_SIZE_N=tiling["BLOCK_SIZE_N"],
-                                          BLOCK_SIZE_K=tiling["BLOCK_SIZE_K"],
+        return source.bmm_batch_invariant(a, b, BLOCK_SIZE_M=tiling["BLOCK_SIZE_M"],
+                                          BLOCK_SIZE_N=tiling["BLOCK_SIZE_N"], BLOCK_SIZE_K=tiling["BLOCK_SIZE_K"],
                                           num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
 
     def verify(out):
@@ -457,21 +462,20 @@ def _build_causal_conv1d(u, generator):
     cu_seqlen = batch * seqlen
     x = _randn(torch, generator, (dim, cu_seqlen), torch.bfloat16, device).t().contiguous().t()
     weight = _randn(torch, generator, (dim, width), torch.bfloat16, device)
-    bias = _randn(torch, generator, (dim,), torch.bfloat16, device)
+    bias = _randn(torch, generator, (dim, ), torch.bfloat16, device)
     conv_states = torch.zeros((batch + 1, dim, width - 1), dtype=torch.bfloat16, device=device)
     query_start_loc = torch.arange(0, (batch + 1) * seqlen, seqlen, dtype=torch.int32, device=device)
     seq_lens_cpu = [seqlen] * batch
     cache_indices = torch.arange(1, batch + 1, dtype=torch.int32, device=device)
-    has_initial_state = torch.zeros((batch,), dtype=torch.bool, device=device)
+    has_initial_state = torch.zeros((batch, ), dtype=torch.bool, device=device)
 
     def run():
         # wrapper 不改写 x，但会分配输出；计时包含该分配。
-        return source.causal_conv1d_fn(
-            x=x, weight=weight, bias=bias, conv_states=conv_states,
-            query_start_loc=query_start_loc, seq_lens_cpu=seq_lens_cpu,
-            cache_indices=cache_indices, has_initial_state=has_initial_state,
-            activation="silu", pad_slot_id=source.PAD_SLOT_ID,
-            num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+        return source.causal_conv1d_fn(x=x, weight=weight, bias=bias, conv_states=conv_states,
+                                       query_start_loc=query_start_loc, seq_lens_cpu=seq_lens_cpu,
+                                       cache_indices=cache_indices, has_initial_state=has_initial_state,
+                                       activation="silu", pad_slot_id=source.PAD_SLOT_ID, num_warps=tiling["num_warps"],
+                                       num_stages=tiling["num_stages"])
 
     def verify(out):
         _close(torch, out, reference, corr["atol"], corr["rtol"])
@@ -502,13 +506,12 @@ def _build_chunk_h_reduction(u, generator):
     NK, NV = _cdiv(K, BK), _cdiv(V, BV)
 
     def run():
-        source.chunk_fwd_kernel_h_reduction[(NK, NV, B * H)](
-            h=h, g=g, gk=None, gv=None, kvt=kvt, ht=None,
-            cu_seqlens=None, chunk_offsets=None,
-            T=T, H=H, K=K, V=V, BT=BT, BK=BK, BV=BV,
-            USE_G=True, USE_GK=False, USE_GV=False,
-            STORE_FINAL_STATE=False, IS_VARLEN=False,
-            num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+        source.chunk_fwd_kernel_h_reduction[(NK, NV,
+                                             B * H)](h=h, g=g, gk=None, gv=None, kvt=kvt, ht=None, cu_seqlens=None,
+                                                     chunk_offsets=None, T=T, H=H, K=K, V=V, BT=BT, BK=BK, BV=BV,
+                                                     USE_G=True, USE_GK=False, USE_GV=False, STORE_FINAL_STATE=False,
+                                                     IS_VARLEN=False, num_warps=tiling["num_warps"],
+                                                     num_stages=tiling["num_stages"])
         return h
 
     def verify(out):
@@ -546,11 +549,10 @@ def _build_chunk_local_cumsum(u, generator):
 
 
 def _build_chunk_scan(u, generator):
-    import triton
 
     torch, source, device = u.torch, u.source, u.device
     test, tiling, corr = u.case["test"], u.case["tiling"], u.case["correctness"]
-    batch, seqlen = test["batch"], test["seqlen"]
+    seqlen = test["seqlen"]
     nheads, headdim = test["nheads"], test["headdim"]
     chunk_size, dstate = test["chunk_size"], test["dstate"]
     ngroups = 8  # 固定 MR 的分组数，不扫描
@@ -558,21 +560,19 @@ def _build_chunk_scan(u, generator):
     x = _randn(torch, generator, (seqlen, nheads, headdim), torch.float16, device)
     C = _randn(torch, generator, (seqlen, ngroups, dstate), torch.float16, device)
     cb = _randn(torch, generator, (nchunks, ngroups, chunk_size, chunk_size), torch.float16, device)
-    dt = (torch.rand((nheads, nchunks, chunk_size), generator=generator, dtype=torch.float32)
-          * 0.1).to(device)
+    dt = (torch.rand((nheads, nchunks, chunk_size), generator=generator, dtype=torch.float32) * 0.1).to(device)
     dA_cumsum = _randn(torch, generator, (nheads, nchunks, chunk_size), torch.float32, device, scale=0.1)
     states = _randn(torch, generator, (nchunks, nheads, headdim, dstate), torch.float32, device)
-    seq_idx = torch.zeros((nchunks,), dtype=torch.int64, device=device)
+    seq_idx = torch.zeros((nchunks, ), dtype=torch.int64, device=device)
     cu_chunk_seqlens = torch.arange(0, seqlen + 1, chunk_size, dtype=torch.int32, device=device)
     out = torch.empty((seqlen, nheads, headdim), dtype=torch.float32, device=device)
 
     def run():
-        source.chunk_scan_fwd(cb, x, dt, dA_cumsum, C, states, cu_chunk_seqlens,
-                               out, seq_idx,
-                               BLOCK_SIZE_M_OVERRIDE=tiling["BLOCK_SIZE_M"],
-                               BLOCK_SIZE_N_OVERRIDE=tiling["BLOCK_SIZE_N"],
-                               BLOCK_SIZE_K_OVERRIDE=tiling["BLOCK_SIZE_K"],
-                               num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+        source.chunk_scan_fwd(cb, x, dt, dA_cumsum, C, states, cu_chunk_seqlens, out, seq_idx,
+                              BLOCK_SIZE_M_OVERRIDE=tiling["BLOCK_SIZE_M"],
+                              BLOCK_SIZE_N_OVERRIDE=tiling["BLOCK_SIZE_N"],
+                              BLOCK_SIZE_K_OVERRIDE=tiling["BLOCK_SIZE_K"], num_warps=tiling["num_warps"],
+                              num_stages=tiling["num_stages"])
         return out
 
     def verify(result):
@@ -605,13 +605,12 @@ def _build_elementwise_mul(u, generator):
     N, D = test["N"], test["D"]
     # B 由上游推导：min(MAX_FUSED_SIZE, next_pow2(D))；grid 随之确定。
     B = min(source.MAX_FUSED_SIZE, triton.next_power_of_2(D))
-    x = _randn(torch, generator, (N,), torch.bfloat16, device)
+    x = _randn(torch, generator, (N, ), torch.bfloat16, device)
     g = torch.tensor(-1.0, dtype=torch.float32, device=device)
-    grid = (triton.cdiv(N, B),)
+    grid = (triton.cdiv(N, B), )
 
     def run():
-        source.elementwise_mul_kernel[grid](x=x, g=g, N=N, B=B,
-                                             num_warps=tiling["num_warps"])
+        source.elementwise_mul_kernel[grid](x=x, g=g, N=N, B=B, num_warps=tiling["num_warps"])
         return x
 
     def verify(result):
@@ -631,11 +630,10 @@ def _build_fused_add_rms_norm(u, generator):
     eps = 1e-6
     X = _randn(torch, generator, (BT, H), torch.bfloat16, device)
     R = _randn(torch, generator, (BT, H), torch.bfloat16, device)
-    W = torch.ones((H,), dtype=torch.float32, device=device)
+    W = torch.ones((H, ), dtype=torch.float32, device=device)
 
     def run():
-        return source.fused_add_rms_norm_forward(X, R, W, eps, 0.0, "llama",
-                                                 num_warps=tiling["num_warps"])
+        return source.fused_add_rms_norm_forward(X, R, W, eps, 0.0, "llama", num_warps=tiling["num_warps"])
 
     def verify(result):
         Y, S, RSTD = result[0], result[1], result[2]
@@ -660,8 +658,7 @@ def _build_fused_moe(u, generator):
     test, tiling, corr = u.case["test"], u.case["tiling"], u.case["correctness"]
     num_tokens, K = test["num_tokens"], test["hidden_dim"]
     N, E, top_k = test["intermediate_dim"], test["num_experts"], test["top_k"]
-    bm, bn, bk, gm = (tiling["BLOCK_SIZE_M"], tiling["BLOCK_SIZE_N"],
-                      tiling["BLOCK_SIZE_K"], tiling["GROUP_SIZE_M"])
+    bm, bn, bk, gm = (tiling["BLOCK_SIZE_M"], tiling["BLOCK_SIZE_N"], tiling["BLOCK_SIZE_K"], tiling["GROUP_SIZE_M"])
 
     hidden_states = _randn(torch, generator, (num_tokens, K), torch.float16, device)
     expert_weights = _randn(torch, generator, (E, N, K), torch.float16, device, scale=0.01)
@@ -672,34 +669,23 @@ def _build_fused_moe(u, generator):
     topk_ids = topk_ids.to(torch.int32)
 
     # 本地 Torch alignment（收录 source.moe_align_block_size），不调用上游 C++ op。
-    sorted_token_ids, expert_ids, num_tokens_post_padded = source.moe_align_block_size(
-        topk_ids, bm, E)
+    sorted_token_ids, expert_ids, num_tokens_post_padded = source.moe_align_block_size(topk_ids, bm, E)
     num_valid_tokens = num_tokens * top_k
     C = torch.zeros((num_valid_tokens, N), dtype=torch.float16, device=device)
     topk_weights_flat = topk_weights.view(-1).contiguous()
     dummy = torch.empty(0, device=device)
     EM = sorted_token_ids.size(0)
-    grid = (triton.cdiv(EM, bm) * triton.cdiv(N, bn),)
+    grid = (triton.cdiv(EM, bm) * triton.cdiv(N, bn), )
 
     def run():
         source.fused_moe_kernel[grid](
-            hidden_states, expert_weights, C,
-            dummy, dummy, dummy,
-            topk_weights_flat, sorted_token_ids, expert_ids, num_tokens_post_padded,
-            N, K, EM, num_valid_tokens,
-            hidden_states.stride(0), hidden_states.stride(1),
-            expert_weights.stride(0), expert_weights.stride(2), expert_weights.stride(1),
-            C.stride(0), C.stride(1),
-            0, 0, 0, 0, 0, 0, 0,
-            0, 0,
-            MUL_ROUTED_WEIGHT=True,
-            top_k=top_k,
-            compute_type=tl.float16,
-            use_fp8_w8a8=False, use_int8_w8a8=False, use_int8_w8a16=False,
-            per_channel_quant=False, naive_block_assignment=False, HAS_BIAS=False,
-            BLOCK_SIZE_M=bm, BLOCK_SIZE_N=bn, BLOCK_SIZE_K=bk, GROUP_SIZE_M=gm,
-            SPLIT_K=1,
-            num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+            hidden_states, expert_weights, C, dummy, dummy, dummy, topk_weights_flat, sorted_token_ids,
+            expert_ids, num_tokens_post_padded, N, K, EM, num_valid_tokens, hidden_states.stride(0),
+            hidden_states.stride(1), expert_weights.stride(0), expert_weights.stride(2), expert_weights.stride(1),
+            C.stride(0), C.stride(1), 0, 0, 0, 0, 0, 0, 0, 0, 0, MUL_ROUTED_WEIGHT=True, top_k=top_k,
+            compute_type=tl.float16, use_fp8_w8a8=False, use_int8_w8a8=False, use_int8_w8a16=False,
+            per_channel_quant=False, naive_block_assignment=False, HAS_BIAS=False, BLOCK_SIZE_M=bm, BLOCK_SIZE_N=bn,
+            BLOCK_SIZE_K=bk, GROUP_SIZE_M=gm, SPLIT_K=1, num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
         return C
 
     def verify(result):
@@ -730,16 +716,16 @@ def _build_fused_recurrent_gated_delta(u, generator):
     g = F.logsigmoid(_randn(torch, generator, (B, T, HV), torch.float32, device))
     beta = torch.sigmoid(_randn(torch, generator, (B, T, HV), torch.float32, device))
     h0 = torch.zeros((B * T, HV, V, K), dtype=torch.float32, device=device)
-    scale = K ** -0.5
+    scale = K**-0.5
 
     def run():
         # 每次读取同一个 h0；非原地 final state 不作为下次输入。
-        o, _final = source.fused_recurrent_gated_delta_rule_fwd(
-            q=q, k=k, v=v, g=g, beta=beta, scale=scale, initial_state=h0,
-            inplace_final_state=False, cu_seqlens=None, ssm_state_indices=None,
-            num_accepted_tokens=None, use_qk_l2norm_in_kernel=False,
-            BV_OVERRIDE=tiling["BV"], num_warps=tiling["num_warps"],
-            num_stages=tiling["num_stages"])
+        o, _final = source.fused_recurrent_gated_delta_rule_fwd(q=q, k=k, v=v, g=g, beta=beta, scale=scale,
+                                                                initial_state=h0, inplace_final_state=False,
+                                                                cu_seqlens=None, ssm_state_indices=None,
+                                                                num_accepted_tokens=None, use_qk_l2norm_in_kernel=False,
+                                                                BV_OVERRIDE=tiling["BV"], num_warps=tiling["num_warps"],
+                                                                num_stages=tiling["num_stages"])
         return o
 
     def verify(result):
@@ -774,10 +760,10 @@ def _build_extend_attention(u, generator):
     total_ext, total_pref = B * ext, B * pref
     kv_group_num = HQ // HKV
 
-    kv_indptr = (torch.arange(0, (B + 1) * pref, pref, dtype=torch.int32, device=device)
-                 if pref > 0 else torch.zeros(B + 1, dtype=torch.int32, device=device))
-    kv_indices = (torch.arange(total_pref, dtype=torch.int64, device=device)
-                  if pref > 0 else torch.empty(0, dtype=torch.int64, device=device))
+    kv_indptr = (torch.arange(0, (B + 1) * pref, pref, dtype=torch.int32, device=device) if pref > 0 else torch.zeros(
+        B + 1, dtype=torch.int32, device=device))
+    kv_indices = (torch.arange(total_pref, dtype=torch.int64, device=device) if pref > 0 else torch.empty(
+        0, dtype=torch.int64, device=device))
     q_e = _randn(torch, generator, (total_ext, HQ, D), torch.bfloat16, device)
     k_e = _randn(torch, generator, (total_ext, HKV, D), torch.bfloat16, device)
     v_e = _randn(torch, generator, (total_ext, HKV, D), torch.bfloat16, device)
@@ -785,18 +771,14 @@ def _build_extend_attention(u, generator):
     k_buf = _randn(torch, generator, (max(total_pref, 1), HKV, D), torch.bfloat16, device)
     v_buf = _randn(torch, generator, (max(total_pref, 1), HKV, D), torch.bfloat16, device)
     qo_indptr = torch.arange(0, (B + 1) * ext, ext, dtype=torch.int32, device=device)
-    sm_scale = 1.0 / (D ** 0.5)
+    sm_scale = 1.0 / (D**0.5)
 
     def run():
-        source.extend_attention_fwd(
-            q_e, k_e, v_e, o_e, k_buf, v_buf,
-            qo_indptr, kv_indptr, kv_indices,
-            custom_mask=None, is_causal=True, mask_indptr=None,
-            max_len_extend=ext, k_scale=1.0, v_scale=1.0, sm_scale=sm_scale,
-            BLOCK_M_OVERRIDE=tiling["BLOCK_M"],
-            BLOCK_N_OVERRIDE=tiling["BLOCK_N"],
-            num_warps=tiling["num_warps"],
-            num_stages=tiling["num_stages"])
+        source.extend_attention_fwd(q_e, k_e, v_e, o_e, k_buf, v_buf, qo_indptr, kv_indptr, kv_indices,
+                                    custom_mask=None, is_causal=True, mask_indptr=None, max_len_extend=ext, k_scale=1.0,
+                                    v_scale=1.0, sm_scale=sm_scale, BLOCK_M_OVERRIDE=tiling["BLOCK_M"],
+                                    BLOCK_N_OVERRIDE=tiling["BLOCK_N"], num_warps=tiling["num_warps"],
+                                    num_stages=tiling["num_stages"])
         return o_e
 
     def verify(result):
@@ -830,23 +812,21 @@ def _build_paged_attention(u, generator):
     table_cols = pages_per_seq + _cdiv(256, page_size)
     total_pages = num_seqs * table_cols
 
-    key_cache = _randn(torch, generator, (total_pages, num_kv_heads, head_dim // x, page_size, x),
-                       torch.float16, device)
-    value_cache = _randn(torch, generator, (total_pages, num_kv_heads, head_dim, page_size),
-                         torch.float16, device)
+    key_cache = _randn(torch, generator, (total_pages, num_kv_heads, head_dim // x, page_size, x), torch.float16,
+                       device)
+    value_cache = _randn(torch, generator, (total_pages, num_kv_heads, head_dim, page_size), torch.float16, device)
     block_table = torch.arange(total_pages, dtype=torch.int32, device=device).view(num_seqs, table_cols)
     query = _randn(torch, generator, (num_seqs, num_heads, head_dim), torch.float16, device)
-    seq_lens = torch.full((num_seqs,), seq_len, dtype=torch.int32, device=device)
+    seq_lens = torch.full((num_seqs, ), seq_len, dtype=torch.int32, device=device)
     output = torch.empty((num_seqs, num_heads, head_dim), dtype=torch.float16, device=device)
-    sm_scale = 1.0 / (head_dim ** 0.5)
+    sm_scale = 1.0 / (head_dim**0.5)
 
     def run():
-        source.paged_decode_attention(
-            query=query, output=output, key_cache=key_cache, value_cache=value_cache,
-            block_table=block_table, seq_lens=seq_lens, num_kv_heads=num_kv_heads,
-            sm_scale=sm_scale, alibi_slopes=None, sliding_window=0,
-            kv_cache_dtype="auto", output_scale=None, query_start_loc=None, sinks=None,
-            num_warps=tiling["num_warps"], BLOCK_SIZE_OVERRIDE=tiling["BLOCK_SIZE"])
+        source.paged_decode_attention(query=query, output=output, key_cache=key_cache, value_cache=value_cache,
+                                      block_table=block_table, seq_lens=seq_lens, num_kv_heads=num_kv_heads,
+                                      sm_scale=sm_scale, alibi_slopes=None, sliding_window=0, kv_cache_dtype="auto",
+                                      output_scale=None, query_start_loc=None, sinks=None,
+                                      num_warps=tiling["num_warps"], BLOCK_SIZE_OVERRIDE=tiling["BLOCK_SIZE"])
         return output
 
     def verify(result):
@@ -858,10 +838,10 @@ def _build_paged_attention(u, generator):
     reference = torch.empty((num_seqs, num_heads, head_dim), dtype=torch.float32, device=device)
     for s in range(num_seqs):
         blocks = block_table[s, :pages_per_seq].long()
-        k_seq = key_cache[blocks].permute(1, 0, 3, 2, 4).reshape(
-            num_kv_heads, pages_per_seq * page_size, head_dim).float()
-        v_seq = value_cache[blocks].permute(1, 0, 3, 2).reshape(
-            num_kv_heads, pages_per_seq * page_size, head_dim).float()
+        k_seq = key_cache[blocks].permute(1, 0, 3, 2, 4).reshape(num_kv_heads, pages_per_seq * page_size,
+                                                                 head_dim).float()
+        v_seq = value_cache[blocks].permute(1, 0, 3, 2).reshape(num_kv_heads, pages_per_seq * page_size,
+                                                                head_dim).float()
         scores = torch.einsum("hd,hsd->hs", query[s].float(), k_seq[kv_map]) * sm_scale
         probs = torch.softmax(scores, dim=-1)
         reference[s] = torch.einsum("hs,hsd->hd", probs, v_seq[kv_map])
@@ -875,14 +855,13 @@ def _build_layer_norm_backward(u, generator):
     D, T = test["D"], test["T"]
     eps = 1e-6
     X = _randn(torch, generator, (T, D), torch.bfloat16, device)
-    W = torch.ones((D,), dtype=torch.bfloat16, device=device)
-    B = torch.zeros((D,), dtype=torch.bfloat16, device=device)
+    W = torch.ones((D, ), dtype=torch.bfloat16, device=device)
+    B = torch.zeros((D, ), dtype=torch.bfloat16, device=device)
     dY = _randn(torch, generator, (T, D), torch.bfloat16, device)
     Mean, RSTD = source.compute_mean_rstd(X, eps)
 
     def run():
-        return source.layer_norm_backward(dY, X, W, B, Mean, RSTD, eps,
-                                          num_warps=tiling["num_warps"])
+        return source.layer_norm_backward(dY, X, W, B, Mean, RSTD, eps, num_warps=tiling["num_warps"])
 
     def verify(result):
         DX, DW, DB = result
@@ -917,29 +896,23 @@ def _build_layer_norm_backward(u, generator):
 
 
 def _build_masked_compaction(u, generator):
-    import triton
 
     torch, source, device = u.torch, u.source, u.device
     test, tiling, corr = u.case["test"], u.case["tiling"], u.case["correctness"]
     B, K, n_words = test["B"], test["K"], test["n_words"]
     n_expts = 32 * n_words
     yv = _randn(torch, generator, (B, K), torch.float32, device)
-    yi = (torch.rand((B, n_expts), generator=generator, dtype=torch.float32).to(device)
-          .argsort(dim=-1)[:, :K].contiguous().to(torch.int32))
-    bitmask = torch.randint(0, 2 ** 31 - 1, (B, n_words), generator=generator,
-                            dtype=torch.int32).to(device)
+    yi = (torch.rand((B, n_expts), generator=generator,
+                     dtype=torch.float32).to(device).argsort(dim=-1)[:, :K].contiguous().to(torch.int32))
+    bitmask = torch.randint(0, 2**31 - 1, (B, n_words), generator=generator, dtype=torch.int32).to(device)
     ret_yv = torch.empty_like(yv)
     ret_yi = torch.empty_like(yi)
-    grid = (B,)
+    grid = (B, )
 
     def run():
         source._masked_compaction[grid](
-            yv, yi, bitmask,
-            bitmask.stride(0), bitmask.stride(1),
-            ret_yv, ret_yi,
-            -1,  # 保留原 sentinel。
-            K=K,
-            num_warps=tiling["num_warps"])
+            yv, yi, bitmask, bitmask.stride(0), bitmask.stride(1), ret_yv, ret_yi, -1,  # 保留原 sentinel。
+            K=K, num_warps=tiling["num_warps"])
         return ret_yv, ret_yi
 
     def verify(result):
@@ -954,10 +927,8 @@ def _build_masked_compaction(u, generator):
     yi_sorted = yi.gather(1, order)
     yv_sorted = yv.gather(1, order)
     keep_sorted = keep.gather(1, order)
-    ref_yi = torch.where(keep_sorted, yi_sorted,
-                         torch.tensor(-1, device=device, dtype=yi.dtype))
-    ref_yv = torch.where(keep_sorted, yv_sorted,
-                         torch.tensor(-1.0, device=device, dtype=yv.dtype))
+    ref_yi = torch.where(keep_sorted, yi_sorted, torch.tensor(-1, device=device, dtype=yi.dtype))
+    ref_yv = torch.where(keep_sorted, yv_sorted, torch.tensor(-1.0, device=device, dtype=yv.dtype))
 
     return run, verify
 
@@ -971,21 +942,14 @@ def _build_matmul_aiu(u, generator):
     a = _randn(torch, generator, (M, K), torch.float16, device)
     b = _randn(torch, generator, (K, N), torch.float16, device)
     c = torch.empty((M, N), dtype=torch.float16, device=device)
-    grid = (triton.cdiv(M, tiling["BLOCK_SIZE_M"]) * triton.cdiv(N, tiling["BLOCK_SIZE_N"]),)
+    grid = (triton.cdiv(M, tiling["BLOCK_SIZE_M"]) * triton.cdiv(N, tiling["BLOCK_SIZE_N"]), )
 
     def run():
-        source.matmul_aiu_kernel[grid](
-            a, b, c, M, N, K,
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            c.stride(0), c.stride(1),
-            BLOCK_SIZE_M=tiling["BLOCK_SIZE_M"],
-            BLOCK_SIZE_N=tiling["BLOCK_SIZE_N"],
-            BLOCK_SIZE_K=tiling["BLOCK_SIZE_K"],
-            GROUP_SIZE_M=tiling["GROUP_SIZE_M"],
-            ACTIVATION="",
-            num_warps=tiling["num_warps"],
-            num_stages=tiling["num_stages"])
+        source.matmul_aiu_kernel[grid](a, b, c, M, N, K, a.stride(0), a.stride(1), b.stride(0), b.stride(1),
+                                       c.stride(0), c.stride(1), BLOCK_SIZE_M=tiling["BLOCK_SIZE_M"],
+                                       BLOCK_SIZE_N=tiling["BLOCK_SIZE_N"], BLOCK_SIZE_K=tiling["BLOCK_SIZE_K"],
+                                       GROUP_SIZE_M=tiling["GROUP_SIZE_M"], ACTIVATION="",
+                                       num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
         return c
 
     def verify(result):
@@ -1011,23 +975,14 @@ def _build_matmul_descriptor_persistent(u, generator):
 
     triton.set_allocator(alloc_fn)
     NUM_SMS = torch.cuda.get_device_properties(device).multi_processor_count
-    grid = (min(NUM_SMS, triton.cdiv(M, tiling["BLOCK_SIZE_M"]) *
-                triton.cdiv(N, tiling["BLOCK_SIZE_N"])),)
+    grid = (min(NUM_SMS, triton.cdiv(M, tiling["BLOCK_SIZE_M"]) * triton.cdiv(N, tiling["BLOCK_SIZE_N"])), )
 
     def run():
         source.matmul_kernel_descriptor_persistent[grid](
-            a, b, c,
-            M, N, K,
-            BLOCK_SIZE_M=tiling["BLOCK_SIZE_M"],
-            BLOCK_SIZE_N=tiling["BLOCK_SIZE_N"],
-            BLOCK_SIZE_K=tiling["BLOCK_SIZE_K"],
-            GROUP_SIZE_M=tiling["GROUP_SIZE_M"],
-            EPILOGUE_SUBTILE=tiling["EPILOGUE_SUBTILE"],
-            NUM_SMS=NUM_SMS,
-            WARP_SPECIALIZE=tiling["WARP_SPECIALIZE"],
-            FLATTEN=tiling["FLATTEN"],
-            num_warps=tiling["num_warps"],
-            num_stages=tiling["num_stages"])
+            a, b, c, M, N, K, BLOCK_SIZE_M=tiling["BLOCK_SIZE_M"], BLOCK_SIZE_N=tiling["BLOCK_SIZE_N"],
+            BLOCK_SIZE_K=tiling["BLOCK_SIZE_K"], GROUP_SIZE_M=tiling["GROUP_SIZE_M"],
+            EPILOGUE_SUBTILE=tiling["EPILOGUE_SUBTILE"], NUM_SMS=NUM_SMS, WARP_SPECIALIZE=tiling["WARP_SPECIALIZE"],
+            FLATTEN=tiling["FLATTEN"], num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
         return c
 
     def verify(result):
@@ -1045,8 +1000,7 @@ def _build_mean(u, generator):
     x = _randn(torch, generator, (test["D0"], test["D1"]), torch.float16, device)
 
     def run():
-        return source.mean_dim(x, test["dim"], num_warps=tiling["num_warps"],
-                               block_size=tiling["BLOCK_SIZE"])
+        return source.mean_dim(x, test["dim"], num_warps=tiling["num_warps"], block_size=tiling["BLOCK_SIZE"])
 
     def verify(result):
         _close(torch, result, reference, corr["atol"], corr["rtol"])
@@ -1064,7 +1018,7 @@ def _build_parallel_nsa(u, generator):
     B, H, HQ = test["B"], test["H"], test["HQ"]
     K, V, S, T, BS = test["K"], test["V"], test["S"], test["T"], test["BS"]
     G = HQ // H
-    scale = K ** -0.5
+    scale = K**-0.5
     BK = min(256, triton.next_power_of_2(K))
     BV = tiling["BV"]
     NV = triton.cdiv(V, BV)
@@ -1080,20 +1034,17 @@ def _build_parallel_nsa(u, generator):
     valid = torch.arange(NB).view(1, 1, 1, NB) <= positions
     scores = rand_scores.masked_fill(~valid, float("-inf"))
     topv, topi = scores.topk(min(S, NB), dim=-1)
-    block_indices = (topi.masked_fill(topv == float("-inf"), -1)
-                     .sort(-1)[0].to(torch.long).to(device).contiguous())
+    block_indices = (topi.masked_fill(topv == float("-inf"), -1).sort(-1)[0].to(torch.long).to(device).contiguous())
     S_eff = block_indices.shape[-1]
     o = torch.zeros((B, T, HQ, V), dtype=torch.bfloat16, device=device)
     lse = torch.zeros((B, T, HQ), dtype=torch.float32, device=device)
     grid = (T, NV, B * H)
 
     def run():
-        source.parallel_nsa_fwd_kernel[grid](
-            q, k, v, o, lse, scale, block_indices, S_eff,
-            None, None, None, T, T,
-            H=H, HQ=HQ, G=G, K=K, V=V, S=S_eff, BS=BS, BK=BK, BV=BV,
-            IS_VARLEN=False, USE_BLOCK_COUNTS=False,
-            num_warps=tiling["num_warps"], num_stages=tiling["num_stages"])
+        source.parallel_nsa_fwd_kernel[grid](q, k, v, o, lse, scale, block_indices, S_eff, None, None, None, T, T, H=H,
+                                             HQ=HQ, G=G, K=K, V=V, S=S_eff, BS=BS, BK=BK, BV=BV, IS_VARLEN=False,
+                                             USE_BLOCK_COUNTS=False, num_warps=tiling["num_warps"],
+                                             num_stages=tiling["num_stages"])
         return o, lse
 
     def verify(result):
@@ -1115,8 +1066,8 @@ def _build_parallel_nsa(u, generator):
         logits = torch.einsum("thd,sd->ths", qf[start:stop], kf[:stop]) * scale
         block_of_key = torch.arange(stop, device=device) // BS
         selected = (block_of_key.view(1, 1, -1) == bi[start:stop].unsqueeze(-1)).any(dim=-1)
-        causal = (torch.arange(stop, device=device).view(1, 1, -1)
-                  <= torch.arange(start, stop, device=device).view(-1, 1, 1))
+        causal = (torch.arange(stop, device=device).view(1, 1, -1) <= torch.arange(start, stop,
+                                                                                   device=device).view(-1, 1, 1))
         logits = logits.masked_fill(~(selected & causal), float("-inf"))
         m = logits.amax(-1, keepdim=True)
         ex = torch.exp(logits - m)
@@ -1156,26 +1107,18 @@ def _build_topk_backward(u, generator):
     x_cpu = torch.randn((n_rows, n_expts), generator=generator, dtype=torch.float32)
     x = x_cpu.to(torch.bfloat16).to(device)
     # stable argsort 于 bf16 舍入后的 logits：每行唯一 indices（原 bench 构造）。
-    y_indx = (torch.argsort(-x_cpu.to(torch.bfloat16).float(), dim=1, stable=True)[:, :k]
-              .to(torch.int16).to(device).contiguous())
+    y_indx = (torch.argsort(-x_cpu.to(torch.bfloat16).float(), dim=1,
+                            stable=True)[:, :k].to(torch.int16).to(device).contiguous())
     dy_vals = _randn(torch, generator, (n_rows, k), torch.bfloat16, device)
     dx = torch.empty_like(x)
     N_EXPTS_PAD = triton.next_power_of_2(n_expts)
-    grid = (n_rows,)
+    grid = (n_rows, )
 
     def run():
         source._topk_backward[grid](
-            y_indx, y_indx.stride(0),
-            dy_vals, dy_vals.stride(0),
-            x, x.stride(0),
-            dx, dx.stride(0),
-            n_rows,
+            y_indx, y_indx.stride(0), dy_vals, dy_vals.stride(0), x, x.stride(0), dx, dx.stride(0), n_rows,
             None,  # NRows：保留本地 wrapper 的固定值。
-            n_expts,
-            APPLY_SOFTMAX=apply_softmax,
-            N_EXPTS_ACT=k,
-            N_EXPTS_PAD=N_EXPTS_PAD,
-            num_warps=tiling["num_warps"])
+            n_expts, APPLY_SOFTMAX=apply_softmax, N_EXPTS_ACT=k, N_EXPTS_PAD=N_EXPTS_PAD, num_warps=tiling["num_warps"])
         return dx
 
     def verify(result):
@@ -1208,8 +1151,7 @@ def _build_triton_rope(u, generator):
     cos, sin = source.build_cos_sin(T, D, device, torch.bfloat16)
 
     def run():
-        return source.rope_apply(q, k, cos, sin, backward_pass=False,
-                                 num_warps=tiling["num_warps"])
+        return source.rope_apply(q, k, cos, sin, backward_pass=False, num_warps=tiling["num_warps"])
 
     def verify(result):
         _close(torch, result[0], q_ref, corr["atol"], corr["rtol"])

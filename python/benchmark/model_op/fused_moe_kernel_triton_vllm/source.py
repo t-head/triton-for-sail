@@ -15,7 +15,6 @@
 # alignment 按专家逐次 sum().item()/nonzero 和 padded count.item()，有设备操作及 host 同步，
 # 不使用上游 custom op、expert_map/invalid-expert 配置；非法路由与非法调度不增加安全保证。
 # 原设备元数据为 NVIDIA Blackwell 数据中心卡，不构成设备兼容或 CI 验收；本例未执行测试或构建。
-
 """单次路由 expert GEMM 的固定 Triton 提取及最小本地 wrapper。"""
 
 import torch
@@ -147,32 +146,20 @@ def fused_moe_kernel(
 
     offs_bn = (pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N).to(tl.int64)) % N
     offs_k = tl.arange(0, BLOCK_SIZE_K)
-    a_ptrs = a_ptr + (
-        offs_token[:, None] // top_k * stride_am + offs_k[None, :] * stride_ak
-    )
+    a_ptrs = a_ptr + (offs_token[:, None] // top_k * stride_am + offs_k[None, :] * stride_ak)
 
-    b_ptrs = (
-        b_ptr
-        + off_experts * stride_be
-        + (offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn)
-    )
+    b_ptrs = (b_ptr + off_experts * stride_be + (offs_k[:, None] * stride_bk + offs_bn[None, :] * stride_bn))
     if use_int8_w8a16:
-        b_scale_ptrs = (
-            b_scale_ptr + off_experts * stride_bse + offs_bn[None, :] * stride_bsn
-        )
+        b_scale_ptrs = (b_scale_ptr + off_experts * stride_bse + offs_bn[None, :] * stride_bsn)
         b_scale = tl.load(b_scale_ptrs)
 
     if use_fp8_w8a8 or use_int8_w8a8:
         if group_k > 0 and group_n > 0:
             a_scale_ptrs = a_scale_ptr + (offs_token // top_k) * stride_asm
             offs_bsn = offs_bn // group_n
-            b_scale_ptrs = (
-                b_scale_ptr + off_experts * stride_bse + offs_bsn * stride_bsn
-            )
+            b_scale_ptrs = (b_scale_ptr + off_experts * stride_bse + offs_bsn * stride_bsn)
         elif per_channel_quant:
-            b_scale_ptrs = (
-                b_scale_ptr + off_experts * stride_bse + offs_bn[None, :] * stride_bsn
-            )
+            b_scale_ptrs = (b_scale_ptr + off_experts * stride_bse + offs_bn[None, :] * stride_bsn)
             b_scale = tl.load(b_scale_ptrs)
             a_scale_ptrs = a_scale_ptr + (offs_token // top_k) * stride_asm
             a_scale = tl.load(a_scale_ptrs, mask=token_mask, other=0.0)[:, None]
@@ -198,9 +185,7 @@ def fused_moe_kernel(
             if group_k > 0 and group_n > 0:
                 k_start = k * BLOCK_SIZE_K
                 offs_ks = k_start // group_k
-                a_scale = tl.load(
-                    a_scale_ptrs + offs_ks * stride_ask, mask=token_mask, other=0.0
-                )
+                a_scale = tl.load(a_scale_ptrs + offs_ks * stride_ask, mask=token_mask, other=0.0)
                 b_scale = tl.load(b_scale_ptrs + offs_ks * stride_bsk)
 
                 accumulator += tl.dot(a, b) * a_scale[:, None] * b_scale[None, :]
@@ -253,9 +238,7 @@ def moe_align_block_size(
     flatten_ids = topk_ids.view(-1)
     num_tokens_total = flatten_ids.numel()
 
-    tokens_per_expert = torch.zeros(
-        num_experts, dtype=torch.int32, device=topk_ids.device
-    )
+    tokens_per_expert = torch.zeros(num_experts, dtype=torch.int32, device=topk_ids.device)
     for i in range(num_experts):
         tokens_per_expert[i] = (flatten_ids == i).sum().item()
 
@@ -264,21 +247,17 @@ def moe_align_block_size(
     total_padded = padded_per_expert.sum().item()
     num_tokens_post_padded = torch.tensor([total_padded], dtype=torch.int32, device=topk_ids.device)
 
-    sorted_token_ids = torch.full(
-        (total_padded,), num_tokens_total, dtype=torch.int32, device=topk_ids.device
-    )
-    expert_ids_out = torch.empty(
-        (total_padded // block_size,), dtype=torch.int32, device=topk_ids.device
-    )
+    sorted_token_ids = torch.full((total_padded, ), num_tokens_total, dtype=torch.int32, device=topk_ids.device)
+    expert_ids_out = torch.empty((total_padded // block_size, ), dtype=torch.int32, device=topk_ids.device)
 
     offset = 0
     for expert_idx in range(num_experts):
         count = padded_per_expert[expert_idx].item()
         num_blocks = count // block_size
-        expert_ids_out[offset // block_size : offset // block_size + num_blocks] = expert_idx
+        expert_ids_out[offset // block_size:offset // block_size + num_blocks] = expert_idx
         token_indices = (flatten_ids == expert_idx).nonzero(as_tuple=True)[0].to(torch.int32)
         actual_count = token_indices.numel()
-        sorted_token_ids[offset : offset + actual_count] = token_indices
+        sorted_token_ids[offset:offset + actual_count] = token_indices
         # 剩余 padding 保持无效 ID，内核用 token_mask 屏蔽。
         offset += count
 
@@ -307,9 +286,7 @@ def fused_moe(
     E, N, _ = expert_weights.shape
     top_k = topk_ids.shape[1]
 
-    sorted_token_ids, expert_ids, num_tokens_post_padded = moe_align_block_size(
-        topk_ids, BLOCK_SIZE_M, E
-    )
+    sorted_token_ids, expert_ids, num_tokens_post_padded = moe_align_block_size(topk_ids, BLOCK_SIZE_M, E)
 
     num_valid_tokens = num_tokens * top_k
     C = torch.zeros(
@@ -329,9 +306,7 @@ def fused_moe(
     else:
         compute_type = tl.float32
 
-    grid = (
-        triton.cdiv(EM, BLOCK_SIZE_M) * triton.cdiv(N, BLOCK_SIZE_N),
-    )
+    grid = (triton.cdiv(EM, BLOCK_SIZE_M) * triton.cdiv(N, BLOCK_SIZE_N), )
 
     # 非量化、无 bias 路径中不访问这些空指针。
     dummy = torch.empty(0, device=hidden_states.device)

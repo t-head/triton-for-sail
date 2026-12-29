@@ -25,7 +25,7 @@ import torch
 import triton
 
 sys.path.insert(0, __import__("os").path.dirname(__file__))
-from source import elementwise_mul_kernel, MAX_FUSED_SIZE   # noqa: E402
+from source import elementwise_mul_kernel, MAX_FUSED_SIZE  # noqa: E402
 
 TARGET_KERNEL = "elementwise_mul_kernel"
 ENTRYPOINT = "elementwise_mul_kernel"
@@ -34,7 +34,7 @@ TRIGGER = "direct launch of the bare @triton.jit, argument-for-argument as fused
 LAUNCHED_KERNELS = [TARGET_KERNEL]
 
 BENCH_SHARD_SIZE = 0
-MIN_RUNS = 20      # 原 benchmark 的采样目标，独立 CI 不使用此计时器
+MIN_RUNS = 20  # 原 benchmark 的采样目标，独立 CI 不使用此计时器
 MAX_REP_PASSES = 4
 
 # bf16 because the buffer measured is dx, allocated as zeros_like(x) at
@@ -46,35 +46,34 @@ DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp3
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
-SHAPE_PROVENANCE = ("upstream_bench", (
-    "upstream_bench: fla's own loss benchmark, reached through the FLCE backward that launches "
-    "this kernel. Upstream fires it three times per backward -- on dx with N = tokens * H "
-    "(fla/modules/fused_linear_cross_entropy.py:427-430), on dw with N = V * H "
-    "(fla/modules/fused_linear_cross_entropy.py:438-441) and on db with N = V "
-    "(fla/modules/fused_linear_cross_entropy.py:448-451). THIS BENCH MEASURES THE dx LAUNCH, "
-    "which is the only one of the three whose size the benchmark sweeps and the only one whose "
-    "dtype matches DTYPE: dx is zeros_like(x) at "
-    "fla/modules/fused_linear_cross_entropy.py:312 and therefore bf16, while dw and db are "
-    "fp32 gradient accumulators (grad_dtype at "
-    "fla/modules/fused_linear_cross_entropy.py:313 with accumulate_grad_in_fp32 defaulting to "
-    "True at fla/modules/fused_linear_cross_entropy.py:290). Mixing them under one data_type "
-    "would file two different traffic widths under one dtype, so the fp32 pair is out of scope "
-    "for this instance rather than silently averaged in. The sizes: "
-    "benchmarks/modules/benchmark_cross_entropy.py:41 fixes B, H, V = 4, 4096, 120000 and "
-    "benchmarks/modules/benchmark_cross_entropy.py:21 sweeps "
-    "x_vals = [128 * 2**i for i in range(0, 8)], so with x = randn(B * T, H) at "
-    "benchmarks/modules/benchmark_cross_entropy.py:43 the dx element count is "
-    "N = 4 * T * 4096 over 8 values from 2097152 to 268435456. The four rows here are the "
-    "T = 256 / 1024 / 4096 / 16384 members, i.e. 4194304 / 16777216 / 67108864 / 268435456 "
-    "elements at D = H = 4096, spanning upstream's range end to end. Nothing outside this set "
-    "is a real dx workload: below N = 2097152 is under upstream's smallest T = 128 -> 512 "
-    "tokens, any D != 4096 has no basis in a benchmark whose H is 4096, and a [V, H]-shaped "
-    "count belongs to the dw launch, not dx. REVERSAL CHECK: N is a flat ELEMENT count -- the "
-    "kernel takes N as a constexpr and masks with `o_x < N` (source.py kernel body), never a 2-D "
-    "shape -- and D is the hidden size, whose only role is "
-    "B = min(MAX_FUSED_SIZE, next_power_of_2(D)), so each row inverts to a token count at a "
-    "4096-wide hidden state"
-))
+SHAPE_PROVENANCE = ("upstream_bench",
+                    ("upstream_bench: fla's own loss benchmark, reached through the FLCE backward that launches "
+                     "this kernel. Upstream fires it three times per backward -- on dx with N = tokens * H "
+                     "(fla/modules/fused_linear_cross_entropy.py:427-430), on dw with N = V * H "
+                     "(fla/modules/fused_linear_cross_entropy.py:438-441) and on db with N = V "
+                     "(fla/modules/fused_linear_cross_entropy.py:448-451). THIS BENCH MEASURES THE dx LAUNCH, "
+                     "which is the only one of the three whose size the benchmark sweeps and the only one whose "
+                     "dtype matches DTYPE: dx is zeros_like(x) at "
+                     "fla/modules/fused_linear_cross_entropy.py:312 and therefore bf16, while dw and db are "
+                     "fp32 gradient accumulators (grad_dtype at "
+                     "fla/modules/fused_linear_cross_entropy.py:313 with accumulate_grad_in_fp32 defaulting to "
+                     "True at fla/modules/fused_linear_cross_entropy.py:290). Mixing them under one data_type "
+                     "would file two different traffic widths under one dtype, so the fp32 pair is out of scope "
+                     "for this instance rather than silently averaged in. The sizes: "
+                     "benchmarks/modules/benchmark_cross_entropy.py:41 fixes B, H, V = 4, 4096, 120000 and "
+                     "benchmarks/modules/benchmark_cross_entropy.py:21 sweeps "
+                     "x_vals = [128 * 2**i for i in range(0, 8)], so with x = randn(B * T, H) at "
+                     "benchmarks/modules/benchmark_cross_entropy.py:43 the dx element count is "
+                     "N = 4 * T * 4096 over 8 values from 2097152 to 268435456. The four rows here are the "
+                     "T = 256 / 1024 / 4096 / 16384 members, i.e. 4194304 / 16777216 / 67108864 / 268435456 "
+                     "elements at D = H = 4096, spanning upstream's range end to end. Nothing outside this set "
+                     "is a real dx workload: below N = 2097152 is under upstream's smallest T = 128 -> 512 "
+                     "tokens, any D != 4096 has no basis in a benchmark whose H is 4096, and a [V, H]-shaped "
+                     "count belongs to the dw launch, not dx. REVERSAL CHECK: N is a flat ELEMENT count -- the "
+                     "kernel takes N as a constexpr and masks with `o_x < N` (source.py kernel body), never a 2-D "
+                     "shape -- and D is the hidden size, whose only role is "
+                     "B = min(MAX_FUSED_SIZE, next_power_of_2(D)), so each row inverts to a token count at a "
+                     "4096-wide hidden state"))
 SHAPE_PROVENANCE_OVERRIDES = {}
 
 # TILING PROVENANCE (B13). num_warps is the ONLY axis, and that is a property of the launch
@@ -194,15 +193,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """追加一条原来源 JSONL 记录并刷新。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config, tiling_config):
@@ -225,7 +224,7 @@ def bench(test_config, tiling_config):
     x = torch.randn(N, device=DEVICE, dtype=DTYPE)
     g = torch.tensor(-1.0, device=DEVICE, dtype=torch.float32)
 
-    grid = (triton.cdiv(N, B),)
+    grid = (triton.cdiv(N, B), )
 
     def run():
         elementwise_mul_kernel[grid](
@@ -242,12 +241,13 @@ def bench(test_config, tiling_config):
 def make_record(test_config, tiling_config, result):
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tuple(sorted(test_config.items())), SHAPE_PROVENANCE)
     return {
-        "test_config": {"params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"params": dict(test_config), "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms", "rep_ms")
-           if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -264,12 +264,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

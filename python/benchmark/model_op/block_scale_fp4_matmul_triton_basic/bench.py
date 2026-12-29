@@ -29,9 +29,9 @@ TRIGGER = "direct launch; preallocated tensors; PACK_ALONG_K=True; FP32 output"
 LAUNCHED_KERNELS = [TARGET_KERNEL]
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 DATA_TYPE = "mxfp4"
-SHAPE_PROVENANCE = ("self_chosen", (
-    "square 2048/4096; original bench declared historical private perf ladder "
-    "at triton-ppu 27442a8 v3.6.x_release; that private reference was not directly verified"))
+SHAPE_PROVENANCE = ("self_chosen",
+                    ("square 2048/4096; original bench declared historical private perf ladder "
+                     "at triton-ppu 27442a8 v3.6.x_release; that private reference was not directly verified"))
 
 
 def get_test_configs() -> list:
@@ -44,14 +44,12 @@ def get_test_configs() -> list:
 
 def get_tiling_configs() -> list:
     """保留162项原网格加10项逐轴扩展；历史私有 autotune 仅为原声明。"""
-    upstream = [
-        {"BLOCK_M": bm, "BLOCK_N": bn, "BLOCK_K": bk, "num_warps": w, "num_stages": s}
-        for bm in (64, 128, 256)
-        for bn in (64, 128, 256)
-        for bk in (64, 128, 256)
-        for s in (3, 4, 5)
-        for w in (4, 8)
-    ]
+    upstream = [{"BLOCK_M": bm, "BLOCK_N": bn, "BLOCK_K": bk, "num_warps": w, "num_stages": s}
+                for bm in (64, 128, 256)
+                for bn in (64, 128, 256)
+                for bk in (64, 128, 256)
+                for s in (3, 4, 5)
+                for w in (4, 8)]
     extensions = {
         "BLOCK_M": (32, 512),
         "BLOCK_N": (32, 512),
@@ -159,9 +157,8 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
 
 
@@ -179,15 +176,25 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
     a, b, a_scale, b_scale = make_inputs(test_config, tiling_config)
     output = a.new_empty((M, N), dtype=torch.float32)
     stride_scale = a_scale.stride(0)
-    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN),)
+    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN), )
 
     def run():
         block_scale_fp4_matmul[grid](
-            a, b, output, a_scale, b_scale, M, N, K,
+            a,
+            b,
+            output,
+            a_scale,
+            b_scale,
+            M,
+            N,
+            K,
             stride_scale,
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            output.stride(0), output.stride(1),
+            a.stride(0),
+            a.stride(1),
+            b.stride(0),
+            b.stride(1),
+            output.stride(0),
+            output.stride(1),
             32,
             BLOCK_M=BM,
             BLOCK_N=BN,
@@ -210,13 +217,16 @@ def make_record(test_config, tiling_config, result):
                 "_w{num_warps}_s{num_stages}").format(**tiling_config)
     tier, ref = SHAPE_PROVENANCE
     return {
-        "test_config": {"name": tc_name, "params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config": {
+            "name": tc_name, "params": dict(test_config), "source": "default", "provenance_tier": tier,
+            "provenance_ref": ref
+        },
         "tiling_config": {"name": til_name, "params": dict(tiling_config), "source": "default"},
         "tflops": result["tflops"],
-        **{k: result[k] for k in ('latency_us', 'latency_p50_us', 'latency_p90_us',
-                                   'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms')
-           if k in result},
+        **{
+            k: result[k]
+            for k in ('latency_us', 'latency_p50_us', 'latency_p90_us', 'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms') if k in result
+        },
         "data_type": DATA_TYPE,
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -232,12 +242,9 @@ if __name__ == "__main__":
     parser.add_argument('--begin', type=int, default=None)
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
     records, errors = [], []
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:
@@ -246,9 +253,8 @@ if __name__ == "__main__":
         except Exception as exc:
             print(f"DROPPED_UNIT\t{tc}\t{til}\t{exc!r}", file=sys.stderr)
             if args.json:
-                errors.append({"test_config": {"params": dict(tc)},
-                               "tiling_config": {"params": dict(til)},
-                               "error": str(exc)})
+                errors.append(
+                    {"test_config": {"params": dict(tc)}, "tiling_config": {"params": dict(til)}, "error": str(exc)})
             else:
                 print(f"FAILED: {exc}", file=sys.stderr)
             continue

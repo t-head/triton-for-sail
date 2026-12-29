@@ -61,12 +61,11 @@ def _reference(q, k, v, block_indices, BS, scale):
 def _build_block_indices(B, T, H, S, BS, device):
     """复用 FLA registry 的 causal random top-S，-1 填充后排序及连续化。"""
     NB = triton.cdiv(T, BS)
-    valid = (torch.arange(NB, device=device)[None, None, None, :]
-             <= (torch.arange(T, device=device) // BS)[None, :, None, None])
+    valid = (torch.arange(NB, device=device)[None, None, None, :] <= (torch.arange(T, device=device) // BS)[None, :,
+                                                                                                            None, None])
     scores = torch.rand(B, T, H, NB, device=device).masked_fill(~valid, float("-inf"))
     topv, topi = scores.topk(min(S, NB), dim=-1)
-    return (topi.masked_fill(topv == float("-inf"), -1)
-            .sort(-1)[0].to(torch.long).contiguous())
+    return (topi.masked_fill(topv == float("-inf"), -1).sort(-1)[0].to(torch.long).contiguous())
 
 
 def _launch(q, k, v, block_indices, BS, BK, BV):
@@ -76,36 +75,34 @@ def _launch(q, k, v, block_indices, BS, BK, BV):
     G, S = HQ // H, block_indices.shape[-1]
     o = torch.zeros(B, T, HQ, V, device=q.device, dtype=q.dtype)
     lse = torch.zeros(B, T, HQ, device=q.device, dtype=torch.float32)
-    parallel_nsa_fwd_kernel[(T, triton.cdiv(V, BV), B * H)](
-        q, k, v, o, lse, K ** -0.5, block_indices, S,
-        None, None, None, T, T,
-        H=H, HQ=HQ, G=G, K=K, V=V, S=S, BS=BS, BK=BK, BV=BV,
-        IS_VARLEN=False, USE_BLOCK_COUNTS=False, num_warps=4, num_stages=2)
+    parallel_nsa_fwd_kernel[(T, triton.cdiv(V, BV), B * H)](q, k, v, o, lse, K**-0.5, block_indices, S, None, None,
+                                                            None, T, T, H=H, HQ=HQ, G=G, K=K, V=V, S=S, BS=BS, BK=BK,
+                                                            BV=BV, IS_VARLEN=False, USE_BLOCK_COUNTS=False, num_warps=4,
+                                                            num_stages=2)
     return o, lse
 
 
 def _inputs(B, T, H, HQ, K, V, S, BS, dtype, seed=0):
     torch.manual_seed(seed)
     r = lambda *s_: (torch.randn(*s_, device=DEVICE, dtype=dtype) * 0.3).contiguous()
-    return (r(B, T, HQ, K), r(B, T, H, K), r(B, T, H, V),
-            _build_block_indices(B, T, H, S, BS, DEVICE))
+    return (r(B, T, HQ, K), r(B, T, H, K), r(B, T, H, V), _build_block_indices(B, T, H, S, BS, DEVICE))
 
 
 # G=HQ//H 均至少16；dense 参考限制 T，不扩展到 benchmark 大 shape。
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-@pytest.mark.parametrize("B,T,H,HQ,K,V,S,BS", [
-    (1, 128, 1, 16, 64, 64, 4, 32),      # G=16，对齐 head dimension。
-    (2, 128, 2, 32, 64, 64, 4, 32),      # G=16、H=2，覆盖 grid 的 B*H 维度。
-    (1, 128, 1, 16, 60, 60, 4, 32),      # K/V=60，通过 BK/BV padding 和 boundary_check。
-    (1, 256, 1, 32, 64, 64, 8, 64),      # BS=64，每 query 可选更多 block。
-])
+@pytest.mark.parametrize("B,T,H,HQ,K,V,S,BS",
+                         [(1, 128, 1, 16, 64, 64, 4, 32),  # G=16，对齐 head dimension。
+                          (2, 128, 2, 32, 64, 64, 4, 32),  # G=16、H=2，覆盖 grid 的 B*H 维度。
+                          (1, 128, 1, 16, 60, 60, 4, 32),  # K/V=60，通过 BK/BV padding 和 boundary_check。
+                          (1, 256, 1, 32, 64, 64, 8, 64),  # BS=64，每 query 可选更多 block。
+                          ])
 def test_matches_reference(B, T, H, HQ, K, V, S, BS, dtype):
     q, k, v, bi = _inputs(B, T, H, HQ, K, V, S, BS, dtype)
     BK = min(256, triton.next_power_of_2(K))
     BV = min(256, triton.next_power_of_2(V))
     o, lse = _launch(q, k, v, bi, BS, BK, BV)
-    o_ref, lse_ref, valid = _reference(q, k, v, bi, BS, K ** -0.5)
+    o_ref, lse_ref, valid = _reference(q, k, v, bi, BS, K**-0.5)
 
     # 保留固定 MR 原容差；公开 assert_close ratio 不等于这里的 Torch allclose 协议。
     atol = 6e-2 if dtype is torch.bfloat16 else 3e-2
@@ -126,11 +123,10 @@ def test_bv_partitions_v_exactly(BV):
     """
     B, T, H, HQ, K, V, S, BS = 1, 128, 1, 16, 128, 128, 4, 32
     q, k, v, bi = _inputs(B, T, H, HQ, K, V, S, BS, torch.bfloat16)
-    o_ref, lse_ref = _launch(q, k, v, bi, BS, BK=128, BV=128)   # 本地固定同内核基线。
+    o_ref, lse_ref = _launch(q, k, v, bi, BS, BK=128, BV=128)  # 本地固定同内核基线。
     o, lse = _launch(q, k, v, bi, BS, BK=128, BV=BV)
 
-    rel_o = ((o.float() - o_ref.float()).abs().max()
-             / o_ref.float().abs().max().clamp_min(1e-30)).item()
+    rel_o = ((o.float() - o_ref.float()).abs().max() / o_ref.float().abs().max().clamp_min(1e-30)).item()
     rel_l = ((lse - lse_ref).abs().max() / lse_ref.abs().max().clamp_min(1e-30)).item()
     # 保留固定原5e-3阈值，删除历史设备结果；不是 exact equality。
     assert rel_o < 5e-3, f"BV={BV} (NV={triton.cdiv(V, BV)}) moved o by {rel_o:.3e}"
@@ -148,12 +144,11 @@ def test_bk_must_cover_k():
     q, k, v, bi = _inputs(B, T, H, HQ, K, V, S, BS, torch.bfloat16)
     o_full, _ = _launch(q, k, v, bi, BS, BK=128, BV=128)
     o_half, _ = _launch(q, k, v, bi, BS, BK=64, BV=128)
-    o_ref, _, valid = _reference(q, k, v, bi, BS, K ** -0.5)
+    o_ref, _, valid = _reference(q, k, v, bi, BS, K**-0.5)
 
     assert torch.allclose(o_full.float()[valid], o_ref[valid], atol=6e-2, rtol=1e-2), \
         "BK == K should be correct; the rest of this test means nothing otherwise"
-    rel = ((o_half.float() - o_full.float()).abs().max()
-           / o_full.float().abs().max().clamp_min(1e-30)).item()
+    rel = ((o_half.float() - o_full.float()).abs().max() / o_full.float().abs().max().clamp_min(1e-30)).item()
     assert rel > 1e-2, \
         (f"BK=64 at K=128 should change o; got {rel:.3e}. If it no longer does, the kernel "
          f"gained a k-block loop and BK may be a real tiling axis")

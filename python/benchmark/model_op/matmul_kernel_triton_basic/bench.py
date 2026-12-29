@@ -31,9 +31,9 @@ DTYPE = torch.float16
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 
 # 保留固定 MR 的 shape 选择；历史短公开提交只作原声明，未重新全文核验。
-SHAPE_PROVENANCE = ("upstream_bench", (
-    "historically declared 03-matrix-multiplication.py x_vals=[128*i for i in range(2,33)], "
-    "i=16/32; github.com/triton-lang/triton @ f797708c06; historical reference not reverified"))
+SHAPE_PROVENANCE = ("upstream_bench",
+                    ("historically declared 03-matrix-multiplication.py x_vals=[128*i for i in range(2,33)], "
+                     "i=16/32; github.com/triton-lang/triton @ f797708c06; historical reference not reverified"))
 
 
 def get_test_configs() -> list:
@@ -47,22 +47,70 @@ def get_test_configs() -> list:
 def get_tiling_configs() -> list:
     """原16候选加逐轴本地扩展，不保证所有调度已在设备验收。"""
     upstream = [
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8, "num_stages": 3},
-        {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 2, "num_stages": 5},
-        {"BLOCK_SIZE_M": 32, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 2, "num_stages": 5},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 128, "GROUP_SIZE_M": 8, "num_warps": 8, "num_stages": 3},
-        {"BLOCK_SIZE_M": 256, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8, "num_stages": 3},
-        {"BLOCK_SIZE_M": 256, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8, "num_stages": 3},
-        {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 128, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 128, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8,
+            "num_stages": 3
+        },
+        {
+            "BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 2, "num_stages":
+            5
+        },
+        {
+            "BLOCK_SIZE_M": 32, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 32, "GROUP_SIZE_M": 8, "num_warps": 2, "num_stages":
+            5
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 128, "GROUP_SIZE_M": 8, "num_warps": 8,
+            "num_stages": 3
+        },
+        {
+            "BLOCK_SIZE_M": 256, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8,
+            "num_stages": 3
+        },
+        {
+            "BLOCK_SIZE_M": 256, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8,
+            "num_stages": 3
+        },
+        {
+            "BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 128, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 128, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
     ]
     extensions = {
         "BLOCK_SIZE_M": (16, 512),
@@ -159,15 +207,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """每条 JSONL 写入后 flush。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config: dict, tiling_config: dict) -> dict:
@@ -180,14 +228,22 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
     b = torch.randn((K, N), device=DEVICE, dtype=DTYPE)
     c = torch.empty((M, N), device=DEVICE, dtype=DTYPE)
 
-    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN),)
+    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN), )
 
     def run():
         matmul_kernel[grid](
-            a, b, c, M, N, K,
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            c.stride(0), c.stride(1),
+            a,
+            b,
+            c,
+            M,
+            N,
+            K,
+            a.stride(0),
+            a.stride(1),
+            b.stride(0),
+            b.stride(1),
+            c.stride(0),
+            c.stride(1),
             BLOCK_SIZE_M=BM,
             BLOCK_SIZE_N=BN,
             BLOCK_SIZE_K=tiling_config["BLOCK_SIZE_K"],
@@ -211,13 +267,16 @@ def make_record(test_config, tiling_config, result):
                 "_GM{GROUP_SIZE_M}_w{num_warps}_s{num_stages}").format(**tiling_config)
     tier, ref = SHAPE_PROVENANCE
     return {
-        "test_config": {"name": tc_name, "params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config": {
+            "name": tc_name, "params": dict(test_config), "source": "default", "provenance_tier": tier,
+            "provenance_ref": ref
+        },
         "tiling_config": {"name": til_name, "params": dict(tiling_config), "source": "default"},
         "tflops": result["tflops"],
-        **{k: result[k] for k in ('latency_us', 'latency_p50_us', 'latency_p90_us',
-                                   'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms')
-           if k in result},
+        **{
+            k: result[k]
+            for k in ('latency_us', 'latency_p50_us', 'latency_p90_us', 'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms') if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -234,13 +293,10 @@ if __name__ == "__main__":
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
     records, errors = [], []
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:
@@ -249,9 +305,8 @@ if __name__ == "__main__":
         except Exception as exc:
             print(f"DROPPED_UNIT\t{tc}\t{til}\t{exc!r}", file=sys.stderr)
             if args.json:
-                errors.append({"test_config": {"params": dict(tc)},
-                               "tiling_config": {"params": dict(til)},
-                               "error": str(exc)})
+                errors.append(
+                    {"test_config": {"params": dict(tc)}, "tiling_config": {"params": dict(til)}, "error": str(exc)})
             else:
                 print(f"FAILED: {exc}", file=sys.stderr)
             continue

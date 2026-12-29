@@ -31,22 +31,22 @@ MAX_REP_PASSES = 4
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 DTYPE = torch.float16
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
-SHAPE_PROVENANCE = ("self_chosen", "fixed MR 12shape subset; original tutorial driver declaration not independently fixed-ref verified")
+SHAPE_PROVENANCE = (
+    "self_chosen", "fixed MR 12shape subset; original tutorial driver declaration not independently fixed-ref verified")
 SHAPE_PROVENANCE_OVERRIDES = {}
 
 
 def get_test_configs() -> list:
     """保留Z4/H32、两head dim、三长度、两causal；不宣称完整上游driver复现。"""
-    return [
-        {"Z": 4, "H": 32, "N_CTX": n, "HEAD_DIM": d, "causal": causal}
-        for d in (64, 128)
-        for n in (1024, 4096, 16384)
-        for causal in (False, True)
-    ]
+    return [{"Z": 4, "H": 32, "N_CTX": n, "HEAD_DIM": d, "causal": causal}
+            for d in (64, 128)
+            for n in (1024, 4096, 16384)
+            for causal in (False, True)]
 
 
 def get_tiling_configs() -> list:
     """保留原sm90过滤、双WS和逐轴扩展，非法组合不提前过滤。"""
+
     def _keep(cfg):
         try:
             sm90 = (triton.runtime.driver.active.get_current_target().backend == "cuda"
@@ -58,22 +58,14 @@ def get_tiling_configs() -> list:
         return True
 
     grid = [
-        cfg
-        for bm in (64, 128)
-        for bn in (32, 64, 128)
-        for s in (2, 3, 4)
-        for w in (4, 8)
-        for ws in (False, True)
-        for cfg in ({"BLOCK_M": bm, "BLOCK_N": bn, "warp_specialize": ws,
-                     "num_warps": w, "num_stages": s},)
+        cfg for bm in (64, 128) for bn in (32, 64, 128) for s in (2, 3, 4) for w in (4, 8) for ws in (False, True)
+        for cfg in ({"BLOCK_M": bm, "BLOCK_N": bn, "warp_specialize": ws, "num_warps": w, "num_stages": s}, )
         if _keep(cfg)
     ]
     base = grid[0]
     seen = {tuple(sorted(c.items())) for c in grid}
-    for axis, values in (("BLOCK_M", (32, 256)),
-                         ("BLOCK_N", (16, 256)),
-                         ("num_warps", (2, 16)),
-                         ("num_stages", (1, 5))):
+    for axis, values in (("BLOCK_M", (32, 256)), ("BLOCK_N", (16, 256)), ("num_warps", (2, 16)), ("num_stages", (1,
+                                                                                                                 5))):
         for value in values:
             cfg = dict(base, **{axis: value})
             key = tuple(sorted(cfg.items()))
@@ -118,6 +110,7 @@ def timed_run(fn, warmup=25, rep=100, prewarm=5, min_runs=MIN_RUNS):
     """原do_bench一次补采替换首组；不是独立CI固定Event。"""
     import torch
     from triton.testing import do_bench
+
     def _sample(rep_ms):
         for _ in range(prewarm):
             fn()
@@ -129,6 +122,7 @@ def timed_run(fn, warmup=25, rep=100, prewarm=5, min_runs=MIN_RUNS):
         if not times_ms:
             raise RuntimeError("do_bench returned no samples")
         return times_ms
+
     rep_used = rep
     times_ms = _sample(rep_used)
     need = rep_for_min_runs(rep_used, times_ms, min_runs)
@@ -153,9 +147,8 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
 
 
@@ -167,14 +160,19 @@ def emit_record(fh, record):
 
 def bench(test_config: dict, tiling_config: dict) -> dict:
     """只测预分配上的forward launch，不包括host descriptor构造。"""
+
     def is_cuda():
         return triton.runtime.driver.active.get_current_target().backend == "cuda"
+
     def is_hopper():
         return is_cuda() and torch.cuda.get_device_capability()[0] == 9
+
     def is_blackwell():
         return is_cuda() and torch.cuda.get_device_capability()[0] == 10
+
     def supports_host_descriptor():
         return is_cuda() and torch.cuda.get_device_capability()[0] >= 9
+
     def alloc_fn(size: int, align: int, _):
         return torch.empty(size, dtype=torch.int8, device=DEVICE)
 
@@ -208,8 +206,14 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
 
     def run():
         _attn_fwd[grid](
-            sm_scale, M_tensor,
-            Z, H, desc_q, desc_k, desc_v, desc_o,
+            sm_scale,
+            M_tensor,
+            Z,
+            H,
+            desc_q,
+            desc_k,
+            desc_v,
+            desc_o,
             N_CTX=N_CTX,
             HEAD_DIM=HEAD_DIM,
             BLOCK_M=BM,
@@ -222,6 +226,7 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
             num_stages=tiling_config["num_stages"],
             **extra_kern_args,
         )
+
     stats = timed_run(run, warmup=25, rep=100)
     ms = stats['latency_p50_us'] / 1000.0
     flops = 2.0 * 2 * Z * H * N_CTX * N_CTX * HEAD_DIM
@@ -234,8 +239,7 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
 def make_record(test_config: dict, tiling_config: dict, result: dict) -> dict:
     """原扁平统计；局部low_sample不输出。"""
     tc_name = (f"Z{test_config['Z']}_H{test_config['H']}_T{test_config['N_CTX']}"
-               f"_D{test_config['HEAD_DIM']}_"
-               + ("causal" if test_config["causal"] else "noncausal"))
+               f"_D{test_config['HEAD_DIM']}_" + ("causal" if test_config["causal"] else "noncausal"))
     til_name = (f"BM{tiling_config['BLOCK_M']}_BN{tiling_config['BLOCK_N']}"
                 f"_WS{'T' if tiling_config['warp_specialize'] else 'F'}"
                 f"_w{tiling_config['num_warps']}_s{tiling_config['num_stages']}")
@@ -254,9 +258,10 @@ def make_record(test_config: dict, tiling_config: dict, result: dict) -> dict:
             "source": "default",
         },
         "tflops": result["tflops"],
-        **{k: result[k] for k in ('latency_us', 'latency_p50_us', 'latency_p90_us',
-                                  'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms')
-           if k in result},
+        **{
+            k: result[k]
+            for k in ('latency_us', 'latency_p50_us', 'latency_p90_us', 'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms') if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -272,12 +277,9 @@ def main():
     parser.add_argument('--begin', type=int, default=None)
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
     records = []
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

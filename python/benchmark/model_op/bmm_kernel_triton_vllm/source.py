@@ -24,16 +24,15 @@ import torch
 import triton
 import triton.language as tl
 
-
 # ---------------------------------------------------------------------------
 # Default FP16 tile size — may be overridden based on shared memory capacity
 # ---------------------------------------------------------------------------
 _fp16_block_size_n = 256
 
-
 # ---------------------------------------------------------------------------
 # Triton JIT kernel
 # ---------------------------------------------------------------------------
+
 
 @triton.jit
 def bmm_kernel(
@@ -109,12 +108,8 @@ def bmm_kernel(
         else:
             offs_k = ki * BLOCK_SIZE_K + tl.arange(0, BLOCK_SIZE_K)
 
-        a_ptrs = a_batch_ptr + (
-            offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak
-        )
-        b_ptrs = b_batch_ptr + (
-            offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn
-        )
+        a_ptrs = a_batch_ptr + (offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak)
+        b_ptrs = b_batch_ptr + (offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn)
 
         k_valid = offs_k_mask < (K - ki * BLOCK_SIZE_K)
         a_mask = mask_m[:, None] & k_valid[None, :]
@@ -140,8 +135,12 @@ def bmm_kernel(
 # Python launcher wrapper
 # ---------------------------------------------------------------------------
 
+
 def bmm_batch_invariant(
-    a: torch.Tensor, b: torch.Tensor, *, out: torch.Tensor | None = None,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    *,
+    out: torch.Tensor | None = None,
     BLOCK_SIZE_M: int | None = None,
     BLOCK_SIZE_N: int | None = None,
     BLOCK_SIZE_K: int | None = None,
@@ -162,17 +161,11 @@ def bmm_batch_invariant(
         (B, M, N) result tensor.
     """
     if not (a.ndim == 3 and b.ndim == 3):
-        raise ValueError(
-            f"bmm expects 3D tensors, got shapes {a.shape} and {b.shape}"
-        )
+        raise ValueError(f"bmm expects 3D tensors, got shapes {a.shape} and {b.shape}")
     if a.shape[0] != b.shape[0]:
-        raise ValueError(
-            f"Batch dims must match, got {a.shape[0]} and {b.shape[0]}."
-        )
+        raise ValueError(f"Batch dims must match, got {a.shape[0]} and {b.shape[0]}.")
     if a.shape[2] != b.shape[1]:
-        raise ValueError(
-            f"Incompatible inner dims: {a.shape} and {b.shape}."
-        )
+        raise ValueError(f"Incompatible inner dims: {a.shape} and {b.shape}.")
     if a.dtype != b.dtype:
         raise ValueError(f"Incompatible dtypes: {a.dtype} and {b.dtype}.")
 

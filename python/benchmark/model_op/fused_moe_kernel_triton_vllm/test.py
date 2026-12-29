@@ -17,6 +17,7 @@ import pytest
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import fused_moe
 
@@ -72,12 +73,8 @@ def test_fused_moe_correctness(num_tokens, hidden_dim, intermediate_dim, num_exp
     torch.manual_seed(42)
     device = "cuda"
 
-    hidden_states = torch.randn(
-        num_tokens, hidden_dim, dtype=torch.float16, device=device
-    )
-    expert_weights = torch.randn(
-        num_experts, intermediate_dim, hidden_dim, dtype=torch.float16, device=device
-    ) * 0.01
+    hidden_states = torch.randn(num_tokens, hidden_dim, dtype=torch.float16, device=device)
+    expert_weights = torch.randn(num_experts, intermediate_dim, hidden_dim, dtype=torch.float16, device=device) * 0.01
 
     # 随机归一化权重；randint 的默认整数 ID 可含重复专家，不是 bench 的 topk 构造。
     topk_weights = torch.rand(num_tokens, top_k, dtype=torch.float16, device=device)
@@ -85,12 +82,18 @@ def test_fused_moe_correctness(num_tokens, hidden_dim, intermediate_dim, num_exp
     topk_ids = torch.randint(0, num_experts, (num_tokens, top_k), device=device)
 
     triton_output = fused_moe(
-        hidden_states, expert_weights, topk_weights, topk_ids,
+        hidden_states,
+        expert_weights,
+        topk_weights,
+        topk_ids,
         mul_routed_weight=True,
     )
 
     ref_output = fused_moe_reference(
-        hidden_states, expert_weights, topk_weights, topk_ids,
+        hidden_states,
+        expert_weights,
+        topk_weights,
+        topk_ids,
         mul_routed_weight=True,
     )
 
@@ -109,23 +112,25 @@ def test_fused_moe_no_routing_weight(num_tokens, hidden_dim, intermediate_dim, n
     torch.manual_seed(123)
     device = "cuda"
 
-    hidden_states = torch.randn(
-        num_tokens, hidden_dim, dtype=torch.float16, device=device
-    )
-    expert_weights = torch.randn(
-        num_experts, intermediate_dim, hidden_dim, dtype=torch.float16, device=device
-    ) * 0.01
+    hidden_states = torch.randn(num_tokens, hidden_dim, dtype=torch.float16, device=device)
+    expert_weights = torch.randn(num_experts, intermediate_dim, hidden_dim, dtype=torch.float16, device=device) * 0.01
 
     topk_weights = torch.ones(num_tokens, top_k, dtype=torch.float16, device=device)
     topk_ids = torch.randint(0, num_experts, (num_tokens, top_k), device=device)
 
     triton_output = fused_moe(
-        hidden_states, expert_weights, topk_weights, topk_ids,
+        hidden_states,
+        expert_weights,
+        topk_weights,
+        topk_ids,
         mul_routed_weight=False,
     )
 
     ref_output = fused_moe_reference(
-        hidden_states, expert_weights, topk_weights, topk_ids,
+        hidden_states,
+        expert_weights,
+        topk_weights,
+        topk_ids,
         mul_routed_weight=False,
     )
 

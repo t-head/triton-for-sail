@@ -48,8 +48,9 @@ def installed_identity(control, identity, request, side):
         require(path.is_relative_to(venv), "image_or_other_side_triton")
     require(distribution.files is not None, "distribution_files_missing")
     listed = {str(path) for path in distribution.files}
-    require(str(module_file.relative_to(root)) in listed and str(extension_file.relative_to(root)) in listed,
-            "import_not_in_distribution")
+    require(
+        str(module_file.relative_to(root)) in listed and str(extension_file.relative_to(root)) in listed,
+        "import_not_in_distribution")
     # wheel 与已安装 Triton 的源码/扩展逐项对应，拒绝仅匹配包名的镜像安装。
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
@@ -65,8 +66,9 @@ def installed_identity(control, identity, request, side):
             require(info.file_size <= 512 * 1024 * 1024 and total <= 1024 * 1024 * 1024, "wheel_expansion_limit")
             path = root / name
             data = control.bounded_read(path.parent, path.name, 512 * 1024 * 1024)
-            require(hashlib.sha256(data).digest() == hashlib.sha256(archive.read(name)).digest(),
-                    "installed_wheel_file_mismatch")
+            require(
+                hashlib.sha256(data).digest() == hashlib.sha256(archive.read(name)).digest(),
+                "installed_wheel_file_mismatch")
     require(platform.python_version_tuple()[:2] == ("3", "12"), "python_version")
     require(torch.__version__.split("+")[0].split(".")[:2] == ["2", "13"], "torch_version")
     require(torch.cuda.is_available() and torch.cuda.device_count() == 1, "one_visible_device_required")
@@ -78,15 +80,15 @@ def installed_identity(control, identity, request, side):
     require(uuid is not None and bool(str(uuid)), "device_uuid_unavailable_pilot_required")
     fingerprint = control.digest(str(uuid).encode())
     extension_data = control.bounded_read(extension_file.parent, extension_file.name, 512 * 1024 * 1024)
-    provenance = {"source_sha": source_sha, "control_sha": request["control_sha"],
-                  "suite_sha256": request["suite_sha256"], "manifest_sha256": request["manifest_sha256"],
-                  "image": request["image"], "board": request["board"], "python": platform.python_version(),
-                  "torch": torch.__version__, "sdk": "2.2.0", "sdk_source": "deployment_verified_image_contract",
-                  "event_backend": "torch.cuda", "device_index": 0,
-                  "device_fingerprint": fingerprint, "wheel_sha256": identity["wheel_sha256"],
-                  "extension_sha256": control.digest(extension_data),
-                  "source_archive_sha256": identity["source_archive_sha256"], "triton_file": str(module_file),
-                  "extension_file": str(extension_file), "distribution_root": str(root) + "/"}
+    provenance = {
+        "source_sha": source_sha, "control_sha": request["control_sha"], "suite_sha256": request["suite_sha256"],
+        "manifest_sha256": request["manifest_sha256"], "image": request["image"], "board": request["board"], "python":
+        platform.python_version(), "torch": torch.__version__, "sdk": "2.2.0", "sdk_source":
+        "deployment_verified_image_contract", "event_backend": "torch.cuda", "device_index": 0, "device_fingerprint":
+        fingerprint, "wheel_sha256": identity["wheel_sha256"], "extension_sha256": control.digest(extension_data),
+        "source_archive_sha256": identity["source_archive_sha256"], "triton_file": str(module_file), "extension_file":
+        str(extension_file), "distribution_root": str(root) + "/"
+    }
     return torch, device, provenance
 
 
@@ -120,8 +122,7 @@ def torch_event_samples(torch, unit, timing, *, attempt=1):
     samples = []
     measured_ms = 0.0
     wall_start = time.monotonic()
-    while ((measured_ms < timing["rep_ms"] or len(samples) < minimum_samples)
-           and len(samples) < timing["max_samples"]):
+    while ((measured_ms < timing["rep_ms"] or len(samples) < minimum_samples) and len(samples) < timing["max_samples"]):
         value = sample()
         # 不过滤、不舍入、不挑最佳，异常样本保留并由 schema 拒绝。
         samples.append(value)
@@ -152,8 +153,9 @@ def main():
         suite = Path(args.suite)
         control.check_staged_suite(suite.parent, request)
         manifest = control.load_json(suite / "ci_manifest.json")
-        control.require(control.canonical(manifest) == control.canonical(
-            {"schema_version": 1, "cases": control.DEFAULT_CASES, "timing": control.TIMING, "default_only": True}),
+        control.require(
+            control.canonical(manifest) == control.canonical(
+                {"schema_version": 1, "cases": control.DEFAULT_CASES, "timing": control.TIMING, "default_only": True}),
             "manifest_protocol_changed")
         control.require(args.instance in control.INSTANCES, "instance_not_accepted_for_ci")
         identity = control.load_json(args.identity)
@@ -168,12 +170,13 @@ def main():
         for attempt in range(1, control.TIMING["max_attempts"] + 1):
             samples = torch_event_samples(torch, unit, control.TIMING, attempt=attempt)
             stats = control.sample_stats(samples)
-            record = {"schema_version": 1, "request_id": request["request_id"], "instance": args.instance,
-                      "dtype": case["dtype"], "test": case["test"], "tiling": case["tiling"],
-                      "side": args.side, "round": args.round, "attempt": attempt, "correctness": "passed",
-                      "status": "ok" if len(samples) >= control.TIMING["min_samples"] else "insufficient_samples",
-                      "scope": case["scope"], "timing": control.TIMING, "raw_samples_us": samples,
-                      **stats, "provenance": provenance}
+            record = {
+                "schema_version": 1, "request_id": request["request_id"], "instance": args.instance, "dtype":
+                case["dtype"], "test": case["test"], "tiling": case["tiling"], "side": args.side, "round": args.round,
+                "attempt": attempt, "correctness": "passed", "status":
+                "ok" if len(samples) >= control.TIMING["min_samples"] else "insufficient_samples", "scope":
+                case["scope"], "timing": control.TIMING, "raw_samples_us": samples, **stats, "provenance": provenance
+            }
             control.validate_record(record, request, (args.instance, args.side, args.round), attempt)
             records.append(record)
             control.atomic_bytes(output, b"".join(control.canonical(item) + b"\n" for item in records))

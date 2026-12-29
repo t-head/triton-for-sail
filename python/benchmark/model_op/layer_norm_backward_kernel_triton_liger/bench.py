@@ -147,9 +147,8 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
 
 
@@ -181,12 +180,13 @@ def bench(tc, til):
 def make_record(test_config, tiling_config, result):
     tier, ref = SHAPE_PROVENANCE
     return {
-        "test_config": {"params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"params": dict(test_config), "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                   "latency_std_us", "n_runs", "warmup_ms", "rep_ms")
-           if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DATA_TYPE,
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -203,12 +203,9 @@ def main():
     parser.add_argument("--end", type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     try:

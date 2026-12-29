@@ -13,6 +13,7 @@
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 import pytest
 import torch
@@ -62,11 +63,17 @@ def test_fused_recurrent(B, T, H, HV, K, V, dtype):
     h0_flat = torch.zeros(B * T, HV, V, K, device=device, dtype=torch.float32)
     for b_idx in range(B):
         h0_flat[b_idx * T] = h0_seq[b_idx]
-    scale = K ** -0.5
+    scale = K**-0.5
 
     o, _ = fused_recurrent_gated_delta_rule(
-        q, k_t, v_t, g, beta_t, scale=scale,
-        initial_state=h0_flat.clone(), inplace_final_state=False,
+        q,
+        k_t,
+        v_t,
+        g,
+        beta_t,
+        scale=scale,
+        initial_state=h0_flat.clone(),
+        inplace_final_state=False,
     )
     o_ref = reference_recurrent(q, k_t, v_t, g, beta_t, scale, h0_seq)
     torch.testing.assert_close(o.float(), o_ref.float(), rtol=2e-2, atol=2e-2)

@@ -48,18 +48,13 @@ DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp3
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
 # 只对照 shape 参数，不声明完整公开输入、dispatch、计时或历史提取 SHA 一致。
-SHAPE_PROVENANCE = (
-    "upstream_bench",
-    "fla-org/flash-linear-attention @ 15bab370c7bf372feee445a81dc30f9ca7454786: "
-    "benchmarks/ops/registry.py 的 _nsa_shapes 参数参考，K=V=D；本地 bf16、seed=0、输入乘0.3，直接 launch"
-)
+SHAPE_PROVENANCE = ("upstream_bench", "fla-org/flash-linear-attention @ 15bab370c7bf372feee445a81dc30f9ca7454786: "
+                    "benchmarks/ops/registry.py 的 _nsa_shapes 参数参考，K=V=D；本地 bf16、seed=0、输入乘0.3，直接 launch")
 SHAPE_PROVENANCE_OVERRIDES = {
-    tuple(sorted({"B": 4, "H": 2, "HQ": 32, "K": 64, "V": 64, "S": 16, "T": 2048, "BS": 32}.items())): (
-        "upstream_test",
-        "fla-org/flash-linear-attention @ 15bab370c7bf372feee445a81dc30f9ca7454786: "
-        "tests/ops/test_nsa.py 的 test_parallel shape 参数 (4,2048,2,32,64,16,32)，K=V=D；"
-        "公开该项为 fp16、scale=0.1、seed=42，本地为 bf16、scale=K**-0.5、seed=0、输入乘0.3，不是完整复现"
-    ),
+    tuple(sorted({"B": 4, "H": 2, "HQ": 32, "K": 64, "V": 64, "S": 16, "T": 2048, "BS": 32}.items())):
+    ("upstream_test", "fla-org/flash-linear-attention @ 15bab370c7bf372feee445a81dc30f9ca7454786: "
+     "tests/ops/test_nsa.py 的 test_parallel shape 参数 (4,2048,2,32,64,16,32)，K=V=D；"
+     "公开该项为 fp16、scale=0.1、seed=42，本地为 bf16、scale=K**-0.5、seed=0、输入乘0.3，不是完整复现"),
 }
 
 
@@ -79,11 +74,10 @@ def get_test_configs():
 def get_tiling_configs():
     """60 项 cross product 加4项 anchor 扩展；不是全部公开默认 dispatch。"""
     up_bv, up_w, up_s = (16, 32, 64, 128, 256), (1, 2, 4, 8), (1, 2, 3)
-    cfgs = [{"BV": bv, "num_warps": w, "num_stages": s}
-            for bv in up_bv for w in up_w for s in up_s]
+    cfgs = [{"BV": bv, "num_warps": w, "num_stages": s} for bv in up_bv for w in up_w for s in up_s]
     seen = {tuple(sorted(c.items())) for c in cfgs}
     anchor = {"BV": 128, "num_warps": 4, "num_stages": 2}
-    for axis, values in (("BV", (8, 512)), ("num_warps", (16,)), ("num_stages", (4,))):
+    for axis, values in (("BV", (8, 512)), ("num_warps", (16, )), ("num_stages", (4, ))):
         for v in values:
             cand = dict(anchor)
             cand[axis] = v
@@ -168,27 +162,26 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """逐条写入 JSONL 并 flush；保留原行为。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
 
 
-
 def bench(test_config, tiling_config):
     """闭包外构造输入/选块/输出，闭包内直接 launch 一次。"""
     B, H, HQ = test_config["B"], test_config["H"], test_config["HQ"]
-    K, V, S, T, BS = (test_config["K"], test_config["V"], test_config["S"],
-                      test_config["T"], test_config["BS"])
+    K, V, S, T, BS = (test_config["K"], test_config["V"], test_config["S"], test_config["T"], test_config["BS"])
     BV = tiling_config["BV"]
     num_warps, num_stages = tiling_config["num_warps"], tiling_config["num_stages"]
     G = HQ // H
-    scale = K ** -0.5
-    BK = min(256, triton.next_power_of_2(K))   # 固定 MR 策略，不执行公开设备 cap 分支。
+    scale = K**-0.5
+    BK = min(256, triton.next_power_of_2(K))  # 固定 MR 策略，不执行公开设备 cap 分支。
     NV = triton.cdiv(V, BV)
 
     torch.manual_seed(0)
@@ -198,24 +191,20 @@ def bench(test_config, tiling_config):
 
     # 复用 FLA registry 的 causal random top-S，-1 填充后排序；原整数/连续化行为保留。
     NB = triton.cdiv(T, BS)
-    valid = (torch.arange(NB, device=DEVICE)[None, None, None, :]
-             <= (torch.arange(T, device=DEVICE) // BS)[None, :, None, None])
+    valid = (torch.arange(NB, device=DEVICE)[None, None, None, :] <= (torch.arange(T, device=DEVICE) // BS)[None, :,
+                                                                                                            None, None])
     scores = torch.rand(B, T, H, NB, device=DEVICE).masked_fill(~valid, float("-inf"))
     topv, topi = scores.topk(min(S, NB), dim=-1)
-    block_indices = (topi.masked_fill(topv == float("-inf"), -1)
-                     .sort(-1)[0].to(torch.long).contiguous())
+    block_indices = (topi.masked_fill(topv == float("-inf"), -1).sort(-1)[0].to(torch.long).contiguous())
     S_eff = block_indices.shape[-1]
     o = torch.zeros(B, T, HQ, V, device=DEVICE, dtype=DTYPE)
     lse = torch.zeros(B, T, HQ, device=DEVICE, dtype=torch.float32)
     grid = (T, NV, B * H)
 
     def run():
-        parallel_nsa_fwd_kernel[grid](
-            q, k, v, o, lse, scale, block_indices, S_eff,
-            None, None, None, T, T,
-            H=H, HQ=HQ, G=G, K=K, V=V, S=S_eff, BS=BS, BK=BK, BV=BV,
-            IS_VARLEN=False, USE_BLOCK_COUNTS=False,
-            num_warps=num_warps, num_stages=num_stages)
+        parallel_nsa_fwd_kernel[grid](q, k, v, o, lse, scale, block_indices, S_eff, None, None, None, T, T, H=H, HQ=HQ,
+                                      G=G, K=K, V=V, S=S_eff, BS=BS, BK=BK, BV=BV, IS_VARLEN=False,
+                                      USE_BLOCK_COUNTS=False, num_warps=num_warps, num_stages=num_stages)
 
     return timed_run(run)
 
@@ -224,12 +213,13 @@ def make_record(test_config, tiling_config, result):
     """分片和非分片路径共用记录构造，保留原字段及 metadata。"""
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tuple(sorted(test_config.items())), SHAPE_PROVENANCE)
     return {
-        "test_config": {"params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"params": dict(test_config), "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms", "rep_ms")
-           if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -246,12 +236,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

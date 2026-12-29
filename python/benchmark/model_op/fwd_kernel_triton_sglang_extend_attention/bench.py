@@ -33,7 +33,7 @@ import torch
 import triton
 
 sys.path.insert(0, os.path.dirname(__file__))
-from source import extend_attention_fwd   # noqa: E402
+from source import extend_attention_fwd  # noqa: E402
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
@@ -50,23 +50,22 @@ MAX_REP_PASSES = 4
 DTYPE = torch.bfloat16
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 
-SHAPE_PROVENANCE = ("upstream_bench", (
-    "upstream_bench: sglang's own benchmark/kernels/sliding_window_attention_triton/"
-    "bench_triton_swa_kernel.py drives this exact entry point (imports extend_attention_fwd at "
-    ":8, calls it at :178). Its Benchmark args pin B=32, H_Q=64, H_KV=8, D=128 (GQA 8:1), bf16, "
-    "warmup 25 / rep 100 (:228-238), and it sweeps N_CTX over [1024, 2048, 4096, 8192] (:211). "
-    "_build_batch draws both b_seq_len_prefix and b_seq_len_extend per request from "
-    "[1, N_CTX/2) (:88-92), so the representative steady-state point is prefix = extend = "
-    "N_CTX/4. sglang is checked out at 3306233 (source.py header), so this is first-hand. The "
-    "rows: ext=512/pref=512 (N_CTX=2048), ext=2048/pref=2048 (N_CTX=8192); ext=512/pref=0 keeps "
-    "the pure-extend regime the kernel also serves (the upstream draw includes short prefixes); "
-    "and D=64 with ext=pref=1024 covers the head_dim-64 layout that sglang's second driver, "
-    "benchmark/bench_attention_sink/bench_attention_sink_triton.py:11-14,135-139 (H_Q=64, "
-    "H_KV=8, D=64), exercises. REVERSAL CHECK: B=32 concurrent prefill requests, 64 query heads "
-    "over 8 KV heads (GQA 8:1) at head_dim 128, is a Llama-3-8B class prefill chunk; the "
-    "prefix/extend split is exactly how a chunked-prefill step appends new tokens to a cached "
-    "context"
-))
+SHAPE_PROVENANCE = ("upstream_bench",
+                    ("upstream_bench: sglang's own benchmark/kernels/sliding_window_attention_triton/"
+                     "bench_triton_swa_kernel.py drives this exact entry point (imports extend_attention_fwd at "
+                     ":8, calls it at :178). Its Benchmark args pin B=32, H_Q=64, H_KV=8, D=128 (GQA 8:1), bf16, "
+                     "warmup 25 / rep 100 (:228-238), and it sweeps N_CTX over [1024, 2048, 4096, 8192] (:211). "
+                     "_build_batch draws both b_seq_len_prefix and b_seq_len_extend per request from "
+                     "[1, N_CTX/2) (:88-92), so the representative steady-state point is prefix = extend = "
+                     "N_CTX/4. sglang is checked out at 3306233 (source.py header), so this is first-hand. The "
+                     "rows: ext=512/pref=512 (N_CTX=2048), ext=2048/pref=2048 (N_CTX=8192); ext=512/pref=0 keeps "
+                     "the pure-extend regime the kernel also serves (the upstream draw includes short prefixes); "
+                     "and D=64 with ext=pref=1024 covers the head_dim-64 layout that sglang's second driver, "
+                     "benchmark/bench_attention_sink/bench_attention_sink_triton.py:11-14,135-139 (H_Q=64, "
+                     "H_KV=8, D=64), exercises. REVERSAL CHECK: B=32 concurrent prefill requests, 64 query heads "
+                     "over 8 KV heads (GQA 8:1) at head_dim 128, is a Llama-3-8B class prefill chunk; the "
+                     "prefix/extend split is exactly how a chunked-prefill step appends new tokens to a cached "
+                     "context"))
 SHAPE_PROVENANCE_OVERRIDES = {}
 
 # TILING AXES (B13) -- one axis per line. The wrapper has no @triton.autotune; upstream's value
@@ -92,12 +91,10 @@ def get_test_configs():
 def get_tiling_configs():
     """B13: BLOCK_M/BLOCK_N around the ladder's SM90 (128, 64) point, num_warps across its
     4/8 split; num_stages pinned at upstream's 1 (see TILING AXES). 2 x 2 x 2 = 8 cells."""
-    return [
-        {"BLOCK_M": bm, "BLOCK_N": bn, "num_warps": w, "num_stages": 1}
-        for bm in (64, 128)
-        for bn in (64, 128)
-        for w in (4, 8)
-    ]
+    return [{"BLOCK_M": bm, "BLOCK_N": bn, "num_warps": w, "num_stages": 1}
+            for bm in (64, 128)
+            for bn in (64, 128)
+            for w in (4, 8)]
 
 
 # 保留固定 MR 的公共计时与切片函数；不用于独立 CI 验收。
@@ -185,15 +182,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """追加一条 JSONL 记录并 flush。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config, tiling_config):
@@ -207,10 +204,10 @@ def bench(test_config, tiling_config):
     total_ext, total_pref = B * ext, B * pref
 
     torch.manual_seed(0)
-    kv_indptr = (torch.arange(0, (B + 1) * pref, pref, device=DEVICE, dtype=torch.int32)
-                 if pref > 0 else torch.zeros(B + 1, device=DEVICE, dtype=torch.int32))
-    kv_indices = (torch.arange(total_pref, device=DEVICE, dtype=torch.int64)
-                  if pref > 0 else torch.empty(0, device=DEVICE, dtype=torch.int64))
+    kv_indptr = (torch.arange(0, (B + 1) * pref, pref, device=DEVICE, dtype=torch.int32) if pref > 0 else torch.zeros(
+        B + 1, device=DEVICE, dtype=torch.int32))
+    kv_indices = (torch.arange(total_pref, device=DEVICE, dtype=torch.int64) if pref > 0 else torch.empty(
+        0, device=DEVICE, dtype=torch.int64))
     q_e = torch.randn(total_ext, HQ, D, device=DEVICE, dtype=DTYPE)
     k_e = torch.randn(total_ext, HKV, D, device=DEVICE, dtype=DTYPE)
     v_e = torch.randn(total_ext, HKV, D, device=DEVICE, dtype=DTYPE)
@@ -218,14 +215,26 @@ def bench(test_config, tiling_config):
     k_buf = torch.randn(max(total_pref, 1), HKV, D, device=DEVICE, dtype=DTYPE)
     v_buf = torch.randn(max(total_pref, 1), HKV, D, device=DEVICE, dtype=DTYPE)
     qo_indptr = torch.arange(0, (B + 1) * ext, ext, device=DEVICE, dtype=torch.int32)
-    sm_scale = 1.0 / (D ** 0.5)
+    sm_scale = 1.0 / (D**0.5)
 
     def run():
         extend_attention_fwd(
-            q_e, k_e, v_e, o_e, k_buf, v_buf,
-            qo_indptr, kv_indptr, kv_indices,
-            custom_mask=None, is_causal=True, mask_indptr=None,
-            max_len_extend=ext, k_scale=1.0, v_scale=1.0, sm_scale=sm_scale,
+            q_e,
+            k_e,
+            v_e,
+            o_e,
+            k_buf,
+            v_buf,
+            qo_indptr,
+            kv_indptr,
+            kv_indices,
+            custom_mask=None,
+            is_causal=True,
+            mask_indptr=None,
+            max_len_extend=ext,
+            k_scale=1.0,
+            v_scale=1.0,
+            sm_scale=sm_scale,
             BLOCK_M_OVERRIDE=tiling_config["BLOCK_M"],
             BLOCK_N_OVERRIDE=tiling_config["BLOCK_N"],
             num_warps=tiling_config["num_warps"],
@@ -238,12 +247,13 @@ def bench(test_config, tiling_config):
 def make_record(test_config, tiling_config, result):
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tuple(sorted(test_config.items())), SHAPE_PROVENANCE)
     return {
-        "test_config": {"params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"params": dict(test_config), "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms", "rep_ms")
-           if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -260,12 +270,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

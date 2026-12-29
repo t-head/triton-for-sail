@@ -201,7 +201,7 @@ def rope_apply(q, k, cos, sin, backward_pass=False, num_warps=None, num_stages=N
     if num_stages is not None:
         launch_kwargs["num_stages"] = num_stages
 
-    _triton_rope[(n_row,)](
+    _triton_rope[(n_row, )](
         q,
         q.stride(1),
         k,
@@ -232,7 +232,7 @@ def build_cos_sin(seq_len, head_dim, device, dtype, base=10000.0, batch_size=1):
     Both halves of the last dim carry the same d/2 frequencies (HF duplicates them);
     the kernel only ever reads the left half.
     """
-    inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2, device=device, dtype=torch.float32) / head_dim))
+    inv_freq = 1.0 / (base**(torch.arange(0, head_dim, 2, device=device, dtype=torch.float32) / head_dim))
     positions = torch.arange(seq_len, device=device, dtype=torch.float32)
     freqs = torch.outer(positions, inv_freq)
     emb = torch.cat((freqs, freqs), dim=-1)

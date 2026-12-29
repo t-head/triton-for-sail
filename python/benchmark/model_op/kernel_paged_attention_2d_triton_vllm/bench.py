@@ -25,18 +25,16 @@ import torch
 import triton
 
 sys.path.insert(0, os.path.dirname(__file__))
-from source import paged_decode_attention   # noqa: E402
+from source import paged_decode_attention  # noqa: E402
 
 TARGET_KERNEL = "kernel_paged_attention_2d"
 ENTRYPOINT = "paged_decode_attention"
-TRIGGER = (
-    "完整 paged_decode_attention decode-only wrapper，含参数/stride/grid 准备、"
-    "block_table.to(int32) 和一次 grid=(num_seqs,num_kv_heads) launch；"
-    "本例表已为 int32，所有输入和 output 预分配在闭包外。"
-    "USE_ALIBI_SLOPES=False、USE_SINKS=False、SLIDING_WINDOW=0、"
-    "filter_by_query_len=False、USE_FP8=False（输出缩放分支）；"
-    "KV cache 为 fp16，也不进入 FP8 KV 反量化；不是完整 serving 或模型端到端性能。"
-)
+TRIGGER = ("完整 paged_decode_attention decode-only wrapper，含参数/stride/grid 准备、"
+           "block_table.to(int32) 和一次 grid=(num_seqs,num_kv_heads) launch；"
+           "本例表已为 int32，所有输入和 output 预分配在闭包外。"
+           "USE_ALIBI_SLOPES=False、USE_SINKS=False、SLIDING_WINDOW=0、"
+           "filter_by_query_len=False、USE_FP8=False（输出缩放分支）；"
+           "KV cache 为 fp16，也不进入 FP8 KV 反量化；不是完整 serving 或模型端到端性能。")
 LAUNCHED_KERNELS = [TARGET_KERNEL]
 
 BENCH_SHARD_SIZE = 0
@@ -49,40 +47,30 @@ DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp3
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
 # 保留 self_chosen；没有将本地合成输入升级为经证实的生产模型或上游 benchmark 配置。
-SHAPE_PROVENANCE = ("self_chosen", (
-    "固定 MR 的四组合成 decode 输入：GQA 32/8 D128 和 MHA 32/32 D64，"
-    "page_size=16/32；仅两个2的幂 page 分支，不覆盖非2的幂物理块。"
-    "公开 source 对照为 vllm-project/vllm@51a99565c398c8320de8131e07731c75c52eb87c: "
-    "vllm/v1/attention/ops/chunked_prefill_paged_decode.py；"
-    "该 source 不能单独证明生产模型或全仓 benchmark 归属。"
-    "本地 seq_len 均可被256整除，表和物理 cache 另留一最大 tile 的容量；"
-    "这不是任意尾部、映射或调度均安全的证明。"
-))
+SHAPE_PROVENANCE = ("self_chosen", ("固定 MR 的四组合成 decode 输入：GQA 32/8 D128 和 MHA 32/32 D64，"
+                                    "page_size=16/32；仅两个2的幂 page 分支，不覆盖非2的幂物理块。"
+                                    "公开 source 对照为 vllm-project/vllm@51a99565c398c8320de8131e07731c75c52eb87c: "
+                                    "vllm/v1/attention/ops/chunked_prefill_paged_decode.py；"
+                                    "该 source 不能单独证明生产模型或全仓 benchmark 归属。"
+                                    "本地 seq_len 均可被256整除，表和物理 cache 另留一最大 tile 的容量；"
+                                    "这不是任意尾部、映射或调度均安全的证明。"))
 SHAPE_PROVENANCE_OVERRIDES = {}
 
 
 # batch/seq_len 是 workload；两类 head 配置形成不同 constexpr，page_size=16/32。
 def get_test_configs():
     return [
-        {"batch": 16, "seq_len": 512, "head_dim": 128,
-         "num_heads": 32, "num_kv_heads": 8, "page_size": 16},
-        {"batch": 16, "seq_len": 4096, "head_dim": 128,
-         "num_heads": 32, "num_kv_heads": 8, "page_size": 16},
-        {"batch": 128, "seq_len": 4096, "head_dim": 128,
-         "num_heads": 32, "num_kv_heads": 8, "page_size": 16},
-        {"batch": 32, "seq_len": 2048, "head_dim": 64,
-         "num_heads": 32, "num_kv_heads": 32, "page_size": 32},
+        {"batch": 16, "seq_len": 512, "head_dim": 128, "num_heads": 32, "num_kv_heads": 8, "page_size": 16},
+        {"batch": 16, "seq_len": 4096, "head_dim": 128, "num_heads": 32, "num_kv_heads": 8, "page_size": 16},
+        {"batch": 128, "seq_len": 4096, "head_dim": 128, "num_heads": 32, "num_kv_heads": 8, "page_size": 16},
+        {"batch": 32, "seq_len": 2048, "head_dim": 64, "num_heads": 32, "num_kv_heads": 32, "page_size": 32},
     ]
 
 
 # BLOCK_SIZE 是 MR override 的逻辑 tile，256 超出公开 wrapper 的128 cap；
 # 保留原 warps=1/2/4/8/16/32，不保证所有组合合法；num_stages 未传入或扫描。
 def get_tiling_configs():
-    return [
-        {"BLOCK_SIZE": bs, "num_warps": w}
-        for bs in (16, 32, 64, 128, 256)
-        for w in (1, 2, 4, 8, 16, 32)
-    ]
+    return [{"BLOCK_SIZE": bs, "num_warps": w} for bs in (16, 32, 64, 128, 256) for w in (1, 2, 4, 8, 16, 32)]
 
 
 def _timing_stats(all_ms, warmup_ms, rep_ms):
@@ -157,15 +145,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """逐条写入 JSONL 并 flush。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def make_inputs(test_config):
@@ -177,25 +165,23 @@ def make_inputs(test_config):
     num_kv_heads = test_config["num_kv_heads"]
     page_size = test_config["page_size"]
 
-    x = 16 // (torch.finfo(DTYPE).bits // 8)      # K-cache 向量宽度，本例 fp16 为8
+    x = 16 // (torch.finfo(DTYPE).bits // 8)  # K-cache 向量宽度，本例 fp16 为8
     pages_per_seq = triton.cdiv(seq_len, page_size)
     table_cols = pages_per_seq + triton.cdiv(256, page_size)
     total_pages = num_seqs * table_cols
 
     torch.manual_seed(0)
-    key_cache = torch.randn(total_pages, num_kv_heads, head_size // x, page_size, x,
-                            device=DEVICE, dtype=DTYPE)
-    value_cache = torch.randn(total_pages, num_kv_heads, head_size, page_size,
-                              device=DEVICE, dtype=DTYPE)
-    block_table = torch.arange(total_pages, device=DEVICE,
-                               dtype=torch.int32).view(num_seqs, table_cols)
+    key_cache = torch.randn(total_pages, num_kv_heads, head_size // x, page_size, x, device=DEVICE, dtype=DTYPE)
+    value_cache = torch.randn(total_pages, num_kv_heads, head_size, page_size, device=DEVICE, dtype=DTYPE)
+    block_table = torch.arange(total_pages, device=DEVICE, dtype=torch.int32).view(num_seqs, table_cols)
     query = torch.randn(num_seqs, num_query_heads, head_size, device=DEVICE, dtype=DTYPE)
-    seq_lens = torch.full((num_seqs,), seq_len, device=DEVICE, dtype=torch.int32)
+    seq_lens = torch.full((num_seqs, ), seq_len, device=DEVICE, dtype=torch.int32)
     output = torch.empty(num_seqs, num_query_heads, head_size, device=DEVICE, dtype=DTYPE)
-    sm_scale = 1.0 / (head_size ** 0.5)
-    return {"query": query, "output": output, "key_cache": key_cache,
-            "value_cache": value_cache, "block_table": block_table, "seq_lens": seq_lens,
-            "num_kv_heads": num_kv_heads, "sm_scale": sm_scale}
+    sm_scale = 1.0 / (head_size**0.5)
+    return {
+        "query": query, "output": output, "key_cache": key_cache, "value_cache": value_cache, "block_table":
+        block_table, "seq_lens": seq_lens, "num_kv_heads": num_kv_heads, "sm_scale": sm_scale
+    }
 
 
 def bench(test_config, tiling_config):
@@ -231,12 +217,13 @@ def bench(test_config, tiling_config):
 def make_record(test_config, tiling_config, result):
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tuple(sorted(test_config.items())), SHAPE_PROVENANCE)
     return {
-        "test_config": {"params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"params": dict(test_config), "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms", "rep_ms")
-           if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -253,12 +240,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

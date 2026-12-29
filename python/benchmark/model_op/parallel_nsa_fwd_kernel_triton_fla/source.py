@@ -25,13 +25,16 @@ import triton
 
 import triton.language as tl
 
+
 @triton.jit
 def exp(x):
     return tl.exp(x.to(tl.float32))
 
+
 @triton.jit
 def log(x):
     return tl.log(x.to(tl.float32))
+
 
 @triton.jit
 def parallel_nsa_fwd_kernel(
@@ -104,8 +107,8 @@ def parallel_nsa_fwd_kernel(
     for i in range(NS):
         i_s = tl.load(block_indices + i).to(tl.int32) * BS  # 第 i 个选定 KV block 的起点。
         if i_s <= Q_OFFSET + i_t and i_s >= 0:
-            p_k = tl.make_block_ptr(k, (K, TK), (1, H*K), (0, i_s), (BK, BS), (0, 1))
-            p_v = tl.make_block_ptr(v, (TK, V), (H*V, 1), (i_s, i_v * BV), (BS, BV), (1, 0))
+            p_k = tl.make_block_ptr(k, (K, TK), (1, H * K), (0, i_s), (BK, BS), (0, 1))
+            p_v = tl.make_block_ptr(v, (TK, V), (H * V, 1), (i_s, i_v * BV), (BS, BV), (1, 0))
             # [BK, BS]
             b_k = tl.load(p_k, boundary_check=(0, 1))
             # [BS, BV]

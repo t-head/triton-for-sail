@@ -22,6 +22,7 @@ import triton
 # 本地 lint 兼容修改：拆分导入并显式同名导出 kernel，保留原导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import _topk_backward as _topk_backward, topk_backward
 
@@ -64,6 +65,7 @@ def _build_topk_indx(x, k):
 
 
 class TestTopkBackward:
+
     @pytest.mark.parametrize("n_rows,n_expts,k,apply_softmax,dtype", CONFIGS)
     def test_topk_backward(self, n_rows, n_expts, k, apply_softmax, dtype):
         torch.manual_seed(0)

@@ -74,7 +74,6 @@ except ImportError:
     except ImportError:
         from triton.language.math import rsqrt
 
-
 # --- inlined utils (upstream liger_kernel/ops/utils.py) ---
 
 _CASTING_MODE_NONE: tl.constexpr = tl.constexpr(-1)
@@ -200,9 +199,7 @@ def _fused_add_rms_norm_forward_kernel(
     tl.store(Y_ptr + col_offsets, Y_row, mask=mask)
 
 
-def fused_add_rms_norm_forward(
-    X, R, W, eps=1e-6, offset=0.0, casting_mode="llama", num_warps=None, num_stages=None
-):
+def fused_add_rms_norm_forward(X, R, W, eps=1e-6, offset=0.0, casting_mode="llama", num_warps=None, num_stages=None):
     """Launch _fused_add_rms_norm_forward_kernel.
 
     Returns (Y, S, RSTD, BLOCK_SIZE, num_warps, num_stages, casting_mode); Y is the
@@ -238,7 +235,7 @@ def fused_add_rms_norm_forward(
     assert X.shape == R.shape, "hidden_states and residual must have the same shape"
     assert X.shape[1] == W.shape[0], "hidden size mismatch between X and W"
 
-    _fused_add_rms_norm_forward_kernel[(n_rows,)](
+    _fused_add_rms_norm_forward_kernel[(n_rows, )](
         Y,
         Y.stride(0),
         S,

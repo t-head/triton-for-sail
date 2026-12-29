@@ -52,9 +52,7 @@ def mean_kernel(
         n_offsets = n_start + tl.arange(0, BLOCK_SIZE)
         mask = n_offsets < N
 
-        input_idx = (
-            m_idx * input_stride0 + n_offsets * input_stride1 + k_idx * input_stride2
-        )
+        input_idx = (m_idx * input_stride0 + n_offsets * input_stride1 + k_idx * input_stride2)
 
         vals = tl.load(input_ptr + input_idx, mask=mask, other=0.0)
         acc += tl.sum(vals)
@@ -72,9 +70,7 @@ def mean_dim(
     num_warps: int = 4,
     block_size: int | None = None,
 ) -> torch.Tensor:
-    assert -input.ndim <= dim < input.ndim, (
-        f"Invalid dimension {dim} for tensor with {input.ndim} dimensions"
-    )
+    assert -input.ndim <= dim < input.ndim, (f"Invalid dimension {dim} for tensor with {input.ndim} dimensions")
 
     if dim < 0:
         dim = dim + input.ndim
@@ -111,7 +107,7 @@ def mean_dim(
     output = torch.empty(output_shape, dtype=dtype, device=input.device)
     output_2d = output.reshape(M, 1, K).squeeze(1) if keepdim else output.reshape(M, K)
 
-    grid = (M * K,)
+    grid = (M * K, )
     # Upstream writes the literal 1024 here (batch_invariant.py:569), so the axis
     # was never measured. The kernel walks the reduced axis in
     # `range(0, N, BLOCK_SIZE)` with masked loads, so any power of two is legal --

@@ -3,7 +3,6 @@
 # 修改说明：仅增加固定来源、许可路径与修改通知，保留固定 MR 测试正文。
 # 固定收录提交：a790a381535d6495b71433972f55d78ef5f2d33c
 # 许可全文：../licenses/Apache-2.0.txt；本实例未验收为 CI 默认实例。
-
 """Tests for extend_attention_fwd — prefill/extend attention with paged KV cache."""
 
 import pytest
@@ -17,7 +16,6 @@ sys.path.insert(0, os.path.dirname(__file__))
 from source import extend_attention_fwd
 
 TARGET_KERNEL = "_fwd_kernel"
-
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
@@ -71,15 +69,27 @@ def test_extend_attention_no_prefix(batch_size, seq_len, num_q_heads, num_kv_hea
     k_buffer = torch.empty(1, num_kv_heads, head_dim, device=DEVICE, dtype=dtype)
     v_buffer = torch.empty(1, num_kv_heads, head_dim, device=DEVICE, dtype=dtype)
 
-    sm_scale = 1.0 / (head_dim ** 0.5)
+    sm_scale = 1.0 / (head_dim**0.5)
     extend_attention_fwd(
-        q_extend, k_extend, v_extend, o_extend, k_buffer, v_buffer,
-        qo_indptr, kv_indptr, kv_indices,
-        custom_mask=None, is_causal=True, mask_indptr=None,
-        max_len_extend=seq_len, k_scale=1.0, v_scale=1.0, sm_scale=sm_scale,
+        q_extend,
+        k_extend,
+        v_extend,
+        o_extend,
+        k_buffer,
+        v_buffer,
+        qo_indptr,
+        kv_indptr,
+        kv_indices,
+        custom_mask=None,
+        is_causal=True,
+        mask_indptr=None,
+        max_len_extend=seq_len,
+        k_scale=1.0,
+        v_scale=1.0,
+        sm_scale=sm_scale,
     )
-    ref = reference_extend_attention(q_extend, k_extend, v_extend, qo_indptr,
-                                     is_causal=True, sm_scale=sm_scale, kv_group_num=kv_group_num)
+    ref = reference_extend_attention(q_extend, k_extend, v_extend, qo_indptr, is_causal=True, sm_scale=sm_scale,
+                                     kv_group_num=kv_group_num)
     atol = 5e-2 if dtype == torch.bfloat16 else 2e-2
     torch.testing.assert_close(o_extend.float(), ref, atol=atol, rtol=2e-2)
 
@@ -141,12 +151,24 @@ def test_extend_attention_with_prefix(dtype):
     kv_indptr = torch.arange(0, (bs + 1) * pref_len, pref_len, device=DEVICE, dtype=torch.int32)
     kv_indices = torch.arange(total_pref, device=DEVICE, dtype=torch.int64)
 
-    sm_scale = 1.0 / (D ** 0.5)
+    sm_scale = 1.0 / (D**0.5)
     extend_attention_fwd(
-        q_e, k_e, v_e, o_e, k_buf, v_buf,
-        qo_indptr, kv_indptr, kv_indices,
-        custom_mask=None, is_causal=True, mask_indptr=None,
-        max_len_extend=ext_len, k_scale=1.0, v_scale=1.0, sm_scale=sm_scale,
+        q_e,
+        k_e,
+        v_e,
+        o_e,
+        k_buf,
+        v_buf,
+        qo_indptr,
+        kv_indptr,
+        kv_indices,
+        custom_mask=None,
+        is_causal=True,
+        mask_indptr=None,
+        max_len_extend=ext_len,
+        k_scale=1.0,
+        v_scale=1.0,
+        sm_scale=sm_scale,
     )
     ref = _reference_with_prefix(q_e, k_e, v_e, k_buf, v_buf, qo_indptr, kv_indptr, kv_indices, sm_scale)
     atol = 5e-2 if dtype == torch.bfloat16 else 2e-2

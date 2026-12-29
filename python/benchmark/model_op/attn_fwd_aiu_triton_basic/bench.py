@@ -36,8 +36,10 @@ DTYPE = torch.float16
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
-SHAPE_PROVENANCE = ("upstream_bench",
-                    "fixed MR declaration: PPU fork 27442a8 attention AIU driver and tutorial; historical private driver not directly verified")
+SHAPE_PROVENANCE = (
+    "upstream_bench",
+    "fixed MR declaration: PPU fork 27442a8 attention AIU driver and tutorial; historical private driver not directly verified"
+)
 SHAPE_PROVENANCE_OVERRIDES = {
     "Z4_H32_T512_D64_noncausal": ("self_chosen", "fixed MR N_CTX=512 below declared historical benchmark floor 1024"),
     "Z4_H32_T512_D128_noncausal": ("self_chosen", "fixed MR N_CTX=512 below declared historical benchmark floor 1024"),
@@ -45,23 +47,19 @@ SHAPE_PROVENANCE_OVERRIDES = {
 
 
 def get_test_configs():
-    return [
-        {"Z": 4, "H": 32, "N_CTX": n, "HEAD_DIM": d, "causal": False}
-        for d in (64, 128)
-        for n in (512, 1024, 2048, 4096)
-    ]
+    return [{"Z": 4, "H": 32, "N_CTX": n, "HEAD_DIM": d, "causal": False}
+            for d in (64, 128)
+            for n in (512, 1024, 2048, 4096)]
 
 
 def get_tiling_configs():
     """保留固定MR网格及过滤；原声明的私有autotune未直接核验，过滤后warps只有4。"""
-    return [
-        {"BLOCK_M": bm, "BLOCK_N": bn, "num_warps": w, "num_stages": s}
-        for bm in (64, 128)
-        for bn in (32, 64)
-        for s in (2, 3, 4, 7)
-        for w in (4, 8)
-        if not (bm * bn < 128 * 128 and w == 8)
-    ]
+    return [{"BLOCK_M": bm, "BLOCK_N": bn, "num_warps": w, "num_stages": s}
+            for bm in (64, 128)
+            for bn in (32, 64)
+            for s in (2, 3, 4, 7)
+            for w in (4, 8)
+            if not (bm * bn < 128 * 128 and w == 8)]
 
 
 def _timing_stats(all_ms, warmup_ms, rep_ms):
@@ -137,9 +135,8 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
 
 
@@ -172,12 +169,30 @@ def bench(test_config, tiling_config):
 
     def run():
         _attn_fwd_aiu[grid](
-            q, k, v, sm_scale, M_tensor, o,
-            q.stride(0), q.stride(1), q.stride(2), q.stride(3),
-            k.stride(0), k.stride(1), k.stride(2), k.stride(3),
-            v.stride(0), v.stride(1), v.stride(2), v.stride(3),
-            o.stride(0), o.stride(1), o.stride(2), o.stride(3),
-            Z, H,
+            q,
+            k,
+            v,
+            sm_scale,
+            M_tensor,
+            o,
+            q.stride(0),
+            q.stride(1),
+            q.stride(2),
+            q.stride(3),
+            k.stride(0),
+            k.stride(1),
+            k.stride(2),
+            k.stride(3),
+            v.stride(0),
+            v.stride(1),
+            v.stride(2),
+            v.stride(3),
+            o.stride(0),
+            o.stride(1),
+            o.stride(2),
+            o.stride(3),
+            Z,
+            H,
             N_CTX=N_CTX,
             HEAD_DIM=HEAD_DIM,
             BLOCK_M=BM,
@@ -205,13 +220,15 @@ def make_record(test_config, tiling_config, result):
                 f"_w{tiling_config['num_warps']}_s{tiling_config['num_stages']}")
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tc_name, SHAPE_PROVENANCE)
     return {
-        "test_config": {"name": tc_name, "params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
-        "tiling_config": {"name": til_name, "params": dict(tiling_config),
-                          "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms", "rep_ms",
-                                  "tflops") if k in result},
+        "test_config": {
+            "name": tc_name, "params": dict(test_config), "source": "default", "provenance_tier": tier,
+            "provenance_ref": ref
+        },
+        "tiling_config": {"name": til_name, "params": dict(tiling_config), "source": "default"},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms", "tflops") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -228,12 +245,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

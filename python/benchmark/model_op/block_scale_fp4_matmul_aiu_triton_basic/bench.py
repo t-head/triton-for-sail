@@ -30,8 +30,8 @@ MIN_RUNS = 20
 DATA_TYPE = "mxfp4"
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
-SHAPE_PROVENANCE = ("self_chosen", (
-    "fixed MR tile-divisible square powers of two; 1024 cubed in same-kernel local tests"))
+SHAPE_PROVENANCE = ("self_chosen",
+                    ("fixed MR tile-divisible square powers of two; 1024 cubed in same-kernel local tests"))
 
 
 def get_test_configs() -> list:
@@ -45,15 +45,12 @@ def get_test_configs() -> list:
 
 def get_tiling_configs() -> list:
     """保留固定 MR 网格；历史私有 autotune 声明未直接查证。"""
-    return [
-        {"BLOCK_M": BM, "BLOCK_N": BN, "BLOCK_K": BK,
-         "num_warps": w, "num_stages": S}
-        for BM in [64, 128, 256]
-        for BN in [64, 128, 256]
-        for BK in [64, 128, 256]
-        for S in [3, 4, 5]
-        for w in [4, 8]
-    ]
+    return [{"BLOCK_M": BM, "BLOCK_N": BN, "BLOCK_K": BK, "num_warps": w, "num_stages": S}
+            for BM in [64, 128, 256]
+            for BN in [64, 128, 256]
+            for BK in [64, 128, 256]
+            for S in [3, 4, 5]
+            for w in [4, 8]]
 
 
 def _timing_stats(all_ms, warmup_ms, rep_ms):
@@ -130,15 +127,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """每条写入后 flush。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config: dict, tiling_config: dict) -> dict:
@@ -165,16 +162,26 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
     output = a.new_empty((M, N), dtype=torch.float32)
     stride_scale = a_scale.stride(0)
 
-    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN),)
+    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN), )
     raw_kernel = block_scale_fp4_matmul_aiu
 
     def run():
         raw_kernel[grid](
-            a, b, output, a_scale, b_scale, M, N, K,
+            a,
+            b,
+            output,
+            a_scale,
+            b_scale,
+            M,
+            N,
+            K,
             stride_scale,
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            output.stride(0), output.stride(1),
+            a.stride(0),
+            a.stride(1),
+            b.stride(0),
+            b.stride(1),
+            output.stride(0),
+            output.stride(1),
             VEC_SIZE,
             BLOCK_M=BM,
             BLOCK_N=BN,
@@ -213,7 +220,8 @@ def make_record(test_config, tiling_config, result):
                 "num_warps": tiling_config["num_warps"],
                 "num_stages": tiling_config["num_stages"],
             },
-            "source": "default",
+            "source":
+            "default",
         },
         "tflops": result["tflops"],
         "data_type": DATA_TYPE,
@@ -239,13 +247,10 @@ if __name__ == "__main__":
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
     records = []
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

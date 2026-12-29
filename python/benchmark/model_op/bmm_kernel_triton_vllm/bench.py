@@ -29,13 +29,11 @@ from source import bmm_batch_invariant
 BENCH_SHARD_SIZE = 0
 MIN_RUNS = 20
 
-
 TARGET_KERNEL = "bmm_kernel"
 ENTRYPOINT = "bmm_batch_invariant"
 TRIGGER = "bench calls bmm_batch_invariant(a, b) on (B, M, K) x (B, K, N); the wrapper launches the tiled bmm kernel"
 LAUNCHED_KERNELS = ["bmm_kernel"]
 DATA_TYPE = "fp16"
-
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
@@ -43,13 +41,12 @@ DEVICE = triton.runtime.driver.active.get_active_torch_device()
 # determinism test only exercises toy sizes (largest 4x32x64 @ 4x64x16,
 # tests/v1/determinism/test_matmul_batch_invariant.py:23-48), so no upstream location
 # states these shapes. Only the widths trace upstream.
-SHAPE_PROVENANCE = ("self_chosen",
-                    "N/K widths are Llama-3.1-8B GEMM shapes from vLLM's own weight table, "
+SHAPE_PROVENANCE = ("self_chosen", "N/K widths are Llama-3.1-8B GEMM shapes from vLLM's own weight table, "
                     "benchmarks/kernels/weight_shapes.py:52-57 (entries are [K, N]); batch "
                     "B=4 and the token counts M are chosen here -- vLLM ships no bmm "
                     "benchmark and its bmm test uses toy shapes "
                     "(tests/v1/determinism/test_matmul_batch_invariant.py:23-48)")
-SHAPE_PROVENANCE_OVERRIDES = {}   # every row is the same tier and the same reference
+SHAPE_PROVENANCE_OVERRIDES = {}  # every row is the same tier and the same reference
 
 
 # Shapes: N/K from benchmarks/kernels/weight_shapes.py:52-57 ([4096, 6144], [4096, 4096],
@@ -69,15 +66,12 @@ def get_test_configs() -> list:
 # This bench measures fp16, so 256 is the point that must be in the grid; every axis
 # contains upstream's value and crosses it in both directions.
 def get_tiling_configs() -> list:
-    return [
-        {"BLOCK_SIZE_M": bm, "BLOCK_SIZE_N": bn, "BLOCK_SIZE_K": bk,
-         "num_warps": w, "num_stages": st}
-        for bm in (64, 128, 256)
-        for bn in (128, 256, 512)
-        for bk in (32, 64, 128)
-        for w in (4, 8, 16)
-        for st in (2, 3, 4)
-    ]
+    return [{"BLOCK_SIZE_M": bm, "BLOCK_SIZE_N": bn, "BLOCK_SIZE_K": bk, "num_warps": w, "num_stages": st}
+            for bm in (64, 128, 256)
+            for bn in (128, 256, 512)
+            for bk in (32, 64, 128)
+            for w in (4, 8, 16)
+            for st in (2, 3, 4)]
 
 
 # 保留固定 MR 的公共计时与切片函数；不用于独立 CI 验收。
@@ -91,7 +85,7 @@ def _timing_stats(all_ms, warmup_ms, rep_ms):
     else:
         p90, std = us[0], 0.0
     return {
-        "latency_us": round(p50, 2),        # headline = p50 (robust; see docstring)
+        "latency_us": round(p50, 2),  # headline = p50 (robust; see docstring)
         "latency_p50_us": round(p50, 2),
         "latency_p90_us": round(p90, 2),
         "latency_std_us": round(std, 2),
@@ -166,15 +160,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """追加一条 JSONL 记录并 flush。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def make_inputs(test_config: dict) -> dict:
@@ -195,8 +189,7 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
     ns = tiling_config["num_stages"]
 
     def run():
-        bmm_batch_invariant(a, b, BLOCK_SIZE_M=bm, BLOCK_SIZE_N=bn, BLOCK_SIZE_K=bk,
-                            num_warps=nw, num_stages=ns)
+        bmm_batch_invariant(a, b, BLOCK_SIZE_M=bm, BLOCK_SIZE_N=bn, BLOCK_SIZE_K=bk, num_warps=nw, num_stages=ns)
 
     stats = timed_run(run, warmup=25, rep=100)
     tflops = inputs["flops"] / (stats["latency_p50_us"] * 1e-6) / 1e12
@@ -210,12 +203,13 @@ def make_record(test_config: dict, tiling_config: dict, result: dict) -> dict:
     til_name = ("BM{BLOCK_SIZE_M}_BN{BLOCK_SIZE_N}_BK{BLOCK_SIZE_K}"
                 "_w{num_warps}_s{num_stages}").format(**tiling_config)
     return {
-        "test_config": {"name": tc_name, "params": test_config, "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"name": tc_name, "params": test_config, "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"name": til_name, "params": tiling_config, "source": "default"},
-        **{k: result[k] for k in ('tflops', 'latency_us', 'latency_p50_us', 'latency_p90_us',
-                                  'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms')
-           if k in result},
+        **{
+            k: result[k]
+            for k in ('tflops', 'latency_us', 'latency_p50_us', 'latency_p90_us', 'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms') if k in result
+        },
         "data_type": DATA_TYPE,
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -236,8 +230,7 @@ if __name__ == "__main__":
     errors = []
     _units = build_work_units(get_test_configs(), get_tiling_configs())
     _units = select_work_units(_units, args.begin, args.end)
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in _units:

@@ -26,20 +26,12 @@ from triton.tools.mxfp import MXFP4Tensor as MXFP4Tensor, MXScaleTensor as MXSca
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
+
 @triton.jit
-def block_scale_fp4_matmul_aiu(
-        a_ptr, b_ptr, output_ptr,
-        a_scale, b_scale,
-        M, N, K,
-        stride_scale,
-        stride_am, stride_ak,
-        stride_bk, stride_bn,
-        stride_cm, stride_cn,
-        VEC_SIZE: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_K: tl.constexpr,
-        num_stages: tl.constexpr, PACK_ALONG_K: tl.constexpr):
+def block_scale_fp4_matmul_aiu(a_ptr, b_ptr, output_ptr, a_scale, b_scale, M, N, K, stride_scale, stride_am, stride_ak,
+                               stride_bk, stride_bn, stride_cm, stride_cn, VEC_SIZE: tl.constexpr,
+                               BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr,
+                               num_stages: tl.constexpr, PACK_ALONG_K: tl.constexpr):
     """数据用 AIU load，flat scales 用未加 mask 的 tl.load。"""
     pid = tl.program_id(axis=0)
     num_pid_m = tl.cdiv(M, BLOCK_M)
@@ -63,10 +55,10 @@ def block_scale_fp4_matmul_aiu(
     offs_k_aiu = 0
 
     for k in tl.range(0, tl.cdiv(K, BLOCK_K), num_stages=num_stages):
-        a = tl.aiu_load(a_ptr, (offs_am_aiu, offs_k_aiu), (BLOCK_M // PACKING_ALONG_M_N, BLOCK_K_PACKED),
-                        (M, K // 2), tl.uint8, (1, 0))
-        b = tl.aiu_load(b_ptr, (offs_k_aiu, offs_bn_aiu), (BLOCK_K_PACKED, BLOCK_N // PACKING_ALONG_M_N),
-                        (K // 2, N), tl.uint8, (0, 1))
+        a = tl.aiu_load(a_ptr, (offs_am_aiu, offs_k_aiu), (BLOCK_M // PACKING_ALONG_M_N, BLOCK_K_PACKED), (M, K // 2),
+                        tl.uint8, (1, 0))
+        b = tl.aiu_load(b_ptr, (offs_k_aiu, offs_bn_aiu), (BLOCK_K_PACKED, BLOCK_N // PACKING_ALONG_M_N), (K // 2, N),
+                        tl.uint8, (0, 1))
 
         if a_scale is not None:
             scale_a = tl.load(a_scale_ptr)

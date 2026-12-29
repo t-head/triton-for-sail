@@ -30,9 +30,9 @@ DTYPE = torch.float16
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
-SHAPE_PROVENANCE = ("self_chosen", (
-    "fixed MR square powers of two selected for tile divisibility; "
-    "1024 cubed also appears in local same-kernel tests; not an upstream benchmark claim"))
+SHAPE_PROVENANCE = ("self_chosen",
+                    ("fixed MR square powers of two selected for tile divisibility; "
+                     "1024 cubed also appears in local same-kernel tests; not an upstream benchmark claim"))
 
 
 def get_test_configs() -> list:
@@ -47,10 +47,22 @@ def get_test_configs() -> list:
 def get_tiling_configs() -> list:
     """保留固定 MR 四点，历史私有 autotune 声明未直接查证。"""
     return [
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8, "num_stages": 3},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8, "num_stages": 4},
-        {"BLOCK_SIZE_M": 64,  "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
-        {"BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 64,  "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4, "num_stages": 4},
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8,
+            "num_stages": 3
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
+        {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 64, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 4,
+            "num_stages": 4
+        },
     ]
 
 
@@ -128,15 +140,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """每条写入后 flush。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config: dict, tiling_config: dict) -> dict:
@@ -153,15 +165,23 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
     b = torch.randn((K, N), device=DEVICE, dtype=DTYPE)
     c = torch.empty((M, N), device=DEVICE, dtype=DTYPE)
 
-    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN),)
+    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN), )
     raw_kernel = matmul_aiu_kernel
 
     def run():
         raw_kernel[grid](
-            a, b, c, M, N, K,
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            c.stride(0), c.stride(1),
+            a,
+            b,
+            c,
+            M,
+            N,
+            K,
+            a.stride(0),
+            a.stride(1),
+            b.stride(0),
+            b.stride(1),
+            c.stride(0),
+            c.stride(1),
             BLOCK_SIZE_M=BM,
             BLOCK_SIZE_N=BN,
             BLOCK_SIZE_K=BK,
@@ -202,7 +222,8 @@ def make_record(test_config, tiling_config, result):
                 "num_warps": tiling_config["num_warps"],
                 "num_stages": tiling_config["num_stages"],
             },
-            "source": "default",
+            "source":
+            "default",
         },
         "tflops": result["tflops"],
         "data_type": DTYPE_NAME[DTYPE],
@@ -228,13 +249,10 @@ if __name__ == "__main__":
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
     records = []
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

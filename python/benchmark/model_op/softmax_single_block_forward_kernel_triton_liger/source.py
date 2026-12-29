@@ -119,7 +119,7 @@ def softmax_single_block_forward(x, num_warps=None, num_stages=None):
     y2d = torch.empty_like(x2d)
     launch_kwargs = {} if num_stages is None else {"num_stages": num_stages}
 
-    _softmax_single_block_forward_kernel[(n_rows,)](
+    _softmax_single_block_forward_kernel[(n_rows, )](
         y2d,
         y2d.stride(0),
         x2d,

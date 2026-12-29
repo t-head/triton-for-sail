@@ -21,6 +21,7 @@ import triton
 # 本地 lint 兼容修改：拆分导入并显式同名导出 kernel，保留原导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import _masked_compaction as _masked_compaction, compaction
 
@@ -42,21 +43,16 @@ def compaction_torch(yv, yi, bitmask, sentinel=-1):
     yi_sorted = yi.gather(1, order)
     yv_sorted = yv.gather(1, order)
     keep_sorted = keep.gather(1, order)
-    yi_sorted = torch.where(keep_sorted, yi_sorted,
-                            torch.tensor(sentinel, device=device, dtype=yi.dtype))
-    yv_sorted = torch.where(keep_sorted, yv_sorted,
-                            torch.tensor(sentinel, device=device, dtype=yv.dtype))
+    yi_sorted = torch.where(keep_sorted, yi_sorted, torch.tensor(sentinel, device=device, dtype=yi.dtype))
+    yv_sorted = torch.where(keep_sorted, yv_sorted, torch.tensor(sentinel, device=device, dtype=yv.dtype))
     return yv_sorted, yi_sorted
 
 
-def _make_inputs(B, K, n_words=1, dtype_v=torch.float32,
-                 dtype_i=torch.int32, seed=0):
+def _make_inputs(B, K, n_words=1, dtype_v=torch.float32, dtype_i=torch.int32, seed=0):
     g = torch.Generator(device=DEVICE).manual_seed(seed)
     yv = torch.randn(B, K, generator=g, device=DEVICE).to(dtype_v)
-    yi = torch.randint(0, n_words * 32, (B, K), generator=g,
-                       dtype=dtype_i, device=DEVICE)
-    bitmask = torch.randint(0, 2 ** 31 - 1, (B, n_words), generator=g,
-                            dtype=torch.int32, device=DEVICE)
+    yi = torch.randint(0, n_words * 32, (B, K), generator=g, dtype=dtype_i, device=DEVICE)
+    bitmask = torch.randint(0, 2**31 - 1, (B, n_words), generator=g, dtype=torch.int32, device=DEVICE)
     if n_words == 1:
         bitmask = bitmask.squeeze(-1)
     return yv, yi, bitmask
@@ -74,10 +70,10 @@ CONFIGS = [
 
 
 class TestMaskedCompaction:
+
     @pytest.mark.parametrize("B,K,n_words,dtype_v,dtype_i", CONFIGS)
     def test_compaction(self, B, K, n_words, dtype_v, dtype_i):
-        yv, yi, bitmask = _make_inputs(B, K, n_words,
-                                       dtype_v=dtype_v, dtype_i=dtype_i)
+        yv, yi, bitmask = _make_inputs(B, K, n_words, dtype_v=dtype_v, dtype_i=dtype_i)
         out_v, out_i = compaction(yv, yi, bitmask, sentinel=-1)
         ref_v, ref_i = compaction_torch(yv, yi, bitmask, sentinel=-1)
         torch.testing.assert_close(out_v, ref_v, atol=0, rtol=0)

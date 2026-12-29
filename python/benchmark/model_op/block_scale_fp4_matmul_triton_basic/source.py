@@ -26,20 +26,12 @@ from triton.tools.mxfp import MXFP4Tensor as MXFP4Tensor, MXScaleTensor as MXSca
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
+
 @triton.jit
-def block_scale_fp4_matmul(
-        a_ptr, b_ptr, output_ptr,
-        a_scale, b_scale,
-        M, N, K,
-        stride_scale,
-        stride_am, stride_ak,
-        stride_bk, stride_bn,
-        stride_cm, stride_cn,
-        VEC_SIZE: tl.constexpr,
-        BLOCK_M: tl.constexpr,
-        BLOCK_N: tl.constexpr,
-        BLOCK_K: tl.constexpr,
-        num_stages: tl.constexpr, PACK_ALONG_K: tl.constexpr):
+def block_scale_fp4_matmul(a_ptr, b_ptr, output_ptr, a_scale, b_scale, M, N, K, stride_scale, stride_am, stride_ak,
+                           stride_bk, stride_bn, stride_cm, stride_cn, VEC_SIZE: tl.constexpr, BLOCK_M: tl.constexpr,
+                           BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr, num_stages: tl.constexpr,
+                           PACK_ALONG_K: tl.constexpr):
     pid = tl.program_id(axis=0)
     num_pid_m = tl.cdiv(M, BLOCK_M)
     pid_m = pid % num_pid_m

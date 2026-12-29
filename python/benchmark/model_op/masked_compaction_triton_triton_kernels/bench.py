@@ -22,7 +22,7 @@ import torch
 import triton
 
 sys.path.insert(0, __import__("os").path.dirname(__file__))
-from source import _masked_compaction   # noqa: E402
+from source import _masked_compaction  # noqa: E402
 
 TARGET_KERNEL = "_masked_compaction"
 ENTRYPOINT = "_masked_compaction"
@@ -39,21 +39,18 @@ DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp3
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
-SHAPE_PROVENANCE = ("self_chosen", (
-    "保留固定 MR 本地选择的 B=8192/16384/31744、K=4、n_words=4。公开对照 "
-    "triton-lang/triton@a1afb13b3be67593717bad636d18d5ac70ecd857 的 "
-    "python/triton_kernels/bench/bench_mlp.py 保留128专家/4 active专家，"
-    "但 batch_per_expt 仅1/2/4/8/16/32/64，global batch 为32至2048，"
-    "公开各 rank 的输入行数还除以 n_ranks；不支持原前三项是该固定对照的前三大 token 数。"
-    "未证实历史 ladder 的固定提交，不声明完整上游 workload 或性能复现"
-))
+SHAPE_PROVENANCE = ("self_chosen", ("保留固定 MR 本地选择的 B=8192/16384/31744、K=4、n_words=4。公开对照 "
+                                    "triton-lang/triton@a1afb13b3be67593717bad636d18d5ac70ecd857 的 "
+                                    "python/triton_kernels/bench/bench_mlp.py 保留128专家/4 active专家，"
+                                    "但 batch_per_expt 仅1/2/4/8/16/32/64，global batch 为32至2048，"
+                                    "公开各 rank 的输入行数还除以 n_ranks；不支持原前三项是该固定对照的前三大 token 数。"
+                                    "未证实历史 ladder 的固定提交，不声明完整上游 workload 或性能复现"))
 SHAPE_PROVENANCE_OVERRIDES = {
-    "B8192_K4_nw2": ("upstream_test", (
-        "仅 shape 参数参考 triton-lang/triton@a1afb13b3be67593717bad636d18d5ac70ecd857 "
-        "的 python/triton_kernels/tests/test_compaction.py：(n_tokens,n_cols,k)=(8192,64,4)，"
-        "对应 B=8192/K=4/n_words=2。公开 values 为 bf16、按 keep 概率构造 mask，"
-        "本地 values 为 fp32、直接随机 int32 bitmask；不声明完整输入或性能复现"
-    )),
+    "B8192_K4_nw2":
+    ("upstream_test", ("仅 shape 参数参考 triton-lang/triton@a1afb13b3be67593717bad636d18d5ac70ecd857 "
+                       "的 python/triton_kernels/tests/test_compaction.py：(n_tokens,n_cols,k)=(8192,64,4)，"
+                       "对应 B=8192/K=4/n_words=2。公开 values 为 bf16、按 keep 概率构造 mask，"
+                       "本地 values 为 fp32、直接随机 int32 bitmask；不声明完整输入或性能复现")),
 }
 
 
@@ -150,15 +147,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """逐条写入 JSONL 并 flush，保留原输出行为。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config, tiling_config):
@@ -172,19 +169,22 @@ def bench(test_config, tiling_config):
 
     torch.manual_seed(0)
     yv = torch.randn((B, K), dtype=DTYPE, device=DEVICE)
-    yi = torch.rand((B, n_expts), device=DEVICE).argsort(dim=-1)[:, :K].contiguous().to(
-        torch.int32)
-    bitmask = torch.randint(0, 2 ** 31 - 1, (B, n_words), dtype=torch.int32, device=DEVICE)
+    yi = torch.rand((B, n_expts), device=DEVICE).argsort(dim=-1)[:, :K].contiguous().to(torch.int32)
+    bitmask = torch.randint(0, 2**31 - 1, (B, n_words), dtype=torch.int32, device=DEVICE)
     ret_yv = torch.empty_like(yv)
     ret_yi = torch.empty_like(yi)
 
-    grid = (B,)
+    grid = (B, )
 
     def run():
         _masked_compaction[grid](
-            yv, yi, bitmask,
-            bitmask.stride(0), bitmask.stride(1),
-            ret_yv, ret_yi,
+            yv,
+            yi,
+            bitmask,
+            bitmask.stride(0),
+            bitmask.stride(1),
+            ret_yv,
+            ret_yi,
             -1,  # 保留原 sentinel。
             K=K,
             num_warps=num_warps,
@@ -198,13 +198,16 @@ def make_record(test_config, tiling_config, result):
     tc_name = "B{B}_K{K}_nw{n_words}".format(**test_config)
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tc_name, SHAPE_PROVENANCE)
     return {
-        "test_config": {"name": tc_name, "params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
-        "tiling_config": {"name": "w{num_warps}".format(**tiling_config),
-                          "params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms", "rep_ms")
-           if k in result},
+        "test_config": {
+            "name": tc_name, "params": dict(test_config), "source": "default", "provenance_tier": tier,
+            "provenance_ref": ref
+        },
+        "tiling_config":
+        {"name": "w{num_warps}".format(**tiling_config), "params": dict(tiling_config), "source": "default"},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -221,12 +224,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

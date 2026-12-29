@@ -45,8 +45,8 @@ RTOL = {torch.float32: 1e-5, torch.bfloat16: 1e-5}
 def rotate_half(x):
     """HuggingFace Llama/Mistral rotate_half."""
     d = x.shape[-1]
-    x1 = x[..., : d // 2]
-    x2 = x[..., d // 2 :]
+    x1 = x[..., :d // 2]
+    x2 = x[..., d // 2:]
     return torch.cat((-x2, x1), dim=-1)
 
 

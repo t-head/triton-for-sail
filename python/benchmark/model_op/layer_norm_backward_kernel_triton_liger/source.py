@@ -121,8 +121,8 @@ def _layer_norm_backward_kernel(
     cols = tl.arange(0, BLOCK_SIZE)
     mask = cols < n_cols
 
-    dW_row = tl.zeros((BLOCK_SIZE,), dtype=tl.float32)
-    db_row = tl.zeros((BLOCK_SIZE,), dtype=tl.float32)
+    dW_row = tl.zeros((BLOCK_SIZE, ), dtype=tl.float32)
+    db_row = tl.zeros((BLOCK_SIZE, ), dtype=tl.float32)
 
     # Pre-load weights once (same optimization as forward pass)
     w = tl.load(W_ptr + cols, mask=mask, other=0.0)
@@ -198,7 +198,7 @@ def layer_norm_backward(dY, X, W, B, Mean=None, RSTD=None, eps=1e-6, num_warps=N
     if n_cols > BLOCK_SIZE:
         raise RuntimeError(f"Feature dimension {n_cols} exceeds maximum supported size of {BLOCK_SIZE}.")
     rows_per_program = math.ceil(n_rows / sm_count)
-    grid = (sm_count,)
+    grid = (sm_count, )
 
     if Mean is None or RSTD is None:
         Mean, RSTD = compute_mean_rstd(X, eps)

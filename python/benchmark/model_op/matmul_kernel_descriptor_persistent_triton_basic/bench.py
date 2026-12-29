@@ -34,7 +34,8 @@ DEVICE = triton.runtime.driver.active.get_active_torch_device()
 DTYPE = torch.float16
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 SHAPE_PROVENANCE = ("upstream_bench", (
-    "fixed MR declaration: 09-persistent-matmul.py M=N=8192,K=512/8192; cross-file GEMM shapes from 03-matrix-multiplication.py; triton-lang/triton f797708c06, not historical private extraction SHA verification"))
+    "fixed MR declaration: 09-persistent-matmul.py M=N=8192,K=512/8192; cross-file GEMM shapes from 03-matrix-multiplication.py; triton-lang/triton f797708c06, not historical private extraction SHA verification"
+))
 
 
 def get_test_configs() -> list:
@@ -49,8 +50,7 @@ def get_test_configs() -> list:
 
 def get_tiling_configs() -> list:
     """保留原设备分支、逐轴扩展和constraint probes；不作合法性保证。"""
-    is_hopper = (torch.cuda.is_available()
-                 and torch.cuda.get_device_capability()[0] == 9)
+    is_hopper = (torch.cuda.is_available() and torch.cuda.get_device_capability()[0] == 9)
 
     def _base():
         out = []
@@ -64,10 +64,15 @@ def get_tiling_configs() -> list:
                                 if sub and not flatten:
                                     continue
                                 out.append({
-                                    "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": bn,
-                                    "BLOCK_SIZE_K": bk, "GROUP_SIZE_M": 8,
-                                    "EPILOGUE_SUBTILE": sub, "WARP_SPECIALIZE": ws,
-                                    "FLATTEN": flatten, "num_warps": w, "num_stages": s,
+                                    "BLOCK_SIZE_M": 128,
+                                    "BLOCK_SIZE_N": bn,
+                                    "BLOCK_SIZE_K": bk,
+                                    "GROUP_SIZE_M": 8,
+                                    "EPILOGUE_SUBTILE": sub,
+                                    "WARP_SPECIALIZE": ws,
+                                    "FLATTEN": flatten,
+                                    "num_warps": w,
+                                    "num_stages": s,
                                 })
         return out
 
@@ -175,9 +180,8 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
 
 
@@ -211,12 +215,16 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
     triton.set_allocator(alloc_fn)
 
     NUM_SMS = torch.cuda.get_device_properties(DEVICE).multi_processor_count
-    grid = (min(NUM_SMS, triton.cdiv(M, BM) * triton.cdiv(N, BN)),)
+    grid = (min(NUM_SMS, triton.cdiv(M, BM) * triton.cdiv(N, BN)), )
 
     def run():
         matmul_kernel_descriptor_persistent[grid](
-            a, b, c,
-            M, N, K,
+            a,
+            b,
+            c,
+            M,
+            N,
+            K,
             BLOCK_SIZE_M=BM,
             BLOCK_SIZE_N=BN,
             BLOCK_SIZE_K=BK,
@@ -247,13 +255,16 @@ def make_record(test_config, tiling_config, result):
                 f"_w{tiling_config['num_warps']}_s{tiling_config['num_stages']}")
     tier, ref = SHAPE_PROVENANCE
     return {
-        "test_config": {"name": tc_name, "params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config": {
+            "name": tc_name, "params": dict(test_config), "source": "default", "provenance_tier": tier,
+            "provenance_ref": ref
+        },
         "tiling_config": {"name": til_name, "params": dict(tiling_config), "source": "default"},
         "tflops": result["tflops"],
-        **{k: result[k] for k in ('latency_us', 'latency_p50_us', 'latency_p90_us',
-                                   'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms')
-           if k in result},
+        **{
+            k: result[k]
+            for k in ('latency_us', 'latency_p50_us', 'latency_p90_us', 'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms') if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -270,13 +281,10 @@ if __name__ == "__main__":
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
     records, errors = [], []
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:
@@ -285,9 +293,8 @@ if __name__ == "__main__":
         except Exception as exc:
             print(f"DROPPED_UNIT\t{tc}\t{til}\t{exc!r}", file=sys.stderr)
             if args.json:
-                errors.append({"test_config": {"params": dict(tc)},
-                               "tiling_config": {"params": dict(til)},
-                               "error": str(exc)})
+                errors.append(
+                    {"test_config": {"params": dict(tc)}, "tiling_config": {"params": dict(til)}, "error": str(exc)})
             else:
                 print(f"FAILED: {exc}", file=sys.stderr)
             continue

@@ -4,6 +4,7 @@
 # 本地 lint 兼容修改：拆分导入；非模块 docstring 的说明改为注释，路径初始化顺序不变。
 import os as _os
 import sys as _sys
+
 _sys.path.insert(0, _os.path.dirname(__file__))
 # SPDX-License-Identifier: Apache-2.0
 # Correctness tests for batch-invariant Mean reduction Triton kernel.

@@ -34,19 +34,33 @@ DEBUG_BRANCH = "feature/model-op-perf-ci"
 # 首推因 before 全零而 fail-closed；自第二次 push 起 before 指向上一次已含冻结套件的 head，进入真实比较。
 MAX_REQUEST_ZIP = 2 * 1024 * 1024 + 65536
 INSTANCES = (
-    "matmul_kernel_triton_basic", "rms_norm_kernel_triton_vllm",
-    "attn_bwd_triton_basic", "attn_fwd_aiu_triton_basic", "attn_fwd_triton_basic",
-    "block_scale_fp4_matmul_aiu_triton_basic", "block_scale_fp4_matmul_reshape_aiu_triton_basic",
-    "block_scale_fp4_matmul_triton_basic", "bmm_kernel_triton_vllm",
-    "causal_conv1d_fwd_kernel_triton_sglang", "chunk_fwd_kernel_h_reduction_triton_fla",
-    "chunk_local_cumsum_scalar_kernel_triton_fla", "chunk_scan_fwd_kernel_triton_vllm",
-    "elementwise_mul_kernel_triton_fla", "fused_add_rms_norm_forward_kernel_triton_liger",
-    "fused_moe_kernel_triton_vllm", "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm",
-    "fwd_kernel_triton_sglang_extend_attention", "kernel_paged_attention_2d_triton_vllm",
-    "layer_norm_backward_kernel_triton_liger", "masked_compaction_triton_triton_kernels",
-    "matmul_aiu_kernel_triton_basic", "matmul_kernel_descriptor_persistent_triton_basic",
-    "mean_kernel_triton_vllm", "parallel_nsa_fwd_kernel_triton_fla",
-    "softmax_single_block_forward_kernel_triton_liger", "topk_backward_triton_triton_kernels",
+    "matmul_kernel_triton_basic",
+    "rms_norm_kernel_triton_vllm",
+    "attn_bwd_triton_basic",
+    "attn_fwd_aiu_triton_basic",
+    "attn_fwd_triton_basic",
+    "block_scale_fp4_matmul_aiu_triton_basic",
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic",
+    "block_scale_fp4_matmul_triton_basic",
+    "bmm_kernel_triton_vllm",
+    "causal_conv1d_fwd_kernel_triton_sglang",
+    "chunk_fwd_kernel_h_reduction_triton_fla",
+    "chunk_local_cumsum_scalar_kernel_triton_fla",
+    "chunk_scan_fwd_kernel_triton_vllm",
+    "elementwise_mul_kernel_triton_fla",
+    "fused_add_rms_norm_forward_kernel_triton_liger",
+    "fused_moe_kernel_triton_vllm",
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm",
+    "fwd_kernel_triton_sglang_extend_attention",
+    "kernel_paged_attention_2d_triton_vllm",
+    "layer_norm_backward_kernel_triton_liger",
+    "masked_compaction_triton_triton_kernels",
+    "matmul_aiu_kernel_triton_basic",
+    "matmul_kernel_descriptor_persistent_triton_basic",
+    "mean_kernel_triton_vllm",
+    "parallel_nsa_fwd_kernel_triton_fla",
+    "softmax_single_block_forward_kernel_triton_liger",
+    "topk_backward_triton_triton_kernels",
     "triton_rope_triton_liger",
 )
 ORDER = (("OLD", "NEW"), ("NEW", "OLD"), ("OLD", "NEW"))
@@ -93,8 +107,8 @@ def unique_object(pairs):
 def parse_json(data):
     require(len(data) <= MAX_JSON, "json_size_limit")
     try:
-        return json.loads(data, object_pairs_hook=unique_object,
-                          parse_constant=lambda _: (_ for _ in ()).throw(Rejected("nonfinite_json")))
+        return json.loads(data, object_pairs_hook=unique_object, parse_constant=lambda _:
+                          (_ for _ in ()).throw(Rejected("nonfinite_json")))
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise Rejected("invalid_json") from exc
 
@@ -127,8 +141,8 @@ def bounded_read(root, name, limit=MAX_JSON):
                 data = stream.read(limit + 1)
             after = os.fstat(fd)
             require(len(data) <= limit and len(data) == before.st_size, "result_size_changed")
-            require((before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
-                    (after.st_size, after.st_mtime_ns, after.st_ctime_ns), "result_changed")
+            require((before.st_size, before.st_mtime_ns, before.st_ctime_ns) == (after.st_size, after.st_mtime_ns,
+                                                                                 after.st_ctime_ns), "result_changed")
             return data
         finally:
             os.close(fd)
@@ -168,25 +182,28 @@ def seal_request(request):
 
 def check_request(request):
     require(type(request.get("schema_version")) is int and request["schema_version"] == 1, "request_schema")
-    require(set(request) == {"schema_version", "request_id", "repository", "base_sha", "head_sha", "control_sha",
-                             "actor", "actor_id", "event_name", "pr_number", "comment_id", "approval_body",
-                             "run_id", "run_attempt", "board", "image", "deployment_confirmed", "suite_sha256",
-                             "manifest_sha256", "controller_sha256", "timer_sha256", "adapter_sha256",
-                             "source_archive_sha256"}, "request_fields")
+    require(
+        set(request) == {
+            "schema_version", "request_id", "repository", "base_sha", "head_sha", "control_sha", "actor", "actor_id",
+            "event_name", "pr_number", "comment_id", "approval_body", "run_id", "run_attempt", "board", "image",
+            "deployment_confirmed", "suite_sha256", "manifest_sha256", "controller_sha256", "timer_sha256",
+            "adapter_sha256", "source_archive_sha256"
+        }, "request_fields")
     require(type(request["actor_id"]) is int and request["actor_id"] > 0, "request_actor")
     require(request["event_name"] in {"issue_comment", "workflow_dispatch", "push"}, "request_event")
     require(request["pr_number"] is None or (type(request["pr_number"]) is int and request["pr_number"] > 0),
             "request_pr")
     if request["event_name"] == "issue_comment":
-        require(type(request["comment_id"]) is int and request["comment_id"] > 0 and
-                request["pr_number"] is not None and isinstance(request["approval_body"], str) and
-                COMMAND.fullmatch(request["approval_body"]) is not None and
-                COMMAND.fullmatch(request["approval_body"]).group(1).lower() == request["head_sha"], "request_approval")
+        require(
+            type(request["comment_id"]) is int and request["comment_id"] > 0 and request["pr_number"] is not None
+            and isinstance(request["approval_body"], str) and COMMAND.fullmatch(request["approval_body"]) is not None
+            and COMMAND.fullmatch(request["approval_body"]).group(1).lower() == request["head_sha"], "request_approval")
     else:
         require(request["comment_id"] is None and request["approval_body"] is None, "request_dispatch")
-    require(set(request["source_archive_sha256"]) == {"OLD", "NEW"} and
-            all(isinstance(value, str) and DIGEST.fullmatch(value) for value in request["source_archive_sha256"].values()),
-            "request_archive_digest")
+    require(
+        set(request["source_archive_sha256"]) == {"OLD", "NEW"} and all(
+            isinstance(value, str) and DIGEST.fullmatch(value) for value in request["source_archive_sha256"].values()),
+        "request_archive_digest")
     require(request.get("request_id") == seal_request(request), "request_identity")
     for field in ("base_sha", "head_sha", "control_sha"):
         full_sha(request[field])
@@ -201,18 +218,20 @@ def check_request(request):
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise Rejected("api_redirect_rejected")
 
 
 class ArchiveRedirect(urllib.request.HTTPRedirectHandler):
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
 def positive_id(value):
-    require((type(value) is int and value > 0) or
-            (isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value)), "invalid_positive_id")
+    require((type(value) is int and value > 0) or (isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value)),
+            "invalid_positive_id")
     return int(value)
 
 
@@ -222,8 +241,9 @@ def manual_pr(value):
 
 
 def check_binding(args):
-    require(isinstance(args.freeze_attempt, str) and
-            args.freeze_attempt == os.environ["GITHUB_RUN_ATTEMPT"], "request_attempt_missing_Re-run all jobs")
+    require(
+        isinstance(args.freeze_attempt, str) and args.freeze_attempt == os.environ["GITHUB_RUN_ATTEMPT"],
+        "request_attempt_missing_Re-run all jobs")
     positive_id(args.freeze_attempt)
     positive_id(args.artifact_id)
 
@@ -243,9 +263,10 @@ def read_request_zip(data):
             require(len(members) == 1, "request_zip_members")
             member = members[0]
             mode = member.external_attr >> 16
-            require(member.filename == member.orig_filename == "request.json" and not member.is_dir() and
-                    (stat.S_IFMT(mode) in {0, stat.S_IFREG}) and not member.flag_bits & 1 and
-                    member.compress_type in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}, "request_zip_path_or_type")
+            require(
+                member.filename == member.orig_filename == "request.json" and not member.is_dir()
+                and (stat.S_IFMT(mode) in {0, stat.S_IFREG}) and not member.flag_bits & 1
+                and member.compress_type in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}, "request_zip_path_or_type")
             require(0 < member.file_size <= MAX_JSON and member.compress_size <= MAX_REQUEST_ZIP,
                     "request_zip_expansion_limit")
             with archive.open(member) as stream:
@@ -257,6 +278,7 @@ def read_request_zip(data):
 
 
 class GitHub:
+
     def __init__(self, repository, token):
         require(re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository), "invalid_repository")
         require(bool(token), "missing_read_token")
@@ -266,11 +288,11 @@ class GitHub:
     def call(self, endpoint, method="GET", body=None):
         require((endpoint == "" or endpoint.startswith("/")) and ".." not in endpoint, "invalid_api_endpoint")
         url = "https://api.github.com/repos/" + self.repository + endpoint
-        request = urllib.request.Request(url, data=None if body is None else canonical(body), method=method,
-                                         headers={"Authorization": "Bearer " + self.token,
-                                                  "Accept": "application/vnd.github+json",
-                                                  "X-GitHub-Api-Version": "2022-11-28",
-                                                  "Content-Type": "application/json"})
+        request = urllib.request.Request(
+            url, data=None if body is None else canonical(body), method=method, headers={
+                "Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"
+            })
         try:
             with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
                 require(response.geturl() == url, "api_redirect")
@@ -278,6 +300,9 @@ class GitHub:
                 data = response.read(MAX_JSON + 1)
                 require(len(data) <= MAX_JSON, "api_response_too_large")
                 return parse_json(data)
+        except urllib.error.HTTPError as exc:
+            # HTTPError 是 URLError 子类；单独带出状态码（不含 URL/响应体），区分鉴权/权限与网络失败。
+            raise Rejected(f"github_api_http_{exc.code}") from exc
         except (urllib.error.URLError, TimeoutError) as exc:
             raise Rejected("github_api_failed") from exc
 
@@ -287,14 +312,16 @@ class GitHub:
         for page in range(1, 11):
             value = self.call(f"{endpoint}?per_page=100&page={page}")
             if key is not None:
-                require(isinstance(value, dict) and type(value.get("total_count")) is int and
-                        0 <= value["total_count"] < 1000, "pagination_limit_or_protocol")
+                require(
+                    isinstance(value, dict) and type(value.get("total_count")) is int
+                    and 0 <= value["total_count"] < 1000, "pagination_limit_or_protocol")
                 require(total is None or total == value["total_count"], "pagination_changed")
                 total = value["total_count"]
                 value = value.get(key)
-            require(isinstance(value, list) and len(value) <= 100 and
-                    all(isinstance(item, dict) and type(item.get("id")) is int and item["id"] > 0 for item in value),
-                    "pagination_protocol")
+            require(
+                isinstance(value, list) and len(value) <= 100
+                and all(isinstance(item, dict) and type(item.get("id")) is int and item["id"] > 0 for item in value),
+                "pagination_protocol")
             items.extend(value)
             require(len(items) < 1000 and len({item["id"] for item in items}) == len(items), "pagination_incomplete")
             if len(value) < 100:
@@ -305,9 +332,11 @@ class GitHub:
     def download_request(self, artifact_id):
         artifact_id = positive_id(artifact_id)
         url = f"https://api.github.com/repos/{self.repository}/actions/artifacts/{artifact_id}/zip"
-        first = urllib.request.Request(url, headers={"Authorization": "Bearer " + self.token,
-                                                    "Accept": "application/vnd.github+json",
-                                                    "X-GitHub-Api-Version": "2022-11-28"})
+        first = urllib.request.Request(
+            url, headers={
+                "Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28"
+            })
         # 只捕获官方302，不让urllib把GitHub token带到第二跳。
         try:
             with urllib.request.build_opener(ArchiveRedirect()).open(first, timeout=30):
@@ -322,10 +351,12 @@ class GitHub:
             raise Rejected("request_download_failed_new_request_required") from exc
         parsed = urllib.parse.urlsplit(signed)
         host = parsed.hostname or ""
-        require(parsed.scheme == "https" and parsed.username is None and parsed.password is None and
-                parsed.port in {None, 443} and not parsed.fragment and
-                any(host.endswith(suffix) for suffix in (".blob.core.windows.net", ".s3.amazonaws.com",
-                                                          ".actions.githubusercontent.com")), "artifact_signed_url_rejected")
+        require(
+            parsed.scheme == "https" and parsed.username is None and parsed.password is None
+            and parsed.port in {None, 443} and not parsed.fragment and any(
+                host.endswith(suffix)
+                for suffix in (".blob.core.windows.net", ".s3.amazonaws.com", ".actions.githubusercontent.com")),
+            "artifact_signed_url_rejected")
         second = urllib.request.Request(signed, headers={"Accept": "application/octet-stream"})
         try:
             with urllib.request.build_opener(NoRedirect()).open(second, timeout=30) as response:
@@ -358,8 +389,7 @@ class GitHub:
         require(pr.get("state") == "open" and not pr.get("merged"), "pr_not_open")
         require(pr["base"]["ref"] == "main", "pr_base_not_main")
         require(pr["base"]["repo"]["full_name"] == self.repository, "foreign_base")
-        require(pr["head"]["repo"] is not None and
-                pr["head"]["repo"]["full_name"] == self.repository, "fork_rejected")
+        require(pr["head"]["repo"] is not None and pr["head"]["repo"]["full_name"] == self.repository, "fork_rejected")
         require(pr["head"]["sha"] == head, "approved_head_changed")
         return pr
 
@@ -435,21 +465,22 @@ def resolve(args):
         comment_id = comment["id"]
         approval_body = comment["body"]
         current = api.call(f"/issues/comments/{comment_id}")
-        require(current["body"] == approval_body and current["user"]["id"] == actor_id and
-                current["created_at"] == current["updated_at"] and
-                current.get("issue_url") == f"https://api.github.com/repos/{repository}/issues/{pr_number}",
-                "approval_comment_changed")
+        require(
+            current["body"] == approval_body and current["user"]["id"] == actor_id
+            and current["created_at"] == current["updated_at"]
+            and current.get("issue_url") == f"https://api.github.com/repos/{repository}/issues/{pr_number}",
+            "approval_comment_changed")
     elif event_name == "push":
         # push 调试路径不查协作者 REST 权限（能推送到该分支已证明写权限），身份直接取事件
         # sender，resolve 因此零 API 依赖；OLD=上一次push的head（须已含冻结套件），NEW=本次push；
         # 分支首推 fail-closed。真实 push 事件的 ref 带 refs/heads/ 前缀，两种形式均接受。
         sender = event.get("sender") or {}
-        require(sender.get("login") == actor and type(sender.get("id")) is int and
-                sender["id"] > 0, "push_sender_protocol")
+        require(
+            sender.get("login") == actor and type(sender.get("id")) is int and sender["id"] > 0, "push_sender_protocol")
         actor_id = sender["id"]
-        require(event.get("ref") in (DEBUG_BRANCH, "refs/heads/" + DEBUG_BRANCH) and
-                event.get("deleted") is False and
-                event.get("forced") in (True, False), "push_event_protocol")
+        require(
+            event.get("ref") in (DEBUG_BRANCH, "refs/heads/" + DEBUG_BRANCH) and event.get("deleted") is False
+            and event.get("forced") in (True, False), "push_event_protocol")
         base = full_sha(event.get("before"))
         head = full_sha(event.get("after"))
         require(base != "0" * 40, "push_base_unknown_second_push_required")
@@ -479,17 +510,18 @@ def resolve(args):
         archive = git(args.repository, "archive", "--format=tar", sha)
         require(len(archive) <= 1024 * 1024 * 1024, "source_archive_too_large")
         archive_digests[side] = digest(archive)
-    request = {"schema_version": 1, "repository": repository, "base_sha": base, "head_sha": head,
-               "control_sha": control, "actor": actor, "actor_id": actor_id, "event_name": event_name,
-               "pr_number": pr_number, "comment_id": comment_id, "approval_body": approval_body,
-               "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-               "board": "ZW-M890P", "image": image, "deployment_confirmed": True,
-               "source_archive_sha256": archive_digests,
-               "suite_sha256": digest(canonical(entries)),
-               "manifest_sha256": digest(git_file(args.repository, base, SUITE + "/ci_manifest.json")),
-               "controller_sha256": digest(git_file(args.repository, control, CONTROLLER)),
-               "timer_sha256": digest(git_file(args.repository, control, SUITE + "/measurement.py")),
-               "adapter_sha256": digest(git_file(args.repository, control, SUITE + "/bench_case.py"))}
+    request = {
+        "schema_version": 1, "repository": repository, "base_sha": base, "head_sha": head, "control_sha": control,
+        "actor": actor, "actor_id": actor_id, "event_name": event_name, "pr_number": pr_number, "comment_id":
+        comment_id, "approval_body": approval_body, "run_id": os.environ["GITHUB_RUN_ID"], "run_attempt":
+        os.environ["GITHUB_RUN_ATTEMPT"], "board": "ZW-M890P", "image": image, "deployment_confirmed": True,
+        "source_archive_sha256": archive_digests, "suite_sha256": digest(canonical(entries)), "manifest_sha256":
+        digest(git_file(args.repository, base, SUITE + "/ci_manifest.json")), "controller_sha256": digest(
+            git_file(args.repository, control,
+                     CONTROLLER)), "timer_sha256": digest(git_file(args.repository, control,
+                                                                   SUITE + "/measurement.py")), "adapter_sha256":
+        digest(git_file(args.repository, control, SUITE + "/bench_case.py"))
+    }
     request["request_id"] = seal_request(request)
     check_request(request)
     write_json(args.output, request)
@@ -501,11 +533,13 @@ def resolve(args):
 
 
 def verify_local_control(request, repository):
-    require(digest(bounded_read(Path(repository) / ".github/ppu-ci", "model_op_perf.py", MAX_LOG)) ==
-            request["controller_sha256"], "controller_digest_changed")
+    require(
+        digest(bounded_read(Path(repository) / ".github/ppu-ci", "model_op_perf.py",
+                            MAX_LOG)) == request["controller_sha256"], "controller_digest_changed")
     for name, field in (("measurement.py", "timer_sha256"), ("bench_case.py", "adapter_sha256")):
-        require(digest(bounded_read(Path(repository) / SUITE, name, MAX_LOG)) == request[field],
-                "trusted_helper_digest_changed")
+        require(
+            digest(bounded_read(Path(repository) / SUITE, name, MAX_LOG)) == request[field],
+            "trusted_helper_digest_changed")
 
 
 def prepare(args):
@@ -527,8 +561,9 @@ def prepare(args):
     archives = {}
     for side, field in (("OLD", "base_sha"), ("NEW", "head_sha")):
         archive = git(args.repository, "archive", "--format=tar", request[field])
-        require(len(archive) <= 1024 * 1024 * 1024 and digest(archive) == request["source_archive_sha256"][side],
-                "source_archive_changed")
+        require(
+            len(archive) <= 1024 * 1024 * 1024 and digest(archive) == request["source_archive_sha256"][side],
+            "source_archive_changed")
         atomic_bytes(output / (side + ".tar"), archive)
         archives[side] = {"source_sha": request[field], "archive_sha256": digest(archive)}
     write_json(output / "archives.json", archives)
@@ -559,8 +594,8 @@ def run_process(command, cwd, env, log, timeout, deadline=None):
     log.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     with open(log, "xb") as stream:
-        process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stream,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
         try:
             while process.poll() is None:
                 require(time.monotonic() - started < budget, "process_timeout")
@@ -609,23 +644,27 @@ def extract_source(archive, target):
 
 def isolated_environment(side_root):
     # 只继承 SDK/设备运行时；不继承 GitHub、Code、发布或代理凭据。
-    allowed = {"PATH", "LD_LIBRARY_PATH", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH",
-               "PPU_SDK_HOME", "PPU_HOME", "HGGC_HOME", "HGGC_RUNTIME_PATH", "CUDA_VISIBLE_DEVICES",
-               "PPU_VISIBLE_DEVICES", "HGGC_VISIBLE_DEVICES"}
+    allowed = {
+        "PATH", "LD_LIBRARY_PATH", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "PPU_SDK_HOME",
+        "PPU_HOME", "HGGC_HOME", "HGGC_RUNTIME_PATH", "CUDA_VISIBLE_DEVICES", "PPU_VISIBLE_DEVICES",
+        "HGGC_VISIBLE_DEVICES"
+    }
     env = {key: value for key, value in os.environ.items() if key in allowed}
     root = Path(side_root)
-    directories = {"HOME": root / "home", "TMPDIR": root / "tmp", "XDG_CACHE_HOME": root / "xdg-cache",
-                   "TRITON_HOME": root / "home", "TRITON_CACHE_DIR": root / "jit-cache",
-                   "TORCHINDUCTOR_CACHE_DIR": root / "torch-cache", "TORCH_EXTENSIONS_DIR": root / "torch-extensions",
-                   "PIP_CACHE_DIR": root / "pip-cache"}
+    directories = {
+        "HOME": root / "home", "TMPDIR": root / "tmp", "XDG_CACHE_HOME": root / "xdg-cache", "TRITON_HOME":
+        root / "home", "TRITON_CACHE_DIR": root / "jit-cache", "TORCHINDUCTOR_CACHE_DIR": root / "torch-cache",
+        "TORCH_EXTENSIONS_DIR": root / "torch-extensions", "PIP_CACHE_DIR": root / "pip-cache"
+    }
     for key, path in directories.items():
         path.mkdir(parents=True, exist_ok=True)
         env[key] = str(path)
-    env.update({"MAX_JOBS": "16", "BUILD_PLATFORM": "ubuntu", "BUILD_DEVICE_PPU": "1",
-                "TRITON_LLVM_SYSTEM_SUFFIX": "ubuntu-x64", "TRITON_CACHE_DEPENDENCY_DOWNLOADS": "1",
-                "TRITON_DEPENDENCY_BASE_URL": "https://download.t-head.cn/artifactory/generic-tools/triton/deps",
-                "PYTHONNOUSERSITE": "1", "PIP_CONFIG_FILE": os.devnull, "PIP_NO_INDEX": "1",
-                "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
+    env.update({
+        "MAX_JOBS": "16", "BUILD_PLATFORM": "ubuntu", "BUILD_DEVICE_PPU": "1", "TRITON_LLVM_SYSTEM_SUFFIX":
+        "ubuntu-x64", "TRITON_CACHE_DEPENDENCY_DOWNLOADS": "1", "TRITON_DEPENDENCY_BASE_URL":
+        "https://download.t-head.cn/artifactory/generic-tools/triton/deps", "PYTHONNOUSERSITE": "1", "PIP_CONFIG_FILE":
+        os.devnull, "PIP_NO_INDEX": "1", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"
+    })
     return env
 
 
@@ -683,8 +722,9 @@ def check_staged_suite(staging, request):
         require(not path.is_absolute() and ".." not in path.parts, "staged_suite_path")
         data = bounded_read(Path(staging) / "suite" / path.parent, path.name, MAX_LOG)
         require(digest(data) == entry["sha256"], "staged_suite_digest")
-    require(digest(bounded_read(Path(staging) / "suite", "ci_manifest.json")) ==
-            request["manifest_sha256"], "staged_manifest_digest")
+    require(
+        digest(bounded_read(Path(staging) / "suite", "ci_manifest.json")) == request["manifest_sha256"],
+        "staged_manifest_digest")
 
 
 def execute(args):
@@ -706,8 +746,9 @@ def execute(args):
     require(str(remote) == "/mnt/wl_nas/devops/model-op-perf" + expected_suffix, "result_directory_scope")
     remote.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 300 * 60
-    completion = {"schema_version": 1, "request_id": request["request_id"], "processes": [],
-                  "status": "failed", "error": None}
+    completion = {
+        "schema_version": 1, "request_id": request["request_id"], "processes": [], "status": "failed", "error": None
+    }
     write_json(results / "request.json", request)
     transfer(results, remote, "request.json")
     contexts = {}
@@ -719,9 +760,10 @@ def execute(args):
             source = side_root / "source"
             archive_path = Path(args.staging) / (side + ".tar")
             archive_data = bounded_read(archive_path.parent, archive_path.name, 1024 * 1024 * 1024)
-            require(archives[side]["source_sha"] == request[field] and
-                    digest(archive_data) == archives[side]["archive_sha256"] == request["source_archive_sha256"][side],
-                    "source_archive_identity")
+            require(
+                archives[side]["source_sha"] == request[field]
+                and digest(archive_data) == archives[side]["archive_sha256"] == request["source_archive_sha256"][side],
+                "source_archive_identity")
             extract_source(archive_path, source)
             env = isolated_environment(side_root)
             seed_llvm(source, env, args.shared_archives)
@@ -729,8 +771,8 @@ def execute(args):
             build_started = time.monotonic()
             venv_log = side + ".venv.log"
             try:
-                rc = run_process([sys.executable, "-I", "-m", "venv", "--system-site-packages", str(venv)],
-                                 side_root, env, results / venv_log, 300, deadline)
+                rc = run_process([sys.executable, "-I", "-m", "venv", "--system-site-packages",
+                                  str(venv)], side_root, env, results / venv_log, 300, deadline)
             finally:
                 transfer_available(results, remote, [venv_log])
             require(rc == 0, "venv_failed")
@@ -740,8 +782,9 @@ def execute(args):
             wheel_dir = side_root / "wheels"
             build_log = side + ".build.log"
             try:
-                rc = run_process([str(python), "setup.py", "bdist_wheel", "--dist-dir", str(wheel_dir)],
-                                 source, env, results / build_log, 5400 - (time.monotonic() - build_started), deadline)
+                rc = run_process([str(python), "setup.py", "bdist_wheel", "--dist-dir",
+                                  str(wheel_dir)], source, env, results / build_log,
+                                 5400 - (time.monotonic() - build_started), deadline)
             finally:
                 if (results / build_log).exists():
                     transfer(results, remote, build_log, MAX_LOG)
@@ -753,15 +796,18 @@ def execute(args):
             wheel_sha = digest(wheel_data)
             install_log = side + ".install.log"
             try:
-                rc = run_process([str(python), "-I", "-m", "pip", "install", "--no-index", "--no-deps",
-                                  "--ignore-installed", str(wheel)], side_root, env, results / install_log,
-                                 5400 - (time.monotonic() - build_started), deadline)
+                rc = run_process([
+                    str(python), "-I", "-m", "pip", "install", "--no-index", "--no-deps", "--ignore-installed",
+                    str(wheel)
+                ], side_root, env, results / install_log, 5400 - (time.monotonic() - build_started), deadline)
             finally:
                 transfer_available(results, remote, [install_log])
             require(rc == 0, "wheel_install_failed")
-            identity = {"schema_version": 1, "request_id": request["request_id"], "side": side,
-                        "source_sha": request[field], "wheel_sha256": wheel_sha, "wheel": str(wheel),
-                        "venv": str(venv), "source_archive_sha256": archives[side]["archive_sha256"]}
+            identity = {
+                "schema_version": 1, "request_id": request["request_id"], "side": side, "source_sha": request[field],
+                "wheel_sha256": wheel_sha, "wheel": str(wheel), "venv": str(venv), "source_archive_sha256":
+                archives[side]["archive_sha256"]
+            }
             identity_path = side_root / "identity.json"
             write_json(identity_path, identity)
             contexts[side] = (side_root, python, env, identity_path)
@@ -777,11 +823,15 @@ def execute(args):
                     log = results / (stem + ".log")
                     status = "failed"
                     try:
-                        rc = run_process([str(python), "-I", str(measurement), "--suite", str(Path(args.staging) / "suite"),
-                                          "--request", str(Path(args.staging) / "request.json"),
-                                          "--identity", str(identity_path), "--instance", instance,
-                                          "--side", side, "--round", str(round_index), "--output", str(output)],
-                                         side_root, env, log, 300, deadline)
+                        rc = run_process([
+                            str(python), "-I",
+                            str(measurement), "--suite",
+                            str(Path(args.staging) / "suite"), "--request",
+                            str(Path(args.staging) / "request.json"), "--identity",
+                            str(identity_path), "--instance", instance, "--side", side, "--round",
+                            str(round_index), "--output",
+                            str(output)
+                        ], side_root, env, log, 300, deadline)
                         require(rc == 0, "measurement_failed")
                         status = "succeeded"
                     finally:
@@ -797,122 +847,159 @@ def execute(args):
 
 
 DEFAULT_CASES = {
-    "matmul_kernel_triton_basic": {"dtype": "fp16", "test": {"M": 2048, "N": 2048, "K": 2048}, "tiling": {
-            "BLOCK_SIZE_M": 128,
-            "BLOCK_SIZE_N": 256,
-            "BLOCK_SIZE_K": 64,
-            "GROUP_SIZE_M": 8,
-            "num_warps": 8,
-            "num_stages": 3,
-            "ACTIVATION": ""
-        }, "correctness": {"seed": 42, "atol": 0.08, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"},
-    "rms_norm_kernel_triton_vllm": {"dtype": "fp16", "test": {"batch_size": 64, "hidden_size": 4096, "eps": 1e-06}, "tiling": {"BLOCK_SIZE": 1024, "num_warps": 4}, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "original_wrapper_including_output_allocation"},
-    "attn_bwd_triton_basic": {"dtype": "fp16", "test": {"Z": 4, "H": 32, "N_CTX": 1024, "HEAD_DIM": 64, "causal": True}, "tiling": {
-            "BLOCK_M1": 32,
-            "BLOCK_N1": 128,
-            "BLOCK_M2": 128,
-            "BLOCK_N2": 32,
-            "num_warps": 4,
-            "num_stages": 2
-        }, "correctness": {"seed": 42, "atol": 0.02, "rtol": 0.02}, "scope": "original_wrapper_including_output_allocation"},
-    "attn_fwd_aiu_triton_basic": {"dtype": "fp16", "test": {"Z": 4, "H": 32, "N_CTX": 512, "HEAD_DIM": 64, "causal": False}, "tiling": {"BLOCK_M": 64, "BLOCK_N": 32, "num_warps": 4, "num_stages": 2}, "correctness": {"seed": 42, "atol": 0.03, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"},
-    "attn_fwd_triton_basic": {"dtype": "fp16", "test": {"Z": 4, "H": 32, "N_CTX": 1024, "HEAD_DIM": 64, "causal": False}, "tiling": {"BLOCK_M": 64, "BLOCK_N": 32, "warp_specialize": False, "num_warps": 4, "num_stages": 2}, "correctness": {"seed": 42, "atol": 0.03, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"},
-    "block_scale_fp4_matmul_aiu_triton_basic": {"dtype": "mxfp4", "test": {"M": 1024, "N": 1024, "K": 1024}, "tiling": {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64, "num_warps": 4, "num_stages": 3}, "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02}, "scope": "preallocated_direct_kernel_launch"},
-    "block_scale_fp4_matmul_reshape_aiu_triton_basic": {"dtype": "mxfp4", "test": {"M": 1024, "N": 1024, "K": 1024}, "tiling": {
-            "BLOCK_M": 128,
-            "BLOCK_N": 128,
-            "BLOCK_K": 128,
-            "GROUP_SIZE_M": 32,
-            "USE_2D_SCALE_LOAD": True,
-            "num_warps": 4,
-            "num_stages": 2
-        }, "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02}, "scope": "preallocated_direct_kernel_launch"},
-    "block_scale_fp4_matmul_triton_basic": {"dtype": "mxfp4", "test": {"M": 2048, "N": 2048, "K": 2048}, "tiling": {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64, "num_warps": 4, "num_stages": 3}, "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02}, "scope": "preallocated_direct_kernel_launch"},
-    "bmm_kernel_triton_vllm": {"dtype": "fp16", "test": {"B": 4, "M": 1024, "N": 4096, "K": 4096}, "tiling": {
-            "BLOCK_SIZE_M": 64,
-            "BLOCK_SIZE_N": 128,
-            "BLOCK_SIZE_K": 32,
-            "num_warps": 4,
-            "num_stages": 2
-        }, "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.1}, "scope": "original_wrapper_including_output_allocation"},
-    "causal_conv1d_fwd_kernel_triton_sglang": {"dtype": "bf16", "test": {"batch": 4, "dim": 64, "seqlen": 8, "width": 4}, "tiling": {"num_warps": 2, "num_stages": 1}, "correctness": {"seed": 42, "atol": 0.05, "rtol": 0.05}, "scope": "original_wrapper_including_output_allocation"},
-    "chunk_fwd_kernel_h_reduction_triton_fla": {"dtype": "fp32", "test": {"B": 4, "T": 2048, "H": 16, "K": 128, "V": 128}, "tiling": {"BK": 16, "BV": 32, "num_warps": 2, "num_stages": 2}, "correctness": {"seed": 42, "atol": 1e-05, "rtol": 0.001}, "scope": "preallocated_direct_kernel_launch"},
-    "chunk_local_cumsum_scalar_kernel_triton_fla": {"dtype": "fp32", "test": {"B": 1, "T": 8192, "H": 96, "BT": 64}, "tiling": {"num_warps": 1}, "correctness": {"seed": 42, "atol": 1e-05, "rtol": 1e-05}, "scope": "original_wrapper_including_output_allocation"},
-    "chunk_scan_fwd_kernel_triton_vllm": {"dtype": "fp16", "test": {
-            "batch": 1,
-            "seqlen": 2048,
-            "nheads": 128,
-            "headdim": 64,
-            "chunk_size": 256,
-            "dstate": 128
-        }, "tiling": {
-            "BLOCK_SIZE_M": 32,
-            "BLOCK_SIZE_N": 32,
-            "BLOCK_SIZE_K": 32,
-            "num_warps": 4,
-            "num_stages": 2
-        }, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "original_wrapper_preallocated_output"},
-    "elementwise_mul_kernel_triton_fla": {"dtype": "bf16", "test": {"N": 4194304, "D": 4096}, "tiling": {"num_warps": 1}, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "preallocated_direct_kernel_launch"},
-    "fused_add_rms_norm_forward_kernel_triton_liger": {"dtype": "bf16", "test": {"batch_size": 1024, "hidden_size": 4096}, "tiling": {"num_warps": 1}, "correctness": {"seed": 42, "atol": 0.2, "rtol": 0.02}, "scope": "original_wrapper_including_output_allocation"},
-    "fused_moe_kernel_triton_vllm": {"dtype": "fp16", "test": {
-            "num_tokens": 1,
-            "hidden_dim": 4096,
-            "intermediate_dim": 28672,
-            "num_experts": 8,
-            "top_k": 2
-        }, "tiling": {
-            "BLOCK_SIZE_M": 16,
-            "BLOCK_SIZE_N": 32,
-            "BLOCK_SIZE_K": 64,
-            "GROUP_SIZE_M": 1,
-            "num_warps": 4,
+    "matmul_kernel_triton_basic": {
+        "dtype": "fp16", "test": {"M": 2048, "N": 2048, "K": 2048}, "tiling": {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8,
+            "num_stages": 3, "ACTIVATION": ""
+        }, "correctness": {"seed": 42, "atol": 0.08, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "rms_norm_kernel_triton_vllm": {
+        "dtype": "fp16", "test": {"batch_size": 64, "hidden_size": 4096, "eps":
+                                  1e-06}, "tiling": {"BLOCK_SIZE": 1024, "num_warps": 4}, "correctness":
+        {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "attn_bwd_triton_basic": {
+        "dtype": "fp16", "test": {"Z": 4, "H": 32, "N_CTX": 1024, "HEAD_DIM": 64, "causal": True}, "tiling":
+        {"BLOCK_M1": 32, "BLOCK_N1": 128, "BLOCK_M2": 128, "BLOCK_N2": 32, "num_warps": 4, "num_stages": 2},
+        "correctness": {"seed": 42, "atol": 0.02, "rtol": 0.02}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "attn_fwd_aiu_triton_basic": {
+        "dtype": "fp16", "test": {"Z": 4, "H": 32, "N_CTX": 512, "HEAD_DIM": 64, "causal":
+                                  False}, "tiling": {"BLOCK_M": 64, "BLOCK_N": 32, "num_warps": 4, "num_stages": 2},
+        "correctness": {"seed": 42, "atol": 0.03, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "attn_fwd_triton_basic": {
+        "dtype": "fp16", "test": {"Z": 4, "H": 32, "N_CTX": 1024, "HEAD_DIM": 64, "causal": False}, "tiling":
+        {"BLOCK_M": 64, "BLOCK_N": 32, "warp_specialize": False, "num_warps": 4, "num_stages":
+         2}, "correctness": {"seed": 42, "atol": 0.03, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "block_scale_fp4_matmul_aiu_triton_basic": {
+        "dtype": "mxfp4", "test": {"M": 1024, "N": 1024, "K": 1024}, "tiling":
+        {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64, "num_warps": 4, "num_stages":
+         3}, "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic": {
+        "dtype": "mxfp4", "test": {"M": 1024, "N": 1024, "K": 1024}, "tiling": {
+            "BLOCK_M": 128, "BLOCK_N": 128, "BLOCK_K": 128, "GROUP_SIZE_M": 32, "USE_2D_SCALE_LOAD": True, "num_warps":
+            4, "num_stages": 2
+        }, "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "block_scale_fp4_matmul_triton_basic": {
+        "dtype": "mxfp4", "test": {"M": 2048, "N": 2048, "K": 2048}, "tiling":
+        {"BLOCK_M": 64, "BLOCK_N": 64, "BLOCK_K": 64, "num_warps": 4, "num_stages":
+         3}, "correctness": {"seed": 42, "atol": 0.1, "rtol": 0.02}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "bmm_kernel_triton_vllm": {
+        "dtype": "fp16", "test": {"B": 4, "M": 1024, "N": 4096, "K": 4096}, "tiling":
+        {"BLOCK_SIZE_M": 64, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 32, "num_warps": 4, "num_stages": 2}, "correctness":
+        {"seed": 42, "atol": 0.1, "rtol": 0.1}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "causal_conv1d_fwd_kernel_triton_sglang": {
+        "dtype": "bf16", "test": {"batch": 4, "dim": 64, "seqlen": 8, "width":
+                                  4}, "tiling": {"num_warps": 2, "num_stages": 1}, "correctness":
+        {"seed": 42, "atol": 0.05, "rtol": 0.05}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "chunk_fwd_kernel_h_reduction_triton_fla": {
+        "dtype": "fp32", "test": {"B": 4, "T": 2048, "H": 16, "K": 128, "V":
+                                  128}, "tiling": {"BK": 16, "BV": 32, "num_warps": 2, "num_stages": 2}, "correctness":
+        {"seed": 42, "atol": 1e-05, "rtol": 0.001}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "chunk_local_cumsum_scalar_kernel_triton_fla": {
+        "dtype": "fp32", "test": {"B": 1, "T": 8192, "H": 96, "BT": 64}, "tiling": {"num_warps": 1}, "correctness":
+        {"seed": 42, "atol": 1e-05, "rtol": 1e-05}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "chunk_scan_fwd_kernel_triton_vllm": {
+        "dtype": "fp16", "test":
+        {"batch": 1, "seqlen": 2048, "nheads": 128, "headdim": 64, "chunk_size": 256, "dstate":
+         128}, "tiling": {"BLOCK_SIZE_M": 32, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 32, "num_warps": 4, "num_stages": 2},
+        "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "original_wrapper_preallocated_output"
+    },
+    "elementwise_mul_kernel_triton_fla": {
+        "dtype": "bf16", "test": {"N": 4194304, "D": 4096}, "tiling": {"num_warps": 1}, "correctness":
+        {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "fused_add_rms_norm_forward_kernel_triton_liger": {
+        "dtype": "bf16", "test": {"batch_size": 1024, "hidden_size": 4096}, "tiling": {"num_warps": 1}, "correctness":
+        {"seed": 42, "atol": 0.2, "rtol": 0.02}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "fused_moe_kernel_triton_vllm": {
+        "dtype": "fp16", "test":
+        {"num_tokens": 1, "hidden_dim": 4096, "intermediate_dim": 28672, "num_experts": 8, "top_k": 2}, "tiling": {
+            "BLOCK_SIZE_M": 16, "BLOCK_SIZE_N": 32, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 1, "num_warps": 4, "num_stages":
+            3
+        }, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm": {
+        "dtype": "bf16", "test": {"B": 128, "H": 16, "K": 128, "T": 1, "V":
+                                  128}, "tiling": {"BV": 8, "num_warps": 1, "num_stages": 1}, "correctness":
+        {"seed": 42, "atol": 0.02, "rtol": 0.02}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "fwd_kernel_triton_sglang_extend_attention": {
+        "dtype": "bf16", "test": {"B": 32, "H_Q": 64, "H_KV": 8, "D": 128, "ext": 512, "pref":
+                                  0}, "tiling": {"BLOCK_M": 64, "BLOCK_N": 64, "num_warps": 4, "num_stages": 1},
+        "correctness": {"seed": 42, "atol": 0.05, "rtol": 0.02}, "scope": "original_wrapper_preallocated_output"
+    },
+    "kernel_paged_attention_2d_triton_vllm": {
+        "dtype": "fp16", "test":
+        {"batch": 16, "seq_len": 512, "head_dim": 128, "num_heads": 32, "num_kv_heads": 8, "page_size":
+         16}, "tiling": {"BLOCK_SIZE": 16, "num_warps": 1}, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01},
+        "scope": "original_wrapper_preallocated_output"
+    },
+    "layer_norm_backward_kernel_triton_liger": {
+        "dtype": "bf16", "test": {"D": 4096, "G": "NA", "T": 1024}, "tiling": {"num_warps": 8}, "correctness":
+        {"seed": 42, "atol": 0.02, "rtol": 0.02}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "masked_compaction_triton_triton_kernels": {
+        "dtype": "fp32", "test": {"B": 8192, "K": 4, "n_words": 4}, "tiling": {"num_warps": 1}, "correctness":
+        {"seed": 42, "atol": 0.0, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "matmul_aiu_kernel_triton_basic": {
+        "dtype": "fp16", "test": {"M": 1024, "N": 1024, "K": 1024}, "tiling": {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 256, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "num_warps": 8,
             "num_stages": 3
-        }, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "preallocated_direct_kernel_launch"},
-    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm": {"dtype": "bf16", "test": {"B": 128, "H": 16, "K": 128, "T": 1, "V": 128}, "tiling": {"BV": 8, "num_warps": 1, "num_stages": 1}, "correctness": {"seed": 42, "atol": 0.02, "rtol": 0.02}, "scope": "original_wrapper_including_output_allocation"},
-    "fwd_kernel_triton_sglang_extend_attention": {"dtype": "bf16", "test": {"B": 32, "H_Q": 64, "H_KV": 8, "D": 128, "ext": 512, "pref": 0}, "tiling": {"BLOCK_M": 64, "BLOCK_N": 64, "num_warps": 4, "num_stages": 1}, "correctness": {"seed": 42, "atol": 0.05, "rtol": 0.02}, "scope": "original_wrapper_preallocated_output"},
-    "kernel_paged_attention_2d_triton_vllm": {"dtype": "fp16", "test": {
-            "batch": 16,
-            "seq_len": 512,
-            "head_dim": 128,
-            "num_heads": 32,
-            "num_kv_heads": 8,
-            "page_size": 16
-        }, "tiling": {"BLOCK_SIZE": 16, "num_warps": 1}, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "original_wrapper_preallocated_output"},
-    "layer_norm_backward_kernel_triton_liger": {"dtype": "bf16", "test": {"D": 4096, "G": "NA", "T": 1024}, "tiling": {"num_warps": 8}, "correctness": {"seed": 42, "atol": 0.02, "rtol": 0.02}, "scope": "original_wrapper_including_output_allocation"},
-    "masked_compaction_triton_triton_kernels": {"dtype": "fp32", "test": {"B": 8192, "K": 4, "n_words": 4}, "tiling": {"num_warps": 1}, "correctness": {"seed": 42, "atol": 0.0, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"},
-    "matmul_aiu_kernel_triton_basic": {"dtype": "fp16", "test": {"M": 1024, "N": 1024, "K": 1024}, "tiling": {
-            "BLOCK_SIZE_M": 128,
-            "BLOCK_SIZE_N": 256,
-            "BLOCK_SIZE_K": 64,
-            "GROUP_SIZE_M": 8,
-            "num_warps": 8,
-            "num_stages": 3
-        }, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"},
-    "matmul_kernel_descriptor_persistent_triton_basic": {"dtype": "fp16", "test": {"M": 2048, "N": 2048, "K": 2048}, "tiling": {
-            "BLOCK_SIZE_M": 128,
-            "BLOCK_SIZE_N": 128,
-            "BLOCK_SIZE_K": 64,
-            "GROUP_SIZE_M": 8,
-            "EPILOGUE_SUBTILE": True,
-            "WARP_SPECIALIZE": False,
-            "FLATTEN": True,
-            "num_warps": 4,
-            "num_stages": 2
-        }, "correctness": {"seed": 42, "atol": 0.08, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"},
-    "mean_kernel_triton_vllm": {"dtype": "fp16", "test": {"D0": 1024, "D1": 4096, "D2": 1, "dim": 0}, "tiling": {"BLOCK_SIZE": 128, "num_warps": 1}, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "original_wrapper_including_output_allocation"},
-    "parallel_nsa_fwd_kernel_triton_fla": {"dtype": "bf16", "test": {"B": 1, "H": 1, "HQ": 32, "K": 128, "V": 128, "S": 16, "T": 8192, "BS": 64}, "tiling": {"BV": 16, "num_warps": 1, "num_stages": 1}, "correctness": {"seed": 42, "atol": 0.06, "rtol": 0.01, "lse_atol": 0.01, "lse_rtol": 0.001}, "scope": "preallocated_direct_kernel_launch"},
-    "softmax_single_block_forward_kernel_triton_liger": {"dtype": "bf16", "test": {"M": 1024, "N": 4096}, "tiling": {"num_warps": 4}, "correctness": {"seed": 42, "atol": 0.05, "rtol": 0.05}, "scope": "original_wrapper_including_output_allocation"},
-    "topk_backward_triton_triton_kernels": {"dtype": "bf16", "test": {"n_rows": 1024, "n_expts": 128, "k": 4, "apply_softmax": True}, "tiling": {"num_warps": 1}, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "preallocated_direct_kernel_launch"},
-    "triton_rope_triton_liger": {"dtype": "bf16", "test": {"B": 1, "D": 128, "H": 32, "T": 1024}, "tiling": {"num_warps": 1}, "correctness": {"seed": 42, "atol": 0.1, "rtol": 1e-05}, "scope": "original_wrapper_preallocated_output"},
+        }, "correctness": {"seed": 42, "atol": 0.01, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "matmul_kernel_descriptor_persistent_triton_basic": {
+        "dtype": "fp16", "test": {"M": 2048, "N": 2048, "K": 2048}, "tiling": {
+            "BLOCK_SIZE_M": 128, "BLOCK_SIZE_N": 128, "BLOCK_SIZE_K": 64, "GROUP_SIZE_M": 8, "EPILOGUE_SUBTILE": True,
+            "WARP_SPECIALIZE": False, "FLATTEN": True, "num_warps": 4, "num_stages": 2
+        }, "correctness": {"seed": 42, "atol": 0.08, "rtol": 0.0}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "mean_kernel_triton_vllm": {
+        "dtype": "fp16", "test": {"D0": 1024, "D1": 4096, "D2": 1, "dim":
+                                  0}, "tiling": {"BLOCK_SIZE": 128, "num_warps": 1}, "correctness":
+        {"seed": 42, "atol": 0.01, "rtol": 0.01}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "parallel_nsa_fwd_kernel_triton_fla": {
+        "dtype": "bf16", "test": {"B": 1, "H": 1, "HQ": 32, "K": 128, "V": 128, "S": 16, "T": 8192, "BS":
+                                  64}, "tiling": {"BV": 16, "num_warps": 1, "num_stages": 1}, "correctness":
+        {"seed": 42, "atol": 0.06, "rtol": 0.01, "lse_atol": 0.01, "lse_rtol":
+         0.001}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "softmax_single_block_forward_kernel_triton_liger": {
+        "dtype": "bf16", "test": {"M": 1024, "N": 4096}, "tiling": {"num_warps": 4}, "correctness":
+        {"seed": 42, "atol": 0.05, "rtol": 0.05}, "scope": "original_wrapper_including_output_allocation"
+    },
+    "topk_backward_triton_triton_kernels": {
+        "dtype": "bf16", "test": {"n_rows": 1024, "n_expts": 128, "k": 4, "apply_softmax": True}, "tiling":
+        {"num_warps": 1}, "correctness": {"seed": 42, "atol": 0.01, "rtol":
+                                          0.01}, "scope": "preallocated_direct_kernel_launch"
+    },
+    "triton_rope_triton_liger": {
+        "dtype": "bf16", "test": {"B": 1, "D": 128, "H": 32, "T": 1024}, "tiling": {"num_warps": 1}, "correctness":
+        {"seed": 42, "atol": 0.1, "rtol": 1e-05}, "scope": "original_wrapper_preallocated_output"
+    },
 }
-TIMING = {"helper": "torch_event_v1", "prewarm": 5, "warmup_ms": 25, "rep_ms": 100,
-          "min_samples": 20, "max_attempts": 2, "max_samples": 10000,
-          "cache_clear": {"method": "torch_zero_uint8_before_each_sample", "bytes": 268435456,
-                          "included_in_timed_region": False},
-          "unit": "us", "std": "sample_ddof_1"}
-RECORD_KEYS = {"schema_version", "request_id", "instance", "dtype", "test", "tiling", "side", "round",
-               "attempt", "correctness", "status", "scope", "timing", "raw_samples_us", "p50_us",
-               "mean_us", "std_us", "n", "cv", "provenance"}
+TIMING = {
+    "helper": "torch_event_v1", "prewarm": 5, "warmup_ms": 25, "rep_ms": 100, "min_samples": 20, "max_attempts": 2,
+    "max_samples": 10000, "cache_clear":
+    {"method": "torch_zero_uint8_before_each_sample", "bytes": 268435456, "included_in_timed_region":
+     False}, "unit": "us", "std": "sample_ddof_1"
+}
+RECORD_KEYS = {
+    "schema_version", "request_id", "instance", "dtype", "test", "tiling", "side", "round", "attempt", "correctness",
+    "status", "scope", "timing", "raw_samples_us", "p50_us", "mean_us", "std_us", "n", "cv", "provenance"
+}
 
 
 def finite_number(value):
@@ -924,10 +1011,12 @@ def finite_number(value):
 
 def sample_stats(samples):
     try:
-        result = {"n": len(samples), "p50_us": statistics.median(samples) if samples else None,
-                  "mean_us": statistics.mean(samples) if samples else None,
-                  "std_us": statistics.stdev(samples) if len(samples) > 1 else None,
-                  "cv": statistics.stdev(samples) / statistics.mean(samples) if len(samples) > 1 else None}
+        result = {
+            "n": len(samples), "p50_us": statistics.median(samples) if samples else None, "mean_us":
+            statistics.mean(samples) if samples else None, "std_us":
+            statistics.stdev(samples) if len(samples) > 1 else None, "cv":
+            statistics.stdev(samples) / statistics.mean(samples) if len(samples) > 1 else None
+        }
     except (OverflowError, ValueError, ZeroDivisionError) as exc:
         raise Rejected("invalid_sample_statistics") from exc
     require(all(value is None or finite_number(value) for value in result.values()), "nonfinite_statistics")
@@ -940,18 +1029,18 @@ def validate_record(record, request, key, attempt):
     case = DEFAULT_CASES[instance]
     require(type(record["schema_version"]) is int and record["schema_version"] == 1, "record_schema")
     require(record["request_id"] == request["request_id"], "record_request")
-    require((record["instance"], record["side"], record["round"]) == key and
-            type(record["round"]) is int, "record_process_identity")
+    require((record["instance"], record["side"], record["round"]) == key and type(record["round"]) is int,
+            "record_process_identity")
     require(type(record["attempt"]) is int and record["attempt"] == attempt, "record_attempt")
-    require(record["dtype"] == case["dtype"] and canonical(record["test"]) == canonical(case["test"]) and
-            canonical(record["tiling"]) == canonical(case["tiling"]), "record_case")
+    require(
+        record["dtype"] == case["dtype"] and canonical(record["test"]) == canonical(case["test"])
+        and canonical(record["tiling"]) == canonical(case["tiling"]), "record_case")
     require(record["scope"] == case["scope"] and canonical(record["timing"]) == canonical(TIMING), "record_timing")
     require(record["correctness"] == "passed", "correctness_failed_or_skipped")
     require(record["status"] in {"ok", "insufficient_samples"}, "measurement_status")
     samples = record["raw_samples_us"]
     require(isinstance(samples, list) and len(samples) <= TIMING["max_samples"], "sample_limit")
-    require(all(finite_number(value) and value > 0 for value in samples),
-            "invalid_sample")
+    require(all(finite_number(value) and value > 0 for value in samples), "invalid_sample")
     stats = sample_stats(samples)
     try:
         elapsed_us = math.fsum(samples)
@@ -959,15 +1048,17 @@ def validate_record(record, request, key, attempt):
         raise Rejected("nonfinite_sampling_budget") from exc
     budget_us = TIMING["rep_ms"] * 1000.0
     # sub-10us 内核在 max_samples 截断后总时长可低于 rep 预算；两种完成条件之一即可。
-    require(elapsed_us >= budget_us or math.isclose(elapsed_us, budget_us, rel_tol=1e-12, abs_tol=1e-6)
-            or len(samples) == TIMING["max_samples"], "sampling_budget_incomplete")
+    require(
+        elapsed_us >= budget_us or math.isclose(elapsed_us, budget_us, rel_tol=1e-12, abs_tol=1e-6)
+        or len(samples) == TIMING["max_samples"], "sampling_budget_incomplete")
     require(type(record["n"]) is int and record["n"] == len(samples), "sample_count_mismatch")
     for field in ("p50_us", "mean_us", "std_us", "cv"):
         if stats[field] is None:
             require(record[field] is None, "unexpected_statistic")
         else:
-            require(finite_number(record[field]) and
-                    math.isclose(record[field], stats[field], rel_tol=1e-12, abs_tol=1e-12), "statistic_mismatch")
+            require(
+                finite_number(record[field])
+                and math.isclose(record[field], stats[field], rel_tol=1e-12, abs_tol=1e-12), "statistic_mismatch")
     require((record["status"] == "ok") == (len(samples) >= TIMING["min_samples"]), "sample_status_mismatch")
     provenance = record["provenance"]
     require(isinstance(provenance, dict), "provenance_fields")
@@ -979,19 +1070,23 @@ def validate_record(record, request, key, attempt):
         require(provenance.get(field) == value, "provenance_request_mismatch")
     require(re.fullmatch(r"3\.12\.\d+", provenance["python"]), "python_version")
     require(re.fullmatch(r"2\.13\.\d+(?:[+.-][A-Za-z0-9_.-]+)?", provenance["torch"]), "torch_version")
-    require(provenance["sdk"] == "2.2.0" and provenance["event_backend"] == "torch.cuda" and
-            provenance["sdk_source"] == "deployment_verified_image_contract", "environment_protocol")
+    require(
+        provenance["sdk"] == "2.2.0" and provenance["event_backend"] == "torch.cuda"
+        and provenance["sdk_source"] == "deployment_verified_image_contract", "environment_protocol")
     require(type(provenance["device_index"]) is int and provenance["device_index"] == 0, "device_index")
     for field in ("device_fingerprint", "wheel_sha256", "extension_sha256", "source_archive_sha256"):
         require(isinstance(provenance[field], str) and DIGEST.fullmatch(provenance[field]), "provenance_digest")
     expected_root = f"/workspace/model-op-perf/{side}/venv/"
     for field in ("triton_file", "extension_file", "distribution_root"):
-        require(isinstance(provenance[field], str) and provenance[field].startswith(expected_root) and
-                ".." not in PurePosixPath(provenance[field]).parts, "distribution_path")
-    require(set(provenance) == {"source_sha", "control_sha", "suite_sha256", "manifest_sha256", "image", "board",
-                               "python", "torch", "sdk", "sdk_source", "event_backend", "device_index", "device_fingerprint",
-                               "wheel_sha256", "extension_sha256", "source_archive_sha256", "triton_file",
-                               "extension_file", "distribution_root"}, "provenance_fields")
+        require(
+            isinstance(provenance[field], str) and provenance[field].startswith(expected_root)
+            and ".." not in PurePosixPath(provenance[field]).parts, "distribution_path")
+    require(
+        set(provenance) == {
+            "source_sha", "control_sha", "suite_sha256", "manifest_sha256", "image", "board", "python", "torch", "sdk",
+            "sdk_source", "event_backend", "device_index", "device_fingerprint", "wheel_sha256", "extension_sha256",
+            "source_archive_sha256", "triton_file", "extension_file", "distribution_root"
+        }, "provenance_fields")
     return record
 
 
@@ -1007,14 +1102,15 @@ def parse_process(data, request, key):
 
 
 def expected_processes():
-    return {(instance, side, round_index) for instance in INSTANCES for side in ("OLD", "NEW")
+    return {(instance, side, round_index)
+            for instance in INSTANCES
+            for side in ("OLD", "NEW")
             for round_index in range(1, 4)}
 
 
 def expected_logs():
     names = {f"{instance}.{side}.r{round_index}.log" for instance, side, round_index in expected_processes()}
-    return names | {side + suffix for side in ("OLD", "NEW")
-                    for suffix in (".build.log", ".install.log", ".venv.log")}
+    return names | {side + suffix for side in ("OLD", "NEW") for suffix in (".build.log", ".install.log", ".venv.log")}
 
 
 def log_metadata(root):
@@ -1052,20 +1148,26 @@ def reconcile(root, request, artifact_dir):
     require(names <= allowed, "unexpected_result_file")
     require(canonical(load_json(Path(root) / "request.json")) == canonical(request), "delivered_request_changed")
     completion = load_json(Path(root) / "completion.json")
-    require(set(completion) == {"schema_version", "request_id", "processes", "status", "error"} and
-            type(completion["schema_version"]) is int and completion["schema_version"] == 1 and
-            completion["request_id"] == request["request_id"], "completion_identity")
+    require(
+        set(completion) == {"schema_version", "request_id", "processes", "status", "error"}
+        and type(completion["schema_version"]) is int and completion["schema_version"] == 1
+        and completion["request_id"] == request["request_id"], "completion_identity")
     processes = completion["processes"]
     require(isinstance(processes, list) and len(processes) == len(expected), "missing_processes")
-    require(all(isinstance(item, dict) and set(item) == {"instance", "side", "round", "status"} and
-                type(item["round"]) is int for item in processes), "completion_process_fields")
+    require(
+        all(
+            isinstance(item, dict) and set(item) == {"instance", "side", "round", "status"}
+            and type(item["round"]) is int for item in processes), "completion_process_fields")
     keys = [(item["instance"], item["side"], item["round"]) for item in processes]
     require(len(set(keys)) == len(keys) and set(keys) == expected, "process_set_mismatch")
-    scheduled = [(instance, side, round_index) for round_index, sides in enumerate(ORDER, 1)
-                 for side in sides for instance in INSTANCES]
+    scheduled = [(instance, side, round_index)
+                 for round_index, sides in enumerate(ORDER, 1)
+                 for side in sides
+                 for instance in INSTANCES]
     require(keys == scheduled, "process_order_mismatch")
-    require(completion["status"] == "succeeded" and completion["error"] is None and
-            all(item["status"] == "succeeded" for item in processes), "execution_failed")
+    require(
+        completion["status"] == "succeeded" and completion["error"] is None
+        and all(item["status"] == "succeeded" for item in processes), "execution_failed")
     require(expected_logs() <= names, "missing_process_logs")
     require({item["name"] for item in log_metadata(root)} == expected_logs(), "missing_process_logs")
     records = {}
@@ -1093,30 +1195,32 @@ def compare_records(records):
         for side in ("OLD", "NEW"):
             samples = [records[(instance, side, round_index)][-1] for round_index in range(1, 4)]
             p50s = [record["p50_us"] for record in samples]
-            row[side] = {"p50_us": statistics.median(p50s), "round_p50_us": p50s,
-                         "within_process_cv": [record["cv"] for record in samples],
-                         "cross_round_p50_cv": statistics.stdev(p50s) / statistics.mean(p50s)}
+            row[side] = {
+                "p50_us": statistics.median(p50s), "round_p50_us": p50s, "within_process_cv":
+                [record["cv"] for record in samples], "cross_round_p50_cv":
+                statistics.stdev(p50s) / statistics.mean(p50s)
+            }
         row["speedup_old_over_new"] = row["OLD"]["p50_us"] / row["NEW"]["p50_us"]
         row["time_change_new_over_old_minus_1"] = row["NEW"]["p50_us"] / row["OLD"]["p50_us"] - 1
-        require(finite_number(row["speedup_old_over_new"]) and
-                finite_number(row["time_change_new_over_old_minus_1"]), "nonfinite_comparison")
+        require(
+            finite_number(row["speedup_old_over_new"]) and finite_number(row["time_change_new_over_old_minus_1"]),
+            "nonfinite_comparison")
         rows.append(row)
     return rows, final[0]["provenance"]
 
 
 def render_summary(report):
     request = report["request"]
-    lines = ["## PPU model_op 性能对比（advisory）", "",
-             f"Base: `{request['base_sha']}`", f"Head: `{request['head_sha']}`",
-             f"Control: `{request['control_sha']}`", f"Request: `{request['request_id']}`",
-             f"Image: `{request['image']}`", f"设备: {request['board']}", "",
-             "性能变化不阻断；构建、正确性、超时、完整性及交付失败会阻断。",
-             "固定 suite 来自 base；RMSNorm 包含输出分配。", ""]
+    lines = [
+        "## PPU model_op 性能对比（advisory）", "", f"Base: `{request['base_sha']}`", f"Head: `{request['head_sha']}`",
+        f"Control: `{request['control_sha']}`", f"Request: `{request['request_id']}`", f"Image: `{request['image']}`",
+        f"设备: {request['board']}", "", "性能变化不阻断；构建、正确性、超时、完整性及交付失败会阻断。", "固定 suite 来自 base；RMSNorm 包含输出分配。", ""
+    ]
     if report["errors"]:
         lines.extend(["结果：失败", "", *["- " + error for error in report["errors"]]])
     else:
-        lines.extend(["| 实例 | OLD μs | NEW μs | speedup OLD/NEW | 耗时变化 NEW/OLD−1 | 正确性 |",
-                      "|---|---:|---:|---:|---:|---|"])
+        lines.extend(
+            ["| 实例 | OLD μs | NEW μs | speedup OLD/NEW | 耗时变化 NEW/OLD−1 | 正确性 |", "|---|---:|---:|---:|---:|---|"])
         for row in report["rows"]:
             lines.append(f"| {row['instance']} | {row['OLD']['p50_us']:.6f} | {row['NEW']['p50_us']:.6f} | "
                          f"{row['speedup_old_over_new']:.6f} | "
@@ -1135,8 +1239,10 @@ def render_summary(report):
 
 
 def raw_names():
-    return {f"{instance}.{side}.r{round_index}.jsonl": (instance, side, round_index)
-            for instance, side, round_index in expected_processes()}
+    return {
+        f"{instance}.{side}.r{round_index}.jsonl": (instance, side, round_index)
+        for instance, side, round_index in expected_processes()
+    }
 
 
 REPORT_OUTPUTS = {"summary.txt", "comparison.csv", "junit.xml", "process.log"}
@@ -1146,15 +1252,19 @@ PROTOCOL_ERRORS = (Rejected, OSError, KeyError, TypeError, ValueError, OverflowE
 def report_outputs(result, delivered):
     csv_stream = io.StringIO()
     writer = csv.writer(csv_stream)
-    writer.writerow(["instance", "old_us", "new_us", "speedup_old_over_new", "time_change_new_over_old_minus_1",
-                     "old_within_process_cv", "new_within_process_cv", "old_cross_round_cv", "new_cross_round_cv"])
+    writer.writerow([
+        "instance", "old_us", "new_us", "speedup_old_over_new", "time_change_new_over_old_minus_1",
+        "old_within_process_cv", "new_within_process_cv", "old_cross_round_cv", "new_cross_round_cv"
+    ])
     for row in result["rows"]:
-        writer.writerow([row["instance"], row["OLD"]["p50_us"], row["NEW"]["p50_us"],
-                         row["speedup_old_over_new"], row["time_change_new_over_old_minus_1"],
-                         json.dumps(row["OLD"]["within_process_cv"]), json.dumps(row["NEW"]["within_process_cv"]),
-                         row["OLD"]["cross_round_p50_cv"], row["NEW"]["cross_round_p50_cv"]])
-    suite = ET.Element("testsuite", name="ppu-model-op-perf", tests="2",
-                       failures="2" if result["errors"] else "0")
+        writer.writerow([
+            row["instance"], row["OLD"]["p50_us"], row["NEW"]["p50_us"], row["speedup_old_over_new"],
+            row["time_change_new_over_old_minus_1"],
+            json.dumps(row["OLD"]["within_process_cv"]),
+            json.dumps(row["NEW"]["within_process_cv"]), row["OLD"]["cross_round_p50_cv"],
+            row["NEW"]["cross_round_p50_cv"]
+        ])
+    suite = ET.Element("testsuite", name="ppu-model-op-perf", tests="2", failures="2" if result["errors"] else "0")
     for instance in INSTANCES:
         case = ET.SubElement(suite, "testcase", name=instance, classname="model_op")
         if result["errors"]:
@@ -1165,15 +1275,16 @@ def report_outputs(result, delivered):
         lines.append(f"private_log={item['name']} bytes={item['bytes']} sha256={item['sha256']}")
     for name, (instance, side, round_index) in sorted(raw_names().items()):
         lines.append(f"instance={instance} side={side} round={round_index} validated_raw_delivered={name in delivered}")
-    return {"summary.txt": render_summary(result).encode(), "comparison.csv": csv_stream.getvalue().encode(),
-            "junit.xml": ET.tostring(suite, encoding="utf-8", xml_declaration=True),
-            "process.log": ("\n".join(lines) + "\n").encode()}
+    return {
+        "summary.txt": render_summary(result).encode(), "comparison.csv": csv_stream.getvalue().encode(), "junit.xml":
+        ET.tostring(suite, encoding="utf-8", xml_declaration=True), "process.log": ("\n".join(lines) + "\n").encode()
+    }
 
 
 def current_request(request):
-    require(request["run_id"] == os.environ["GITHUB_RUN_ID"] and
-            request["run_attempt"] == os.environ["GITHUB_RUN_ATTEMPT"],
-            "request_attempt_missing_Re-run all jobs")
+    require(
+        request["run_id"] == os.environ["GITHUB_RUN_ID"] and request["run_attempt"] == os.environ["GITHUB_RUN_ATTEMPT"],
+        "request_attempt_missing_Re-run all jobs")
     require(request["repository"] == os.environ["GITHUB_REPOSITORY"], "request_repository_changed")
 
 
@@ -1185,9 +1296,11 @@ def report(args):
     output = Path(args.output)
     require(not output.exists(), "report_directory_exists")
     output.mkdir(parents=True)
-    result = {"schema_version": 1, "request": request, "rows": [], "environment": None, "errors": [],
-              "performance_advisory_only": True, "status": "failed", "private_log_metadata": [],
-              "delivery": {"files": {}, "missing": sorted(REPORT_OUTPUTS | set(raw_names()))}}
+    result = {
+        "schema_version": 1, "request": request, "rows": [], "environment": None, "errors": [],
+        "performance_advisory_only": True, "status": "failed", "private_log_metadata": [], "delivery":
+        {"files": {}, "missing": sorted(REPORT_OUTPUTS | set(raw_names()))}
+    }
 
     def error(code):
         if code not in result["errors"]:
@@ -1282,7 +1395,8 @@ def report(args):
                 break
     files = dict(delivered)
     before_snapshot = list(result["errors"])
-    expected_outputs = report_outputs({**result, "status": "succeeded" if not result["errors"] else "failed"}, delivered)
+    expected_outputs = report_outputs({**result, "status": "succeeded" if not result["errors"] else "failed"},
+                                      delivered)
     for name, key in sorted(raw_names().items()):
         if name not in delivered:
             continue
@@ -1357,60 +1471,71 @@ def revalidate_request(api, request):
         require(api.ancestor(request["head_sha"], main), "manual_head_no_longer_main_history")
     if request["comment_id"] is not None:
         comment = api.call(f"/issues/comments/{request['comment_id']}")
-        require(comment["body"] == request["approval_body"] and comment["user"]["id"] == request["actor_id"] and
-                comment["created_at"] == comment["updated_at"] and
-                comment.get("issue_url") == f"https://api.github.com/repos/{api.repository}/issues/{request['pr_number']}",
-                "approval_comment_changed")
+        require(
+            comment["body"] == request["approval_body"] and comment["user"]["id"] == request["actor_id"]
+            and comment["created_at"] == comment["updated_at"] and comment.get("issue_url")
+            == f"https://api.github.com/repos/{api.repository}/issues/{request['pr_number']}",
+            "approval_comment_changed")
 
 
 def validate_bundle(root, request, compare_result):
     require(compare_result in {"success", "failure", "cancelled", "skipped"}, "compare_result_protocol")
     result = load_json(Path(root) / "report.json")
-    require(isinstance(result, dict) and type(result.get("schema_version")) is int and
-            result["schema_version"] == 1 and canonical(result.get("request")) == canonical(request),
-            "publish_report_identity")
-    require(set(result) == {"schema_version", "request", "rows", "environment", "errors", "performance_advisory_only",
-                            "status", "private_log_metadata", "delivery"}, "publish_report_fields")
+    require(
+        isinstance(result, dict) and type(result.get("schema_version")) is int and result["schema_version"] == 1
+        and canonical(result.get("request")) == canonical(request), "publish_report_identity")
+    require(
+        set(result) == {
+            "schema_version", "request", "rows", "environment", "errors", "performance_advisory_only", "status",
+            "private_log_metadata", "delivery"
+        }, "publish_report_fields")
     require(result["status"] in {"succeeded", "failed"} and result["performance_advisory_only"] is True,
             "publish_report_status")
     errors = result["errors"]
-    require(isinstance(errors, list) and len(errors) <= 40 and
-            all(isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,120}", code) for code in errors) and
-            (not errors) == (result["status"] == "succeeded"), "publish_report_errors")
+    require(
+        isinstance(errors, list) and len(errors) <= 40
+        and all(isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,120}", code) for code in errors)
+        and (not errors) == (result["status"] == "succeeded"), "publish_report_errors")
     delivery = result["delivery"]
     allowed = REPORT_OUTPUTS | set(raw_names())
-    require(isinstance(delivery, dict) and set(delivery) == {"files", "missing"} and
-            isinstance(delivery["files"], dict) and set(delivery["files"]) <= allowed and
-            all(isinstance(value, str) and DIGEST.fullmatch(value) for value in delivery["files"].values()) and
-            delivery["missing"] == sorted(allowed - set(delivery["files"])), "publish_delivery_manifest")
+    require(
+        isinstance(delivery, dict) and set(delivery) == {"files", "missing"} and isinstance(delivery["files"], dict)
+        and set(delivery["files"]) <= allowed
+        and all(isinstance(value, str) and DIGEST.fullmatch(value) for value in delivery["files"].values())
+        and delivery["missing"] == sorted(allowed - set(delivery["files"])), "publish_delivery_manifest")
     directory = open_directory(root)
     try:
         require(set(os.listdir(directory)) == set(delivery["files"]) | {"report.json"}, "publish_bundle_file_set")
     finally:
         os.close(directory)
-    data = {name: bounded_read(root, name, MAX_LOG if name in REPORT_OUTPUTS else MAX_JSON)
-            for name in delivery["files"]}
+    data = {
+        name: bounded_read(root, name, MAX_LOG if name in REPORT_OUTPUTS else MAX_JSON)
+        for name in delivery["files"]
+    }
     require(all(digest(value) == delivery["files"][name] for name, value in data.items()), "publish_bundle_digest")
     records = {key: parse_process(data[name], request, key) for name, key in raw_names().items() if name in data}
     metadata = result["private_log_metadata"]
-    require(isinstance(metadata, list) and len(metadata) <= len(expected_logs()) and
-            all(isinstance(item, dict) and set(item) == {"name", "bytes", "sha256"} and
-                item["name"] in expected_logs() and type(item["bytes"]) is int and 0 <= item["bytes"] <= MAX_LOG and
-                isinstance(item["sha256"], str) and DIGEST.fullmatch(item["sha256"]) for item in metadata) and
-            len({item["name"] for item in metadata}) == len(metadata), "publish_private_log_metadata")
+    require(
+        isinstance(metadata, list) and len(metadata) <= len(expected_logs()) and all(
+            isinstance(item, dict) and set(item) == {"name", "bytes", "sha256"} and item["name"] in expected_logs()
+            and type(item["bytes"]) is int and 0 <= item["bytes"] <= MAX_LOG and isinstance(item["sha256"], str)
+            and DIGEST.fullmatch(item["sha256"])
+            for item in metadata) and len({item["name"]
+                                           for item in metadata}) == len(metadata), "publish_private_log_metadata")
     require(isinstance(result["rows"], list), "publish_rows")
     if result["rows"] or result["status"] == "succeeded":
         rows, environment = compare_records(records)
-        require(canonical(rows) == canonical(result["rows"]) and
-                canonical(environment) == canonical(result["environment"]), "publish_comparison_changed")
+        require(
+            canonical(rows) == canonical(result["rows"]) and canonical(environment) == canonical(result["environment"]),
+            "publish_comparison_changed")
     else:
         require(result["environment"] is None, "publish_failed_environment")
     if result["status"] == "failed":
         require(compare_result != "success", "failed_report_requires_failed_compare")
     if result["status"] == "succeeded":
         require(compare_result == "success", "successful_report_requires_compare_success")
-        require(not delivery["missing"] and {item["name"] for item in metadata} == expected_logs(),
-                "publish_success_incomplete")
+        require(not delivery["missing"] and {item["name"]
+                                             for item in metadata} == expected_logs(), "publish_success_incomplete")
     expected = report_outputs(result, set(data) & set(raw_names()))
     require(all(data[name] == value for name, value in expected.items() if name in data), "publish_output_changed")
     return result
@@ -1422,14 +1547,15 @@ def timestamp(value):
 
 
 def trusted_run(api, run, workflow_id):
-    require(isinstance(run, dict) and type(run.get("id")) is int and run["id"] > 0 and
-            type(run.get("workflow_id")) is int and run["workflow_id"] == workflow_id and workflow_id > 0 and
-            type(run.get("run_number")) is int and run["run_number"] > 0 and
-            type(run.get("run_attempt")) is int and run["run_attempt"] > 0, "run_identity_protocol")
-    require(run["repository"]["full_name"] == api.repository and
-            run["head_repository"]["full_name"] == api.repository and run["head_branch"] == "main" and
-            run["path"] in {WORKFLOW, WORKFLOW + "@refs/heads/main"} and
-            run["event"] in {"workflow_dispatch", "issue_comment"}, "run_trusted_workflow_source")
+    require(
+        isinstance(run, dict) and type(run.get("id")) is int and run["id"] > 0 and type(run.get("workflow_id")) is int
+        and run["workflow_id"] == workflow_id and workflow_id > 0 and type(run.get("run_number")) is int
+        and run["run_number"] > 0 and type(run.get("run_attempt")) is int and run["run_attempt"] > 0,
+        "run_identity_protocol")
+    require(
+        run["repository"]["full_name"] == api.repository and run["head_repository"]["full_name"] == api.repository
+        and run["head_branch"] == "main" and run["path"] in {WORKFLOW, WORKFLOW + "@refs/heads/main"}
+        and run["event"] in {"workflow_dispatch", "issue_comment"}, "run_trusted_workflow_source")
     timestamp(run["created_at"])
     full_sha(run["head_sha"])
 
@@ -1443,28 +1569,34 @@ def upload_step(api, run, attempt, job_name, step_name, jobs=None):
     selected = [job for job in jobs if job.get("name") == job_name]
     require(len(selected) == 1, "trusted_uploader_job_missing")
     job = selected[0]
-    require(job.get("run_id") == run["id"] and job.get("run_attempt") == attempt and
-            job.get("head_sha") == run["head_sha"] and job.get("status") == "completed", "trusted_uploader_job_identity")
+    require(
+        job.get("run_id") == run["id"] and job.get("run_attempt") == attempt and job.get("head_sha") == run["head_sha"]
+        and job.get("status") == "completed", "trusted_uploader_job_identity")
     steps = [step for step in job.get("steps", []) if step.get("name") == step_name]
-    require(len(steps) == 1 and steps[0].get("status") == "completed" and
-            steps[0].get("conclusion") == "success", "trusted_upload_step_missing")
+    require(
+        len(steps) == 1 and steps[0].get("status") == "completed" and steps[0].get("conclusion") == "success",
+        "trusted_upload_step_missing")
     if job_name == "resolve":
         resolved = [step for step in job["steps"] if step.get("name") == "Resolve immutable approval"]
-        require(job.get("conclusion") == "success" and len(resolved) == 1 and
-                resolved[0].get("status") == "completed" and resolved[0].get("conclusion") == "success" and
-                type(resolved[0].get("number")) is int and type(steps[0].get("number")) is int and
-                resolved[0]["number"] < steps[0]["number"], "trusted_resolver_missing")
+        require(
+            job.get("conclusion") == "success" and len(resolved) == 1 and resolved[0].get("status") == "completed"
+            and resolved[0].get("conclusion") == "success" and type(resolved[0].get("number")) is int
+            and type(steps[0].get("number")) is int and resolved[0]["number"] < steps[0]["number"],
+            "trusted_resolver_missing")
     return steps[0]
 
 
 def artifact_identity(artifact, run, name, step):
-    require(artifact.get("name") == name and type(artifact.get("id")) is int and artifact["id"] > 0 and
-            artifact.get("expired") is False, "artifact_missing_or_expired_new_request_required")
+    require(
+        artifact.get("name") == name and type(artifact.get("id")) is int and artifact["id"] > 0
+        and artifact.get("expired") is False, "artifact_missing_or_expired_new_request_required")
     origin = artifact.get("workflow_run", {})
-    require(origin.get("id") == run["id"] and origin.get("head_branch") == "main" and
-            origin.get("head_sha") == run["head_sha"], "artifact_run_identity")
-    require(timestamp(step["started_at"]) <= timestamp(artifact["created_at"]) <= timestamp(step["completed_at"]),
-            "artifact_upload_time_identity")
+    require(
+        origin.get("id") == run["id"] and origin.get("head_branch") == "main"
+        and origin.get("head_sha") == run["head_sha"], "artifact_run_identity")
+    require(
+        timestamp(step["started_at"]) <= timestamp(artifact["created_at"]) <= timestamp(step["completed_at"]),
+        "artifact_upload_time_identity")
 
 
 def frozen_requests(api, run, repository, artifacts=None):
@@ -1481,13 +1613,15 @@ def frozen_requests(api, run, repository, artifacts=None):
         artifact_identity(artifact, run, prefix + str(attempt), step)
         frozen = api.download_request(artifact["id"])
         check_request(frozen)
-        require(frozen["repository"] == api.repository and frozen["run_id"] == str(run["id"]) and
-                frozen["run_attempt"] == str(attempt) and frozen["control_sha"] == run["head_sha"] and
-                frozen["event_name"] == run["event"], "frozen_request_run_identity")
+        require(
+            frozen["repository"] == api.repository and frozen["run_id"] == str(run["id"])
+            and frozen["run_attempt"] == str(attempt) and frozen["control_sha"] == run["head_sha"]
+            and frozen["event_name"] == run["event"], "frozen_request_run_identity")
         # seal只是内容摘要；真实性依赖固定main workflow中已核验的resolver上传来源。
-        require(api.ancestor(frozen["control_sha"], api.main()) and
-                digest(git_file(repository, frozen["control_sha"], CONTROLLER)) == frozen["controller_sha256"],
-                "frozen_request_control_source")
+        require(
+            api.ancestor(frozen["control_sha"], api.main())
+            and digest(git_file(repository, frozen["control_sha"], CONTROLLER)) == frozen["controller_sha256"],
+            "frozen_request_control_source")
         requests[attempt] = (frozen, artifact["id"])
     return requests
 
@@ -1495,27 +1629,30 @@ def frozen_requests(api, run, repository, artifacts=None):
 def explicitly_skipped(api, run):
     jobs = attempt_jobs(api, run, run["run_attempt"])
     resolvers = [job for job in jobs if job.get("name") == "resolve"]
-    return (len(resolvers) == 1 and resolvers[0].get("run_id") == run["id"] and
-            resolvers[0].get("run_attempt") == run["run_attempt"] and
-            resolvers[0].get("status") == "completed" and resolvers[0].get("conclusion") == "skipped")
+    return (len(resolvers) == 1 and resolvers[0].get("run_id") == run["id"]
+            and resolvers[0].get("run_attempt") == run["run_attempt"] and resolvers[0].get("status") == "completed"
+            and resolvers[0].get("conclusion") == "skipped")
 
 
 def current_run_evidence(api, request, repository):
-    require(os.environ.get("GITHUB_WORKFLOW_REF") == f"{api.repository}/{WORKFLOW}@refs/heads/main" and
-            os.environ.get("GITHUB_WORKFLOW_SHA") == request["control_sha"], "publisher_main_workflow_required")
+    require(
+        os.environ.get("GITHUB_WORKFLOW_REF") == f"{api.repository}/{WORKFLOW}@refs/heads/main"
+        and os.environ.get("GITHUB_WORKFLOW_SHA") == request["control_sha"], "publisher_main_workflow_required")
     run = api.call(f"/actions/runs/{request['run_id']}")
     workflow_id = run.get("workflow_id")
     trusted_run(api, run, workflow_id)
-    require(str(run["id"]) == request["run_id"] and run["head_sha"] == request["control_sha"] and
-            run["run_attempt"] == int(request["run_attempt"]), "publisher_current_run_changed")
+    require(
+        str(run["id"]) == request["run_id"] and run["head_sha"] == request["control_sha"]
+        and run["run_attempt"] == int(request["run_attempt"]), "publisher_current_run_changed")
     artifacts = api.pages(f"/actions/runs/{run['id']}/artifacts", "artifacts")
     request_name = f"model-op-request-{run['id']}-{request['run_attempt']}"
     frozen = frozen_requests(api, run, repository,
                              [artifact for artifact in artifacts if artifact.get("name") == request_name])
     approved = frozen.get(int(request["run_attempt"]))
     require(approved is not None, "request_evidence_missing_Re-run all jobs_or_new_request")
-    require(canonical(approved[0]) == canonical(request) and
-            approved[1] == positive_id(os.environ.get("REQUEST_ARTIFACT_ID")), "publisher_request_artifact_binding")
+    require(
+        canonical(approved[0]) == canonical(request)
+        and approved[1] == positive_id(os.environ.get("REQUEST_ARTIFACT_ID")), "publisher_request_artifact_binding")
     report_id = positive_id(os.environ.get("REPORT_ARTIFACT_ID"))
     reports = [artifact for artifact in artifacts if artifact["id"] == report_id]
     require(len(reports) == 1, "report_artifact_missing")
@@ -1531,19 +1668,22 @@ def latest_request(api, request, repository, current):
             "current_run_not_in_complete_listing")
     require(len({run.get("run_number") for run in runs}) == len(runs), "run_number_ambiguous")
     for run in runs:
-        require(type(run.get("run_number")) is int and run["run_number"] > 0 and
-                type(run.get("run_attempt")) is int and run["run_attempt"] > 0, "run_order_protocol")
+        require(
+            type(run.get("run_number")) is int and run["run_number"] > 0 and type(run.get("run_attempt")) is int
+            and run["run_attempt"] > 0, "run_order_protocol")
         newer = run["run_number"] > current["run_number"]
         same_attempt = run["id"] == current["id"] and run["run_attempt"] > int(request["run_attempt"])
         require(not same_attempt, "stale_report_newer_attempt")
         if not newer:
             continue
-        require(type(run.get("workflow_id")) is int and run["workflow_id"] == current["workflow_id"], "run_workflow_identity")
+        require(
+            type(run.get("workflow_id")) is int and run["workflow_id"] == current["workflow_id"],
+            "run_workflow_identity")
         frozen = frozen_requests(api, run, repository)
         if frozen:
             trusted_run(api, run, current["workflow_id"])
-            if any(item[0]["pr_number"] == request["pr_number"] and
-                   (newer or attempt > int(request["run_attempt"])) for attempt, item in frozen.items()):
+            if any(item[0]["pr_number"] == request["pr_number"] and (newer or attempt > int(request["run_attempt"]))
+                   for attempt, item in frozen.items()):
                 raise Rejected("stale_report_newer_frozen_request")
             # 其他PR或无PR的manual仅在真实不可变request证明归属后排除。
             require(run["run_attempt"] in frozen or explicitly_skipped(api, run),
@@ -1568,8 +1708,9 @@ def approval_comments(api, request, current):
             cutoff = timestamp(approved[0]["created_at"])
         if created < cutoff or comment["created_at"] != comment["updated_at"]:
             continue
-        require(comment.get("issue_url") == f"https://api.github.com/repos/{api.repository}/issues/{number}",
-                "approval_comment_pr_identity")
+        require(
+            comment.get("issue_url") == f"https://api.github.com/repos/{api.repository}/issues/{number}",
+            "approval_comment_pr_identity")
         try:
             author_id = api.permission(comment["user"]["login"])
         except Rejected as exc:
@@ -1584,9 +1725,11 @@ def approval_comments(api, request, current):
 
 def bot_report(comments, number):
     marker = re.compile(r"\A<!-- model-op-perf:pr=([1-9][0-9]*);run=([1-9][0-9]*);attempt=([1-9][0-9]*) -->")
-    reports = [comment for comment in comments if marker.match(comment.get("body", "")) and
-               int(marker.match(comment["body"]).group(1)) == number and
-               comment["user"].get("type") == "Bot" and comment["user"].get("login") == "github-actions[bot]"]
+    reports = [
+        comment for comment in comments
+        if marker.match(comment.get("body", "")) and int(marker.match(comment["body"]).group(1)) == number
+        and comment["user"].get("type") == "Bot" and comment["user"].get("login") == "github-actions[bot]"
+    ]
     require(len(reports) <= 1, "duplicate_bot_report")
     return reports[0]["id"] if reports else None
 
@@ -1595,10 +1738,11 @@ def comment_readback(api, comment, number, body):
     require(isinstance(comment, dict), "comment_write_protocol")
     comment_id = positive_id(comment.get("id"))
     saved = api.call(f"/issues/comments/{comment_id}")
-    require(saved.get("id") == comment_id and saved.get("body") == body and
-            saved.get("issue_url") == f"https://api.github.com/repos/{api.repository}/issues/{number}" and
-            saved["user"].get("type") == "Bot" and saved["user"].get("login") == "github-actions[bot]",
-            "comment_write_readback_failed")
+    require(
+        saved.get("id") == comment_id and saved.get("body") == body
+        and saved.get("issue_url") == f"https://api.github.com/repos/{api.repository}/issues/{number}"
+        and saved["user"].get("type") == "Bot" and saved["user"].get("login") == "github-actions[bot]",
+        "comment_write_readback_failed")
 
 
 def publish(args):
@@ -1633,15 +1777,21 @@ def write_report(api, number, existing, body):
     endpoint = f"/issues/{number}/comments" if existing is None else f"/issues/comments/{existing}"
     try:
         saved = api.call(endpoint, "POST" if existing is None else "PATCH", {"body": body})
-    except Rejected:
+    except Rejected as exc:
         # 响应歧义先回读，绝不盲重试POST而产生重复评论。
         candidates = api.pages(f"/issues/{number}/comments")
-        matches = [comment for comment in candidates if comment.get("body") == body and
-                   comment["user"].get("login") == "github-actions[bot]" and comment["user"].get("type") == "Bot"]
-        require(len(matches) == 1 and (existing is None or matches[0]["id"] == existing), "comment_write_ambiguous")
+        matches = [
+            comment for comment in candidates if comment.get("body") == body
+            and comment["user"].get("login") == "github-actions[bot]" and comment["user"].get("type") == "Bot"
+        ]
+        # 未落地时把原始原因码一并带出（两者都是固定格式，不含路径）。
+        require(
+            len(matches) == 1 and (existing is None or matches[0]["id"] == existing),
+            f"comment_write_ambiguous_after_{exc}")
         saved = matches[0]
-    require(isinstance(saved, dict) and saved.get("body") == body and
-            (existing is None or saved.get("id") == existing), "comment_write_response")
+    require(
+        isinstance(saved, dict) and saved.get("body") == body and (existing is None or saved.get("id") == existing),
+        "comment_write_response")
     comment_readback(api, saved, number, body)
 
 
@@ -1658,10 +1808,10 @@ def publish_debug_pr(request, result):
     pull = pulls[0]
     number = pull.get("number")
     # 评论只允许挂在本次 push 的 head 上，PR 已前移则 fail-closed（由更新的 run 负责发布）。
-    require(type(number) is int and number > 0 and pull.get("head", {}).get("ref") == DEBUG_BRANCH and
-            pull.get("base", {}).get("ref") == "main" and
-            str(pull.get("head", {}).get("sha", "")).lower() == request["head_sha"],
-            "debug_pull_request_head_mismatch")
+    require(
+        type(number) is int and number > 0 and pull.get("head", {}).get("ref") == DEBUG_BRANCH
+        and pull.get("base", {}).get("ref") == "main"
+        and str(pull.get("head", {}).get("sha", "")).lower() == request["head_sha"], "debug_pull_request_head_mismatch")
     existing = bot_report(api.pages(f"/issues/{number}/comments"), number)
     body = (f"<!-- model-op-perf:pr={number};run={request['run_id']};attempt={request['run_attempt']} -->\n"
             "> push 调试路径结果：OLD 为该分支上一次 push，NEW 为本次 push；非 main 基线，"
@@ -1704,10 +1854,12 @@ def main():
     verifier.add_argument("--request", required=True)
     args = parser.parse_args()
     try:
-        {"resolve": resolve, "prepare": prepare, "execute": execute, "report": report, "publish": publish,
-         "check-binding": check_binding, "verify-request": verify_request}[args.command](args)
-    except (Rejected, OSError, ValueError, KeyError, TypeError, OverflowError, ZeroDivisionError,
-            RecursionError, subprocess.TimeoutExpired) as exc:
+        {
+            "resolve": resolve, "prepare": prepare, "execute": execute, "report": report, "publish": publish,
+            "check-binding": check_binding, "verify-request": verify_request
+        }[args.command](args)
+    except (Rejected, OSError, ValueError, KeyError, TypeError, OverflowError, ZeroDivisionError, RecursionError,
+            subprocess.TimeoutExpired) as exc:
         print("model-op-perf: " + (str(exc) if isinstance(exc, Rejected) else "control_failed"), file=sys.stderr)
         return 1
     return 0

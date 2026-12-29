@@ -17,6 +17,7 @@ import triton
 from triton.tools.mxfp import MXFP4Tensor, MXScaleTensor
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import block_scale_fp4_matmul
 
@@ -30,21 +31,33 @@ def matmul_mxfp4_flat(a, b, M, N, K, a_scale, b_scale, VEC_SIZE, pack_along_k):
     BLOCK_K = 128
     c = torch.empty((M, N), device=a.device, dtype=torch.float32)
     stride_scale = (K + VEC_SIZE - 1) // VEC_SIZE
-    grid = (triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N),)
+    grid = (triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N), )
     block_scale_fp4_matmul[grid](
-        a, b, c,
-        a_scale, b_scale,
-        M, N, K,
+        a,
+        b,
+        c,
+        a_scale,
+        b_scale,
+        M,
+        N,
+        K,
         stride_scale,
-        a.stride(0), a.stride(1),
-        b.stride(0), b.stride(1),
-        c.stride(0), c.stride(1),
+        a.stride(0),
+        a.stride(1),
+        b.stride(0),
+        b.stride(1),
+        c.stride(0),
+        c.stride(1),
         VEC_SIZE=VEC_SIZE,
-        BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N, BLOCK_K=BLOCK_K,
-        num_stages=3, PACK_ALONG_K=pack_along_k,
+        BLOCK_M=BLOCK_M,
+        BLOCK_N=BLOCK_N,
+        BLOCK_K=BLOCK_K,
+        num_stages=3,
+        PACK_ALONG_K=pack_along_k,
         num_warps=4,
     )
     return c
+
 
 # 这里只测试整块维度，VEC_SIZE=32 不代表任意32倍数可安全运行。
 CONFIGS_FLAT = [
@@ -55,6 +68,7 @@ CONFIGS_FLAT = [
 
 
 class TestMatmulMXFP4Flat:
+
     @pytest.mark.parametrize("M,N,K", CONFIGS_FLAT)
     def test_correctness(self, M, N, K):
         torch.manual_seed(42)

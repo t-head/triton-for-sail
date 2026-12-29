@@ -14,16 +14,14 @@ import pytest
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import paged_decode_attention
 
 TARGET_KERNEL = "kernel_paged_attention_2d"
 
 
-
-def reference_paged_decode_attention(
-    query, key_cache, value_cache, block_table, seq_lens, num_kv_heads, sm_scale
-):
+def reference_paged_decode_attention(query, key_cache, value_cache, block_table, seq_lens, num_kv_heads, sm_scale):
     """独立 Torch FP32 paged decode attention 参考，支持 GQA。
 
     key_cache:   [num_blks, num_kv_heads, head_size//x, blk_size, x]
@@ -69,14 +67,13 @@ def reference_paged_decode_attention(
 
 @pytest.mark.parametrize(
     "num_seqs,seq_len,num_query_heads,num_kv_heads,head_size,block_size",
-    [
-        (2, 64, 4, 4, 64, 16),     # MHA
-        (2, 128, 8, 2, 64, 16),    # GQA
-        (1, 32, 4, 2, 64, 16),     # 单序列
-        (4, 64, 16, 4, 64, 16),    # 较大头数
-        (2, 96, 8, 2, 64, 32),     # 物理块大小32
-        (2, 128, 8, 1, 128, 16),   # head_dim=128，MQA
-    ],
+    [(2, 64, 4, 4, 64, 16),  # MHA
+     (2, 128, 8, 2, 64, 16),  # GQA
+     (1, 32, 4, 2, 64, 16),  # 单序列
+     (4, 64, 16, 4, 64, 16),  # 较大头数
+     (2, 96, 8, 2, 64, 32),  # 物理块大小32
+     (2, 128, 8, 1, 128, 16),  # head_dim=128，MQA
+     ],
 )
 def test_paged_decode_attention(num_seqs, seq_len, num_query_heads, num_kv_heads, head_size, block_size):
     torch.manual_seed(0)
@@ -96,20 +93,30 @@ def test_paged_decode_attention(num_seqs, seq_len, num_query_heads, num_kv_heads
             block_table[s, b] = s * num_blocks_per_seq + b
 
     query = torch.randn(num_seqs, num_query_heads, head_size, device=device, dtype=dtype)
-    seq_lens = torch.full((num_seqs,), seq_len, device=device, dtype=torch.int32)
-    sm_scale = 1.0 / (head_size ** 0.5)
+    seq_lens = torch.full((num_seqs, ), seq_len, device=device, dtype=torch.int32)
+    sm_scale = 1.0 / (head_size**0.5)
 
     output = torch.zeros(num_seqs, num_query_heads, head_size, device=device, dtype=dtype)
 
     ref_output = reference_paged_decode_attention(
-        query, key_cache, value_cache, block_table, seq_lens, num_kv_heads, sm_scale,
+        query,
+        key_cache,
+        value_cache,
+        block_table,
+        seq_lens,
+        num_kv_heads,
+        sm_scale,
     )
 
     paged_decode_attention(
-        query=query, output=output,
-        key_cache=key_cache, value_cache=value_cache,
-        block_table=block_table, seq_lens=seq_lens,
-        num_kv_heads=num_kv_heads, sm_scale=sm_scale,
+        query=query,
+        output=output,
+        key_cache=key_cache,
+        value_cache=value_cache,
+        block_table=block_table,
+        seq_lens=seq_lens,
+        num_kv_heads=num_kv_heads,
+        sm_scale=sm_scale,
     )
 
     torch.testing.assert_close(output.float(), ref_output.float(), atol=1e-2, rtol=1e-2)

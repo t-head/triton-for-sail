@@ -11,6 +11,7 @@ import triton
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import _attn_fwd
 
@@ -39,8 +40,15 @@ def attention(q, k, v, causal, sm_scale):
     o_flat = o.view(Z * H * N_CTX, HEAD_DIM)
     grid = (triton.cdiv(N_CTX, BLOCK_M), Z * H)
     _attn_fwd[grid](
-        sm_scale, M_tensor,
-        Z, H, q_flat, k_flat, v_flat, o_flat, N_CTX,
+        sm_scale,
+        M_tensor,
+        Z,
+        H,
+        q_flat,
+        k_flat,
+        v_flat,
+        o_flat,
+        N_CTX,
         HEAD_DIM=HEAD_DIM,
         BLOCK_M=BLOCK_M,
         BLOCK_N=BLOCK_N,
@@ -65,6 +73,7 @@ def reference_attention(q, k, v, causal, sm_scale):
 
 
 class TestFlashAttention:
+
     @pytest.mark.parametrize("Z", [1, 4])
     @pytest.mark.parametrize("H", [2])
     @pytest.mark.parametrize("N_CTX", [128, 512])

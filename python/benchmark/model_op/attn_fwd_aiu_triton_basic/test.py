@@ -10,6 +10,7 @@ import triton
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import _attn_fwd_aiu
 
@@ -31,12 +32,31 @@ def attention(q, k, v, causal, sm_scale):
     grid = (triton.cdiv(N_CTX, BLOCK_M), Z * H)
 
     _attn_fwd_aiu[grid](
-        q, k, v, sm_scale, M_tensor, o,
-        q.stride(0), q.stride(1), q.stride(2), q.stride(3),
-        k.stride(0), k.stride(1), k.stride(2), k.stride(3),
-        v.stride(0), v.stride(1), v.stride(2), v.stride(3),
-        o.stride(0), o.stride(1), o.stride(2), o.stride(3),
-        Z, H, N_CTX,
+        q,
+        k,
+        v,
+        sm_scale,
+        M_tensor,
+        o,
+        q.stride(0),
+        q.stride(1),
+        q.stride(2),
+        q.stride(3),
+        k.stride(0),
+        k.stride(1),
+        k.stride(2),
+        k.stride(3),
+        v.stride(0),
+        v.stride(1),
+        v.stride(2),
+        v.stride(3),
+        o.stride(0),
+        o.stride(1),
+        o.stride(2),
+        o.stride(3),
+        Z,
+        H,
+        N_CTX,
         HEAD_DIM=HEAD_DIM,
         BLOCK_M=BLOCK_M,
         BLOCK_N=BLOCK_N,
@@ -58,6 +78,7 @@ def reference_attention(q, k, v, causal, sm_scale):
 
 
 class TestFlashAttentionAIU:
+
     @pytest.mark.parametrize("Z", [1, 4])
     @pytest.mark.parametrize("H", [2])
     @pytest.mark.parametrize("N_CTX", [128, 512])

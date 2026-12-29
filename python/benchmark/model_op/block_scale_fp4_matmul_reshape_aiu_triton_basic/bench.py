@@ -30,9 +30,9 @@ BENCH_SHARD_SIZE = 0
 MIN_RUNS = 20
 DATA_TYPE = "mxfp4"
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
-SHAPE_PROVENANCE = ("self_chosen", (
-    "generic M/N/K and 5D scale contract; square powers of two selected for tile divisibility; "
-    "same-kernel test is not coverage of all benchmark shapes or schedules"))
+SHAPE_PROVENANCE = ("self_chosen",
+                    ("generic M/N/K and 5D scale contract; square powers of two selected for tile divisibility; "
+                     "same-kernel test is not coverage of all benchmark shapes or schedules"))
 # 原 bench 声明调度来自历史 perf 的 get_autotune_config_reshape；私有固定根未直接核验。
 # 以下保留固定 MR 实际调度，不保证每项都合法或最优。
 
@@ -48,17 +48,16 @@ def get_test_configs() -> list:
 
 def get_tiling_configs() -> list:
     """保留144项本地调度，全部 USE_2D_SCALE_LOAD=True。"""
-    return [
-        {"BLOCK_M": BM, "BLOCK_N": BN, "BLOCK_K": BK,
-         "GROUP_SIZE_M": G, "USE_2D_SCALE_LOAD": True,
-         "num_warps": w, "num_stages": S}
-        for BM in [128, 256]
-        for BN in [128, 256]
-        for BK in [128, 256]
-        for G in [32, 64, 128]
-        for S in [2, 3, 4]
-        for w in [4, 8]
-    ]
+    return [{
+        "BLOCK_M": BM, "BLOCK_N": BN, "BLOCK_K": BK, "GROUP_SIZE_M": G, "USE_2D_SCALE_LOAD": True, "num_warps": w,
+        "num_stages": S
+    }
+            for BM in [128, 256]
+            for BN in [128, 256]
+            for BK in [128, 256]
+            for G in [32, 64, 128]
+            for S in [2, 3, 4]
+            for w in [4, 8]]
 
 
 def _timing_stats(all_ms, warmup_ms, rep_ms):
@@ -135,9 +134,8 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
 
 
@@ -168,23 +166,33 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
     b_mxfp4 = MXFP4Tensor(size=(N, K), device=DEVICE).random()
     b = b_mxfp4.to_packed_tensor(dim=PACKING_DIM).T
 
-    a_scale = MXScaleTensor(torch.rand(
-        (ceildiv(M, 128), ceildiv(K, 128), 32, 4, 4), device=DEVICE)).data
-    b_scale = MXScaleTensor(torch.rand(
-        (ceildiv(N, 128), ceildiv(K, 128), 32, 4, 4), device=DEVICE)).data
+    a_scale = MXScaleTensor(torch.rand((ceildiv(M, 128), ceildiv(K, 128), 32, 4, 4), device=DEVICE)).data
+    b_scale = MXScaleTensor(torch.rand((ceildiv(N, 128), ceildiv(K, 128), 32, 4, 4), device=DEVICE)).data
     output = a.new_empty((M, N), dtype=torch.float32)
 
-    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN),)
+    grid = (triton.cdiv(M, BM) * triton.cdiv(N, BN), )
     raw_kernel = block_scale_fp4_matmul_reshape_aiu
 
     def run():
         raw_kernel[grid](
-            a, b, output, a_scale, b_scale, M, N, K,
-            a_scale.stride(0), a_scale.stride(1),
-            a_scale.stride(2), a_scale.stride(3),
-            a.stride(0), a.stride(1),
-            b.stride(0), b.stride(1),
-            output.stride(0), output.stride(1),
+            a,
+            b,
+            output,
+            a_scale,
+            b_scale,
+            M,
+            N,
+            K,
+            a_scale.stride(0),
+            a_scale.stride(1),
+            a_scale.stride(2),
+            a_scale.stride(3),
+            a.stride(0),
+            a.stride(1),
+            b.stride(0),
+            b.stride(1),
+            output.stride(0),
+            output.stride(1),
             VEC_SIZE,
             BLOCK_M=BM,
             BLOCK_N=BN,
@@ -228,7 +236,8 @@ def make_record(test_config, tiling_config, result):
                 "num_warps": tiling_config["num_warps"],
                 "num_stages": tiling_config["num_stages"],
             },
-            "source": "default",
+            "source":
+            "default",
         },
         "tflops": result["tflops"],
         "data_type": DATA_TYPE,
@@ -254,13 +263,10 @@ if __name__ == "__main__":
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
     records = []
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

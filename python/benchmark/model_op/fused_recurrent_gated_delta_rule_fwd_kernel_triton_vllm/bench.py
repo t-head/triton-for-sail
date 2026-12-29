@@ -25,13 +25,11 @@ from source import fused_recurrent_gated_delta_rule_fwd  # noqa: E402
 
 TARGET_KERNEL = "fused_recurrent_gated_delta_rule_fwd_kernel"
 ENTRYPOINT = "fused_recurrent_gated_delta_rule_fwd"
-TRIGGER = (
-    "完整 fused_recurrent_gated_delta_rule_fwd wrapper，含输出及非原地逐 token state 分配、"
-    "stride/meta/grid 准备和一次 grid=(NK=1,NV,N*HV) launch；每 program 串行循环 T。"
-    "cu_seqlens=None、ssm_state_indices=None、num_accepted_tokens=None、"
-    "inplace_final_state=False、use_qk_l2norm_in_kernel=False；"
-    "不是 vLLM varlen/paged/speculative serving、packed decode 或模型端到端性能。"
-)
+TRIGGER = ("完整 fused_recurrent_gated_delta_rule_fwd wrapper，含输出及非原地逐 token state 分配、"
+           "stride/meta/grid 准备和一次 grid=(NK=1,NV,N*HV) launch；每 program 串行循环 T。"
+           "cu_seqlens=None、ssm_state_indices=None、num_accepted_tokens=None、"
+           "inplace_final_state=False、use_qk_l2norm_in_kernel=False；"
+           "不是 vLLM varlen/paged/speculative serving、packed decode 或模型端到端性能。")
 LAUNCHED_KERNELS = [TARGET_KERNEL]
 
 # 保留 MR 默认不分片；仅提供原有连续切片参数，不收录外部续跑控制。
@@ -75,12 +73,10 @@ def get_tiling_configs():
     # 公开选定 launch 的默认为 BV=min(next_power_of_2(V),32)、warps=1、stages=3，
     # 扫描不等于全部来自公开 Config。BK 固定 next_power_of_2(K)，NK==1；不扫描 BK。
     # 原 mask/grid 的静态覆盖不保证任意调度组合可编译、可执行或性能稳定。
-    return [
-        {"BV": bv, "num_warps": w, "num_stages": s}
-        for bv in (8, 16, 32, 64, 128)
-        for w in (1, 2, 4, 8)
-        for s in (1, 2, 3, 4)
-    ]
+    return [{"BV": bv, "num_warps": w, "num_stages": s}
+            for bv in (8, 16, 32, 64, 128)
+            for w in (1, 2, 4, 8)
+            for s in (1, 2, 3, 4)]
 
 
 # 保留固定 MR 内联计时及切片辅助正文；MAX_REP_PASSES 不表示实际补采四次。
@@ -158,15 +154,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """逐条写入 JSONL 并 flush，保留原写入行为。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def make_inputs(test_config):
@@ -180,7 +176,7 @@ def make_inputs(test_config):
     g = F.logsigmoid(torch.randn(B, T, HV, device=DEVICE, dtype=torch.float32))
     beta = torch.sigmoid(torch.randn(B, T, HV, device=DEVICE, dtype=torch.float32))
     h0 = torch.zeros(B * T, HV, V, K, device=DEVICE, dtype=torch.float32)
-    return {"q": q, "k": k, "v": v, "g": g, "beta": beta, "h0": h0, "scale": K ** -0.5}
+    return {"q": q, "k": k, "v": v, "g": g, "beta": beta, "h0": h0, "scale": K**-0.5}
 
 
 def bench(test_config, tiling_config):
@@ -191,12 +187,21 @@ def bench(test_config, tiling_config):
     # 每次读取同一个 h0，非原地返回 state 不作为下次输入；不累积修改初始 state。
     def run():
         fused_recurrent_gated_delta_rule_fwd(
-            q=inputs["q"], k=inputs["k"], v=inputs["v"], g=inputs["g"],
-            beta=inputs["beta"], scale=inputs["scale"], initial_state=inputs["h0"],
+            q=inputs["q"],
+            k=inputs["k"],
+            v=inputs["v"],
+            g=inputs["g"],
+            beta=inputs["beta"],
+            scale=inputs["scale"],
+            initial_state=inputs["h0"],
             inplace_final_state=False,
-            cu_seqlens=None, ssm_state_indices=None, num_accepted_tokens=None,
+            cu_seqlens=None,
+            ssm_state_indices=None,
+            num_accepted_tokens=None,
             use_qk_l2norm_in_kernel=False,
-            BV_OVERRIDE=BV, num_warps=num_warps, num_stages=num_stages,
+            BV_OVERRIDE=BV,
+            num_warps=num_warps,
+            num_stages=num_stages,
         )
 
     return timed_run(run)
@@ -205,12 +210,12 @@ def bench(test_config, tiling_config):
 def make_record(test_config, tiling_config, result):
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tuple(sorted(test_config.items())), SHAPE_PROVENANCE)
     return {
-        "test_config": {"params": test_config, "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config": {"params": test_config, "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": tiling_config, "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms",
-                                  "rep_ms") if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -227,12 +232,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     try:
@@ -245,7 +247,8 @@ def main():
             if _fh is not None:
                 emit_record(_fh, rec)
             if not args.json:
-                print(f"{rec['test_config']['params']} {rec['tiling_config']['params']} p50={rec['latency_us']:>10.2f}us")
+                print(
+                    f"{rec['test_config']['params']} {rec['tiling_config']['params']} p50={rec['latency_us']:>10.2f}us")
     finally:
         if _fh is not None:
             _fh.close()

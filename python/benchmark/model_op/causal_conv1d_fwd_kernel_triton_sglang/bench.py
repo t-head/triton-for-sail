@@ -35,7 +35,7 @@ BENCH_SHARD_SIZE = 0
 MIN_RUNS = 20
 MAX_REP_PASSES = 4
 
-DTYPE = torch.bfloat16   # upstream varlen test itype (test_causal_conv1d.py:279).
+DTYPE = torch.bfloat16  # upstream varlen test itype (test_causal_conv1d.py:279).
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
@@ -54,12 +54,10 @@ SHAPE_PROVENANCE_OVERRIDES = {}
 # tests/kernels/mamba/test_causal_conv1d.py:279-287. Tier upstream_test in SHAPE_PROVENANCE.
 def get_test_configs():
     """Problem SIZES only (B7). Key set {batch, dim, seqlen, width}."""
-    return [
-        {"batch": b, "dim": d, "seqlen": T, "width": 4}
-        for b in (4, 10)
-        for d in (64, 4096)
-        for T in (8, 249, 4096)
-    ]
+    return [{"batch": b, "dim": d, "seqlen": T, "width": 4}
+            for b in (4, 10)
+            for d in (64, 4096)
+            for T in (8, 249, 4096)]
 
 
 # B13 -- num_warps: upstream never passes it (source.py:582 threads it through so caller
@@ -71,11 +69,7 @@ def get_test_configs():
 #     does not expose them to the caller.
 def get_tiling_configs():
     """Launch knobs only (B16); both reach the launch through the wrapper (B13.5)."""
-    return [
-        {"num_warps": nw, "num_stages": ns}
-        for nw in (2, 4, 8)
-        for ns in (1, 2, 3, 4)
-    ]
+    return [{"num_warps": nw, "num_stages": ns} for nw in (2, 4, 8) for ns in (1, 2, 3, 4)]
 
 
 # 保留固定 MR 的公共计时与切片函数；不用于独立 CI 验收。
@@ -164,15 +158,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """追加一条 JSONL 记录并 flush。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config, tiling_config):
@@ -191,8 +185,7 @@ def bench(test_config, tiling_config):
     weight = torch.randn(dim, width, dtype=DTYPE, device=DEVICE).contiguous()
     bias = torch.randn(dim, dtype=DTYPE, device=DEVICE)
     conv_states = torch.zeros(batch + 1, dim, width - 1, dtype=DTYPE, device=DEVICE)
-    query_start_loc = torch.arange(0, (batch + 1) * seqlen, seqlen,
-                                   dtype=torch.int32, device=DEVICE)
+    query_start_loc = torch.arange(0, (batch + 1) * seqlen, seqlen, dtype=torch.int32, device=DEVICE)
     seq_lens_cpu = [seqlen] * batch
     cache_indices = torch.arange(1, batch + 1, dtype=torch.int32, device=DEVICE)
     has_initial_state = torch.zeros(batch, dtype=torch.bool, device=DEVICE)
@@ -200,11 +193,18 @@ def bench(test_config, tiling_config):
     def run():
         # wrapper 不改写 x，但会分配输出；计时包含该分配，不另加输入 clone。
         causal_conv1d_fn(
-            x=x, weight=weight, bias=bias, conv_states=conv_states,
-            query_start_loc=query_start_loc, seq_lens_cpu=seq_lens_cpu,
-            cache_indices=cache_indices, has_initial_state=has_initial_state,
-            activation="silu", pad_slot_id=PAD_SLOT_ID,
-            num_warps=nw, num_stages=ns,
+            x=x,
+            weight=weight,
+            bias=bias,
+            conv_states=conv_states,
+            query_start_loc=query_start_loc,
+            seq_lens_cpu=seq_lens_cpu,
+            cache_indices=cache_indices,
+            has_initial_state=has_initial_state,
+            activation="silu",
+            pad_slot_id=PAD_SLOT_ID,
+            num_warps=nw,
+            num_stages=ns,
         )
 
     return timed_run(run)
@@ -214,12 +214,13 @@ def make_record(test_config, tiling_config, result):
     """One place builds the record, so the sharded and unsharded paths cannot drift."""
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tuple(sorted(test_config.items())), SHAPE_PROVENANCE)
     return {
-        "test_config": {"params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"params": dict(test_config), "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms", "rep_ms")
-           if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -236,12 +237,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

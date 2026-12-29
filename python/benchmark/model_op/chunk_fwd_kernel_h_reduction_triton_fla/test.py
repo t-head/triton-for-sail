@@ -24,10 +24,10 @@ TARGET_KERNEL = "chunk_fwd_kernel_h_reduction"
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
-
 # ---------------------------------------------------------------------------
 # Inline wrapper (replacing deleted host-side chunk_fwd_h)
 # ---------------------------------------------------------------------------
+
 
 def chunk_fwd_h(k, v, g, BK, BV, num_warps, num_stages, states_in_fp32, chunk_size):
     """Host wrapper: parallel + reduction to compute h."""
@@ -43,25 +43,58 @@ def chunk_fwd_h(k, v, g, BK, BV, num_warps, num_stages, states_in_fp32, chunk_si
     # Step 1: parallel
     grid = (NK * NV, NT, B * H)
     chunk_fwd_kernel_h_parallel[grid](
-        k=k, v=v, h=h, g=g, gk=None, gv=None,
-        h0=None, ht=None, cu_seqlens=None, chunk_indices=None,
-        T=T, H=H, K=K, V=V, BT=BT, BK=BK, BV=BV,
-        USE_G=True, USE_GK=False, USE_GV=False,
-        USE_INITIAL_STATE=False, STORE_FINAL_STATE=False,
+        k=k,
+        v=v,
+        h=h,
+        g=g,
+        gk=None,
+        gv=None,
+        h0=None,
+        ht=None,
+        cu_seqlens=None,
+        chunk_indices=None,
+        T=T,
+        H=H,
+        K=K,
+        V=V,
+        BT=BT,
+        BK=BK,
+        BV=BV,
+        USE_G=True,
+        USE_GK=False,
+        USE_GV=False,
+        USE_INITIAL_STATE=False,
+        STORE_FINAL_STATE=False,
         IS_VARLEN=False,
-        num_warps=num_warps, num_stages=num_stages,
+        num_warps=num_warps,
+        num_stages=num_stages,
     )
 
     # Step 2: reduction
     grid = (NK, NV, B * H)
     chunk_fwd_kernel_h_reduction[grid](
-        h=h, g=g, gk=None, gv=None,
-        kvt=None, ht=None,
-        cu_seqlens=None, chunk_offsets=None,
-        T=T, H=H, K=K, V=V, BT=BT, BK=BK, BV=BV,
-        USE_G=True, USE_GK=False, USE_GV=False,
-        STORE_FINAL_STATE=False, IS_VARLEN=False,
-        num_warps=num_warps, num_stages=num_stages,
+        h=h,
+        g=g,
+        gk=None,
+        gv=None,
+        kvt=None,
+        ht=None,
+        cu_seqlens=None,
+        chunk_offsets=None,
+        T=T,
+        H=H,
+        K=K,
+        V=V,
+        BT=BT,
+        BK=BK,
+        BV=BV,
+        USE_G=True,
+        USE_GK=False,
+        USE_GV=False,
+        STORE_FINAL_STATE=False,
+        IS_VARLEN=False,
+        num_warps=num_warps,
+        num_stages=num_stages,
     )
     return h, None
 
@@ -93,8 +126,7 @@ def test_fwd_reduction_matches_full_wrapper(B, T, H, K, V, dtype):
     g = torch.randn(B, T, H, device=DEVICE, dtype=torch.float32) * 0.1
 
     # Reference: full wrapper (parallel + reduction)
-    h_ref, _ = chunk_fwd_h(k, v, g=g, BK=BK, BV=BV,
-                           num_warps=4, num_stages=2, states_in_fp32=True, chunk_size=BT)
+    h_ref, _ = chunk_fwd_h(k, v, g=g, BK=BK, BV=BV, num_warps=4, num_stages=2, states_in_fp32=True, chunk_size=BT)
 
     # Manual: step 1 - parallel
     h_manual = k.new_empty(B, NT, H, K, V, dtype=torch.float32)
@@ -102,25 +134,58 @@ def test_fwd_reduction_matches_full_wrapper(B, T, H, K, V, dtype):
     NV = triton.cdiv(V, BV)
     grid = (NK * NV, NT, B * H)
     chunk_fwd_kernel_h_parallel[grid](
-        k=k, v=v, h=h_manual, g=g, gk=None, gv=None,
-        h0=None, ht=None, cu_seqlens=None, chunk_indices=None,
-        T=T, H=H, K=K, V=V, BT=BT, BK=BK, BV=BV,
-        USE_G=True, USE_GK=False, USE_GV=False,
-        USE_INITIAL_STATE=False, STORE_FINAL_STATE=False,
+        k=k,
+        v=v,
+        h=h_manual,
+        g=g,
+        gk=None,
+        gv=None,
+        h0=None,
+        ht=None,
+        cu_seqlens=None,
+        chunk_indices=None,
+        T=T,
+        H=H,
+        K=K,
+        V=V,
+        BT=BT,
+        BK=BK,
+        BV=BV,
+        USE_G=True,
+        USE_GK=False,
+        USE_GV=False,
+        USE_INITIAL_STATE=False,
+        STORE_FINAL_STATE=False,
         IS_VARLEN=False,
-        num_warps=4, num_stages=2,
+        num_warps=4,
+        num_stages=2,
     )
 
     # Step 2 - reduction
     grid = (NK, NV, B * H)
     chunk_fwd_kernel_h_reduction[grid](
-        h=h_manual, g=g, gk=None, gv=None,
-        kvt=None, ht=None,
-        cu_seqlens=None, chunk_offsets=None,
-        T=T, H=H, K=K, V=V, BT=BT, BK=BK, BV=BV,
-        USE_G=True, USE_GK=False, USE_GV=False,
-        STORE_FINAL_STATE=False, IS_VARLEN=False,
-        num_warps=4, num_stages=2,
+        h=h_manual,
+        g=g,
+        gk=None,
+        gv=None,
+        kvt=None,
+        ht=None,
+        cu_seqlens=None,
+        chunk_offsets=None,
+        T=T,
+        H=H,
+        K=K,
+        V=V,
+        BT=BT,
+        BK=BK,
+        BV=BV,
+        USE_G=True,
+        USE_GK=False,
+        USE_GV=False,
+        STORE_FINAL_STATE=False,
+        IS_VARLEN=False,
+        num_warps=4,
+        num_stages=2,
     )
 
     # After reduction, h_manual should match h_ref
@@ -141,8 +206,7 @@ def test_fwd_reduction_finite(B, T, H, K, V, dtype):
     v = torch.randn(B, T, H, V, device=DEVICE, dtype=dtype)
     g = torch.randn(B, T, H, device=DEVICE, dtype=torch.float32) * 0.1
 
-    h, _ = chunk_fwd_h(k, v, g=g, BK=BK, BV=BV,
-                       num_warps=4, num_stages=2, states_in_fp32=True, chunk_size=BT)
+    h, _ = chunk_fwd_h(k, v, g=g, BK=BK, BV=BV, num_warps=4, num_stages=2, states_in_fp32=True, chunk_size=BT)
 
     assert torch.isfinite(h).all(), "h contains non-finite values after reduction"
 

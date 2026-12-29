@@ -177,14 +177,16 @@ jobs:
           if [ -z "$errors" ]; then errors="(no ::error:: lines found in private cluster logs)"; fi
           codes=$({ grep -rhE --include='*.log' '^model-op-perf: ' "$CLUSTER_LOG_DIR" | sort -u
                    grep -rhoE --include='*.log' '^[A-Za-z_.]+(Error|Exception)\b' "$CLUSTER_LOG_DIR" | sort | uniq -c | sort -rn; } 2>/dev/null | head -20)
-          {
+          surfaced=$(
             echo "## cluster-run failure (path-free error lines from private logs, max 40)"
             echo "$errors" | sed 's/^/- /'
             if [ -n "$codes" ]; then
               echo "### controller output (reason codes / exception class names)"
               echo "$codes" | sed 's/^/- /'
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          )
+          # 同一份不含路径的文本同时写入 job 日志（与 Step Summary 可见范围一致），便于经 API 读取。
+          printf '%s\n' "$surfaced" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Bounded trusted CPU report and partial collection
         if: ${{ always() && steps.request-verified.outcome == 'success' }}
         env:

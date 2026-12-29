@@ -10,6 +10,7 @@ import triton
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import matmul_kernel_descriptor_persistent
 
@@ -45,10 +46,14 @@ def matmul_descriptor_persistent(a, b, warp_specialize=False):
     GROUP_SIZE_M = 8
     NUM_SMS = torch.cuda.get_device_properties(a.device).multi_processor_count
 
-    grid = (NUM_SMS,)
+    grid = (NUM_SMS, )
     matmul_kernel_descriptor_persistent[grid](
-        a, b, c,
-        M, N, K,
+        a,
+        b,
+        c,
+        M,
+        N,
+        K,
         BLOCK_SIZE_M=BLOCK_SIZE_M,
         BLOCK_SIZE_N=BLOCK_SIZE_N,
         BLOCK_SIZE_K=BLOCK_SIZE_K,
@@ -62,6 +67,7 @@ def matmul_descriptor_persistent(a, b, warp_specialize=False):
 
 
 class TestMatmulDescriptorPersistent:
+
     @pytest.mark.parametrize("M,N,K", CONFIGS)
     def test_fp16(self, M, N, K):
         torch.manual_seed(42)

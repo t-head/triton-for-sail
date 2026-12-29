@@ -19,6 +19,7 @@ import sys
 from datetime import datetime, timezone
 import torch
 import triton
+
 sys.path.insert(0, __import__("os").path.dirname(__file__))
 from source import attention_bwd
 
@@ -32,22 +33,19 @@ MAX_REP_PASSES = 4
 DTYPE = torch.float16
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
-SHAPE_PROVENANCE = ("self_chosen", "fixed MR causal-only six shapes; historical PPU fork 27442a8 driver declaration not directly verified")
+SHAPE_PROVENANCE = (
+    "self_chosen",
+    "fixed MR causal-only six shapes; historical PPU fork 27442a8 driver declaration not directly verified")
 SHAPE_PROVENANCE_OVERRIDES = {}
 
 
 def get_test_configs():
-    return [
-        {"Z": 4, "H": 32, "N_CTX": n, "HEAD_DIM": d, "causal": True}
-        for d in (64, 128)
-        for n in (1024, 2048, 4096)
-    ]
+    return [{"Z": 4, "H": 32, "N_CTX": n, "HEAD_DIM": d, "causal": True} for d in (64, 128) for n in (1024, 2048, 4096)]
 
 
 def get_tiling_configs():
     """保留固定MR网格；BN1/BM2联动以匹配同一pid覆盖，无任意调度保证。"""
-    grid = [{"BLOCK_M1": bm1, "BLOCK_N1": 128, "BLOCK_M2": 128, "BLOCK_N2": bn2,
-             "num_warps": w, "num_stages": s}
+    grid = [{"BLOCK_M1": bm1, "BLOCK_N1": 128, "BLOCK_M2": 128, "BLOCK_N2": bn2, "num_warps": w, "num_stages": s}
             for bm1 in (32, 64)
             for bn2 in (32, 64)
             for s in (2, 3, 4, 7)
@@ -55,8 +53,8 @@ def get_tiling_configs():
     base = grid[0]
     seen = {tuple(sorted(c.items())) for c in grid}
     extensions = [dict(base, BLOCK_N1=v, BLOCK_M2=v) for v in (64, 256)]
-    for axis, values in (("BLOCK_M1", (16, 128)), ("BLOCK_N2", (16, 128)),
-                         ("num_warps", (2, 16)), ("num_stages", (1, 8))):
+    for axis, values in (("BLOCK_M1", (16, 128)), ("BLOCK_N2", (16, 128)), ("num_warps", (2, 16)), ("num_stages", (1,
+                                                                                                                   8))):
         extensions += [dict(base, **{axis: v}) for v in values]
     for cfg in extensions:
         key = tuple(sorted(cfg.items()))
@@ -126,6 +124,7 @@ def timed_run(fn, warmup=25, rep=100, prewarm=5, min_runs=MIN_RUNS):
     """原do_bench一次补采替换首组，MAX_REP_PASSES不形成循环。"""
     import torch
     from triton.testing import do_bench
+
     def _sample(rep_ms):
         for _ in range(prewarm):
             fn()
@@ -137,6 +136,7 @@ def timed_run(fn, warmup=25, rep=100, prewarm=5, min_runs=MIN_RUNS):
         if not times_ms:
             raise RuntimeError("do_bench returned no samples")
         return times_ms
+
     rep_used = rep
     times_ms = _sample(rep_used)
     need = rep_for_min_runs(rep_used, times_ms, min_runs)
@@ -161,9 +161,8 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
 
 
@@ -180,9 +179,18 @@ def bench(test_config, tiling_config):
     causal = test_config["causal"]
     sm_scale = 1.3
     q, k, v, o, do, M = make_inputs(test_config)
+
     def run():
         attention_bwd(
-            q, k, v, o, do, M, sm_scale, causal, D,
+            q,
+            k,
+            v,
+            o,
+            do,
+            M,
+            sm_scale,
+            causal,
+            D,
             num_warps=tiling_config["num_warps"],
             num_stages=tiling_config["num_stages"],
             BLOCK_M1_OVERRIDE=tiling_config["BLOCK_M1"],
@@ -190,6 +198,7 @@ def bench(test_config, tiling_config):
             BLOCK_M2_OVERRIDE=tiling_config["BLOCK_M2"],
             BLOCK_N2_OVERRIDE=tiling_config["BLOCK_N2"],
         )
+
     stats = timed_run(run, warmup=25, rep=100)
     flops = 2.0 * 2 * Z * H * N_CTX * N_CTX * D * 2.5
     if causal:
@@ -208,12 +217,15 @@ def make_record(test_config, tiling_config, result):
                 f"_w{tiling_config['num_warps']}_s{tiling_config['num_stages']}")
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tc_name, SHAPE_PROVENANCE)
     return {
-        "test_config": {"name": tc_name, "params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config": {
+            "name": tc_name, "params": dict(test_config), "source": "default", "provenance_tier": tier,
+            "provenance_ref": ref
+        },
         "tiling_config": {"name": til_name, "params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms", "rep_ms",
-                                  "tflops") if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms", "tflops") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -229,11 +241,8 @@ def main():
     parser.add_argument('--begin', type=int, default=None)
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

@@ -18,7 +18,6 @@
 # Launched kernels: _fwd_kernel
 # Algorithm: Extend Attention
 # Devices: 来源 MR 标注的 NVIDIA Blackwell 数据中心卡
-
 """
 Memory-efficient attention for prefill.
 It supports page size = 1 and prefill with KV cache (i.e. extend).
@@ -205,24 +204,14 @@ def _fwd_kernel(
             1.0,
         )
 
-    offs_q = (
-        (cur_seq_extend_start_idx + cur_block_m * BLOCK_M + offs_m[:, None])
-        * stride_qbs
-        + cur_head * stride_qh
-        + offs_d[None, :]
-    )
-    q = tl.load(
-        Q_Extend + offs_q, mask=(mask_m[:, None]) & (mask_d[None, :]), other=0.0
-    )
+    offs_q = ((cur_seq_extend_start_idx + cur_block_m * BLOCK_M + offs_m[:, None]) * stride_qbs + cur_head * stride_qh +
+              offs_d[None, :])
+    q = tl.load(Q_Extend + offs_q, mask=(mask_m[:, None]) & (mask_d[None, :]), other=0.0)
 
     if BLOCK_DPE > 0:
         offs_dpe = BLOCK_DMODEL + tl.arange(0, BLOCK_DPE)
-        offs_qpe = (
-            (cur_seq_extend_start_idx + cur_block_m * BLOCK_M + offs_m[:, None])
-            * stride_qbs
-            + cur_head * stride_qh
-            + offs_dpe[None, :]
-        )
+        offs_qpe = ((cur_seq_extend_start_idx + cur_block_m * BLOCK_M + offs_m[:, None]) * stride_qbs +
+                    cur_head * stride_qh + offs_dpe[None, :])
         qpe = tl.load(Q_Extend + offs_qpe, mask=mask_m[:, None], other=0.0)
 
     # stage 1: compute scores with prefix
@@ -240,13 +229,8 @@ def _fwd_kernel(
         final_mask = mask_m[:, None] & mask_n[None, :]
         if USE_CUSTOM_MASK and not SKIP_PREFIX_CUSTOM_MASK:
             custom_mask = tl.load(
-                mask_ptr
-                + cur_seq_mask_start_idx
-                + (cur_block_m * BLOCK_M + offs_m[:, None])
-                * (cur_seq_len + window_kv_offset)
-                + window_kv_offset
-                + start_n
-                + offs_n[None, :],
+                mask_ptr + cur_seq_mask_start_idx + (cur_block_m * BLOCK_M + offs_m[:, None]) *
+                (cur_seq_len + window_kv_offset) + window_kv_offset + start_n + offs_n[None, :],
                 mask=(mask_m[:, None] & mask_n[None, :]),
                 other=0,
             )
@@ -254,9 +238,8 @@ def _fwd_kernel(
         if SLIDING_WINDOW_SIZE > 0:
             # Add mask where q_id <= kv_id + sliding_window_size
             # q_id = prefix_len + cur_m, kv_id = cur_n
-            window_mask = (
-                cur_seq_len_prefix + cur_block_m * BLOCK_M + offs_m[:, None]
-            ) <= (start_n + offs_n[None, :] + SLIDING_WINDOW_SIZE)
+            window_mask = (cur_seq_len_prefix + cur_block_m * BLOCK_M + offs_m[:, None]) <= (start_n + offs_n[None, :] +
+                                                                                             SLIDING_WINDOW_SIZE)
             final_mask &= window_mask
 
         SKIP_TILE = False
@@ -271,11 +254,7 @@ def _fwd_kernel(
             )
 
             # load k in transposed way
-            offs_buf_k = (
-                offs_kv_loc[None, :] * stride_buf_kbs
-                + cur_kv_head * stride_buf_kh
-                + offs_d[:, None]
-            )
+            offs_buf_k = (offs_kv_loc[None, :] * stride_buf_kbs + cur_kv_head * stride_buf_kh + offs_d[:, None])
             k = tl.load(
                 K_Buffer + offs_buf_k,
                 mask=(mask_n[None, :]) & (mask_d[:, None]),
@@ -283,11 +262,7 @@ def _fwd_kernel(
             )
             qk = tl.dot(q.to(k.dtype), k)
             if BLOCK_DPE > 0:
-                offs_kpe = (
-                    offs_kv_loc[None, :] * stride_buf_kbs
-                    + cur_kv_head * stride_buf_kh
-                    + offs_dpe[:, None]
-                )
+                offs_kpe = (offs_kv_loc[None, :] * stride_buf_kbs + cur_kv_head * stride_buf_kh + offs_dpe[:, None])
                 kpe = tl.load(
                     K_Buffer + offs_kpe,
                     mask=mask_n[None, :],
@@ -312,11 +287,7 @@ def _fwd_kernel(
             p = tl.exp(qk - n_e_max[:, None])
             deno = deno * re_scale + tl.sum(p, 1)
 
-            offs_buf_v = (
-                offs_kv_loc[:, None] * stride_buf_vbs
-                + cur_kv_head * stride_buf_vh
-                + offs_dv[None, :]
-            )
+            offs_buf_v = (offs_kv_loc[:, None] * stride_buf_vbs + cur_kv_head * stride_buf_vh + offs_dv[None, :])
             v = tl.load(
                 V_Buffer + offs_buf_v,
                 mask=mask_n[:, None] & mask_dv[None, :],
@@ -329,11 +300,8 @@ def _fwd_kernel(
 
     # stage 2: compute the triangle part
 
-    cur_block_m_end = (
-        cur_seq_len_extend
-        if not IS_CAUSAL
-        else tl.minimum(cur_seq_len_extend, (cur_block_m + 1) * BLOCK_M)
-    )
+    cur_block_m_end = (cur_seq_len_extend if not IS_CAUSAL else tl.minimum(cur_seq_len_extend,
+                                                                           (cur_block_m + 1) * BLOCK_M))
     extend_end = 0 if SKIP_EXTEND else cur_block_m_end
     for start_n in range(0, extend_end, BLOCK_N):
         start_n = tl.multiple_of(start_n, BLOCK_N)
@@ -342,23 +310,15 @@ def _fwd_kernel(
         final_mask = mask_m[:, None] & mask_n[None, :]
         if USE_CUSTOM_MASK:
             custom_mask = tl.load(
-                mask_ptr
-                + cur_seq_mask_start_idx
-                + (cur_block_m * BLOCK_M + offs_m[:, None])
-                * (cur_seq_len + window_kv_offset)
-                + window_kv_offset
-                + cur_seq_len_prefix
-                + start_n
-                + offs_n[None, :],
+                mask_ptr + cur_seq_mask_start_idx + (cur_block_m * BLOCK_M + offs_m[:, None]) *
+                (cur_seq_len + window_kv_offset) + window_kv_offset + cur_seq_len_prefix + start_n + offs_n[None, :],
                 mask=(mask_m[:, None] & mask_n[None, :]),
                 other=0,
             )
             custom_mask &= mask_m[:, None] & mask_n[None, :]
             final_mask &= custom_mask
         elif IS_CAUSAL:
-            mask_causual = (cur_block_m * BLOCK_M + offs_m[:, None]) >= (
-                start_n + offs_n[None, :]
-            )
+            mask_causual = (cur_block_m * BLOCK_M + offs_m[:, None]) >= (start_n + offs_n[None, :])
             mask_causual &= mask_m[:, None] & mask_n[None, :]
             final_mask &= mask_causual
         else:
@@ -367,9 +327,7 @@ def _fwd_kernel(
 
         if SLIDING_WINDOW_SIZE > 0:
             # Add mask where q_id <= kv_id + sliding_window_size
-            window_mask = (cur_block_m * BLOCK_M + offs_m[:, None]) <= (
-                start_n + offs_n[None, :] + SLIDING_WINDOW_SIZE
-            )
+            window_mask = (cur_block_m * BLOCK_M + offs_m[:, None]) <= (start_n + offs_n[None, :] + SLIDING_WINDOW_SIZE)
             final_mask &= window_mask
 
         SKIP_TILE = False
@@ -378,22 +336,14 @@ def _fwd_kernel(
 
         if not SKIP_TILE:
             # load k in transposed way
-            offs_k = (
-                (cur_seq_extend_start_idx + start_n + offs_n[None, :]) * stride_kbs
-                + cur_kv_head * stride_kh
-                + offs_d[:, None]
-            )
-            k = tl.load(
-                K_Extend + offs_k, mask=(mask_n[None, :]) & (mask_d[:, None]), other=0.0
-            )
+            offs_k = ((cur_seq_extend_start_idx + start_n + offs_n[None, :]) * stride_kbs + cur_kv_head * stride_kh +
+                      offs_d[:, None])
+            k = tl.load(K_Extend + offs_k, mask=(mask_n[None, :]) & (mask_d[:, None]), other=0.0)
 
             qk = tl.dot(q, k, out_dtype=tl.float32)
             if BLOCK_DPE > 0:
-                offs_kpe = (
-                    (cur_seq_extend_start_idx + start_n + offs_n[None, :]) * stride_kbs
-                    + cur_kv_head * stride_kh
-                    + offs_dpe[:, None]
-                )
+                offs_kpe = ((cur_seq_extend_start_idx + start_n + offs_n[None, :]) * stride_kbs +
+                            cur_kv_head * stride_kh + offs_dpe[:, None])
                 kpe = tl.load(
                     K_Extend + offs_kpe,
                     mask=mask_n[None, :],
@@ -419,14 +369,9 @@ def _fwd_kernel(
             p = tl.exp(qk - n_e_max[:, None])
             deno = deno * re_scale + tl.sum(p, 1)
 
-            offs_v = (
-                (cur_seq_extend_start_idx + start_n + offs_n[:, None]) * stride_vbs
-                + cur_kv_head * stride_vh
-                + offs_dv[None, :]
-            )
-            v = tl.load(
-                V_Extend + offs_v, mask=mask_n[:, None] & mask_dv[None, :], other=0.0
-            )
+            offs_v = ((cur_seq_extend_start_idx + start_n + offs_n[:, None]) * stride_vbs + cur_kv_head * stride_vh +
+                      offs_dv[None, :])
+            v = tl.load(V_Extend + offs_v, mask=mask_n[:, None] & mask_dv[None, :], other=0.0)
             p = p.to(v.dtype)
             acc = acc * re_scale[:, None] + tl.dot(p, v)
 
@@ -437,18 +382,12 @@ def _fwd_kernel(
         deno += tl.exp(cur_sink - e_max)
 
     if STORE_LSE:
-        offs_lse = (
-            cur_seq_extend_start_idx + cur_block_m * BLOCK_M + offs_m
-        ) * stride_lse_bs + cur_head * stride_lse_h
+        offs_lse = (cur_seq_extend_start_idx + cur_block_m * BLOCK_M + offs_m) * stride_lse_bs + cur_head * stride_lse_h
         lse = tl.log(deno) + e_max
         tl.store(LSE_Extend + offs_lse, lse, mask=mask_m)
 
-    offs_o = (
-        (cur_seq_extend_start_idx + cur_block_m * BLOCK_M + offs_m[:, None])
-        * stride_obs
-        + cur_head * stride_oh
-        + offs_dv[None, :]
-    )
+    offs_o = ((cur_seq_extend_start_idx + cur_block_m * BLOCK_M + offs_m[:, None]) * stride_obs + cur_head * stride_oh +
+              offs_dv[None, :])
     if STORE_TRANSPOSE:
         tl.store(
             O_Extend + offs_o.T,
@@ -516,9 +455,8 @@ def extend_attention_fwd(
     )
 
     # Get block sizes and configuration
-    BLOCK_DMODEL, BLOCK_DPE, BLOCK_DV, BLOCK_M, BLOCK_N, default_num_warps = (
-        _get_block_sizes_for_extend_attention(Lq, Lv)
-    )
+    BLOCK_DMODEL, BLOCK_DPE, BLOCK_DV, BLOCK_M, BLOCK_N, default_num_warps = (_get_block_sizes_for_extend_attention(
+        Lq, Lv))
     BLOCK_M = BLOCK_M_OVERRIDE or BLOCK_M
     BLOCK_N = BLOCK_N_OVERRIDE or BLOCK_N
     num_warps = num_warps or default_num_warps

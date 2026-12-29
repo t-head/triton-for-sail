@@ -42,12 +42,10 @@ DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp3
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
-SHAPE_PROVENANCE = ("self_chosen", (
-    "保留固定 MR 的五个本地合成 workload，不用历史 wheel、记录或说明文件证明来源。"
-    "索引构造参考 triton-lang/triton@a1afb13b3be67593717bad636d18d5ac70ecd857 的 "
-    "python/triton_kernels/triton_kernels/topk.py 中 topk_torch 的 stable argsort 选择；"
-    "这不是 workload 数值、完整 forward 或模型性能复现的证据"
-))
+SHAPE_PROVENANCE = ("self_chosen", ("保留固定 MR 的五个本地合成 workload，不用历史 wheel、记录或说明文件证明来源。"
+                                    "索引构造参考 triton-lang/triton@a1afb13b3be67593717bad636d18d5ac70ecd857 的 "
+                                    "python/triton_kernels/triton_kernels/topk.py 中 topk_torch 的 stable argsort 选择；"
+                                    "这不是 workload 数值、完整 forward 或模型性能复现的证据"))
 SHAPE_PROVENANCE_OVERRIDES = {}
 
 
@@ -146,15 +144,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """逐条写入 JSONL 并 flush，保留原输出行为。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def make_inputs(test_config):
@@ -168,12 +166,10 @@ def make_inputs(test_config):
     k = test_config["k"]
     torch.manual_seed(0)
     x = torch.randn((n_rows, n_expts), dtype=torch.float32, device=DEVICE).to(DTYPE)
-    y_indx = torch.argsort(-x.float(), dim=1,
-                           stable=True)[:, :k].contiguous().to(torch.int16)
+    y_indx = torch.argsort(-x.float(), dim=1, stable=True)[:, :k].contiguous().to(torch.int16)
     dy_vals = torch.randn((n_rows, k), dtype=torch.float32, device=DEVICE).to(DTYPE)
     dx = torch.empty_like(x)
-    return {"x": x, "y_indx": y_indx, "dy_vals": dy_vals, "dx": dx,
-            "n_rows": n_rows, "n_expts": n_expts, "k": k}
+    return {"x": x, "y_indx": y_indx, "dy_vals": dy_vals, "dx": dx, "n_rows": n_rows, "n_expts": n_expts, "k": k}
 
 
 def bench(test_config, tiling_config):
@@ -184,14 +180,18 @@ def bench(test_config, tiling_config):
     apply_softmax = test_config["apply_softmax"]
     # 由专家数推导，不扫描 active k padding。
     N_EXPTS_PAD = triton.next_power_of_2(n_expts)
-    grid = (n_rows,)
+    grid = (n_rows, )
 
     def run():
         _topk_backward[grid](
-            y_indx, y_indx.stride(0),
-            dy_vals, dy_vals.stride(0),
-            x, x.stride(0),
-            dx, dx.stride(0),
+            y_indx,
+            y_indx.stride(0),
+            dy_vals,
+            dy_vals.stride(0),
+            x,
+            x.stride(0),
+            dx,
+            dx.stride(0),
             n_rows,
             None,  # NRows：保留本地 wrapper 的固定值。
             n_expts,
@@ -207,12 +207,12 @@ def bench(test_config, tiling_config):
 def make_record(test_config, tiling_config, result):
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tuple(sorted(test_config.items())), SHAPE_PROVENANCE)
     return {
-        "test_config": {"params": test_config, "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config": {"params": test_config, "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": tiling_config, "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                  "latency_std_us", "n_runs", "warmup_ms",
-                                  "rep_ms") if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DTYPE_NAME[DTYPE],
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -229,12 +229,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

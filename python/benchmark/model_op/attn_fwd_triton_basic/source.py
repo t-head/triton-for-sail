@@ -22,13 +22,12 @@ from triton.tools.tensor_descriptor import TensorDescriptor as TensorDescriptor
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
+
 @triton.jit
-def _attn_fwd_inner(acc, l_i, m_i, q,
-                    desc_k, desc_v,
-                    offset_y, dtype: tl.constexpr, start_m, qk_scale,
-                    BLOCK_M: tl.constexpr, HEAD_DIM: tl.constexpr, BLOCK_N: tl.constexpr,
-                    STAGE: tl.constexpr, offs_m: tl.constexpr, offs_n: tl.constexpr,
-                    N_CTX: tl.constexpr, warp_specialize: tl.constexpr, IS_HOPPER: tl.constexpr):
+def _attn_fwd_inner(acc, l_i, m_i, q, desc_k, desc_v, offset_y, dtype: tl.constexpr, start_m, qk_scale,
+                    BLOCK_M: tl.constexpr, HEAD_DIM: tl.constexpr, BLOCK_N: tl.constexpr, STAGE: tl.constexpr,
+                    offs_m: tl.constexpr, offs_n: tl.constexpr, N_CTX: tl.constexpr, warp_specialize: tl.constexpr,
+                    IS_HOPPER: tl.constexpr):
     if STAGE == 1:
         lo, hi = 0, start_m * BLOCK_M
     elif STAGE == 2:
@@ -77,6 +76,7 @@ def _attn_fwd_inner(acc, l_i, m_i, q,
         offsetv_y += BLOCK_N
     return acc, l_i, m_i
 
+
 @triton.jit
 def _maybe_make_tensor_desc(desc_or_ptr, shape, strides, block_shape):
     if isinstance(desc_or_ptr, tl.tensor_descriptor):
@@ -84,17 +84,26 @@ def _maybe_make_tensor_desc(desc_or_ptr, shape, strides, block_shape):
     else:
         return tl.make_tensor_descriptor(desc_or_ptr, shape, strides, block_shape)
 
+
 @triton.jit
-def _attn_fwd(sm_scale, M,
-              Z, H, desc_q, desc_k, desc_v, desc_o, N_CTX,
-              HEAD_DIM: tl.constexpr,
-              BLOCK_M: tl.constexpr,
-              BLOCK_N: tl.constexpr,
-              FP8_OUTPUT: tl.constexpr,
-              STAGE: tl.constexpr,
-              warp_specialize: tl.constexpr,
-              IS_HOPPER: tl.constexpr,
-              ):
+def _attn_fwd(
+    sm_scale,
+    M,
+    Z,
+    H,
+    desc_q,
+    desc_k,
+    desc_v,
+    desc_o,
+    N_CTX,
+    HEAD_DIM: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    FP8_OUTPUT: tl.constexpr,
+    STAGE: tl.constexpr,
+    warp_specialize: tl.constexpr,
+    IS_HOPPER: tl.constexpr,
+):
     dtype = tl.float8e5 if FP8_OUTPUT else tl.float16
     tl.static_assert(BLOCK_N <= HEAD_DIM)
     start_m = tl.program_id(0)
@@ -127,19 +136,11 @@ def _attn_fwd(sm_scale, M,
     qk_scale *= 1.44269504
     q = desc_q.load([qo_offset_y, 0])
     if STAGE & 1:
-        acc, l_i, m_i = _attn_fwd_inner(acc, l_i, m_i, q,
-                                        desc_k, desc_v,
-                                        offset_y, dtype, start_m, qk_scale,
-                                        BLOCK_M, HEAD_DIM, BLOCK_N,
-                                        4 - STAGE, offs_m, offs_n, N_CTX,
-                                        warp_specialize, IS_HOPPER)
+        acc, l_i, m_i = _attn_fwd_inner(acc, l_i, m_i, q, desc_k, desc_v, offset_y, dtype, start_m, qk_scale, BLOCK_M,
+                                        HEAD_DIM, BLOCK_N, 4 - STAGE, offs_m, offs_n, N_CTX, warp_specialize, IS_HOPPER)
     if STAGE & 2:
-        acc, l_i, m_i = _attn_fwd_inner(acc, l_i, m_i, q,
-                                        desc_k, desc_v,
-                                        offset_y, dtype, start_m, qk_scale,
-                                        BLOCK_M, HEAD_DIM, BLOCK_N,
-                                        2, offs_m, offs_n, N_CTX,
-                                        warp_specialize, IS_HOPPER)
+        acc, l_i, m_i = _attn_fwd_inner(acc, l_i, m_i, q, desc_k, desc_v, offset_y, dtype, start_m, qk_scale, BLOCK_M,
+                                        HEAD_DIM, BLOCK_N, 2, offs_m, offs_n, N_CTX, warp_specialize, IS_HOPPER)
     m_i += tl.math.log2(l_i)
     acc = acc / l_i[:, None]
     m_ptrs = M + off_hz * N_CTX + offs_m

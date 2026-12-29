@@ -20,13 +20,11 @@ import triton.language as tl
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
+
 @triton.jit(ppu_hint='fwd')
-def _attn_fwd_inner_aiu(acc, l_i, m_i, q,
-                    K_block_ptr, V_block_ptr,
-                    start_m, qk_scale,
-                    BLOCK_M: tl.constexpr, HEAD_DIM: tl.constexpr, BLOCK_N: tl.constexpr,
-                    STAGE: tl.constexpr, offs_m: tl.constexpr, offs_n: tl.constexpr,
-                    N_CTX: tl.constexpr, fp8_v: tl.constexpr):
+def _attn_fwd_inner_aiu(acc, l_i, m_i, q, K_block_ptr, V_block_ptr, start_m, qk_scale, BLOCK_M: tl.constexpr,
+                        HEAD_DIM: tl.constexpr, BLOCK_N: tl.constexpr, STAGE: tl.constexpr, offs_m: tl.constexpr,
+                        offs_n: tl.constexpr, N_CTX: tl.constexpr, fp8_v: tl.constexpr):
     if STAGE == 1:
         lo, hi = 0, start_m * BLOCK_M
     elif STAGE == 2:
@@ -65,18 +63,12 @@ def _attn_fwd_inner_aiu(acc, l_i, m_i, q,
 
     return acc, l_i, m_i
 
+
 @triton.jit(ppu_hint='fwd')
-def _attn_fwd_aiu(Q, K, V, sm_scale, M, Out,
-              stride_qz, stride_qh, stride_qm, stride_qk,
-              stride_kz, stride_kh, stride_kn, stride_kk,
-              stride_vz, stride_vh, stride_vk, stride_vn,
-              stride_oz, stride_oh, stride_om, stride_on,
-              Z, H, N_CTX,
-              HEAD_DIM: tl.constexpr,
-              BLOCK_M: tl.constexpr,
-              BLOCK_N: tl.constexpr,
-              STAGE: tl.constexpr
-              ):
+def _attn_fwd_aiu(Q, K, V, sm_scale, M, Out, stride_qz, stride_qh, stride_qm, stride_qk, stride_kz, stride_kh,
+                  stride_kn, stride_kk, stride_vz, stride_vh, stride_vk, stride_vn, stride_oz, stride_oh, stride_om,
+                  stride_on, Z, H, N_CTX, HEAD_DIM: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+                  STAGE: tl.constexpr):
     tl.static_assert(BLOCK_N <= HEAD_DIM)
     start_m = tl.program_id(0)
     off_hz = tl.program_id(1)
@@ -127,17 +119,13 @@ def _attn_fwd_aiu(Q, K, V, sm_scale, M, Out,
     qk_scale *= 1.44269504
     q = tl.aiu_load(Q_block_ptr)
     if STAGE & 1:
-        acc, l_i, m_i = _attn_fwd_inner_aiu(acc, l_i, m_i, q, K_block_ptr, V_block_ptr,
-                                        start_m, qk_scale,
-                                        BLOCK_M, HEAD_DIM, BLOCK_N,
-                                        4 - STAGE, offs_m, offs_n, N_CTX, V.dtype.element_ty == tl.float8e5
-                                        )
+        acc, l_i, m_i = _attn_fwd_inner_aiu(acc, l_i, m_i, q, K_block_ptr, V_block_ptr, start_m, qk_scale, BLOCK_M,
+                                            HEAD_DIM, BLOCK_N, 4 - STAGE, offs_m, offs_n, N_CTX,
+                                            V.dtype.element_ty == tl.float8e5)
     if STAGE & 2:
-        acc, l_i, m_i = _attn_fwd_inner_aiu(acc, l_i, m_i, q, K_block_ptr, V_block_ptr,
-                                        start_m, qk_scale,
-                                        BLOCK_M, HEAD_DIM, BLOCK_N,
-                                        2, offs_m, offs_n, N_CTX, V.dtype.element_ty == tl.float8e5
-                                        )
+        acc, l_i, m_i = _attn_fwd_inner_aiu(acc, l_i, m_i, q, K_block_ptr, V_block_ptr, start_m, qk_scale, BLOCK_M,
+                                            HEAD_DIM, BLOCK_N, 2, offs_m, offs_n, N_CTX,
+                                            V.dtype.element_ty == tl.float8e5)
     m_i += tl.math.log2(l_i)
     acc = acc / l_i[:, None]
     m_ptrs = M + off_hz * N_CTX + offs_m

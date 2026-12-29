@@ -14,6 +14,7 @@ import triton
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import elementwise_mul_kernel, MAX_FUSED_SIZE, STATIC_WARPS
 
@@ -38,7 +39,7 @@ def test_elementwise_mul_basic(N, H, dtype):
     x_ref = x.clone()
 
     B = min(MAX_FUSED_SIZE, triton.next_power_of_2(H))
-    grid = (triton.cdiv(N, B),)
+    grid = (triton.cdiv(N, B), )
     elementwise_mul_kernel[grid](x=x, g=g, N=N, B=B, num_warps=STATIC_WARPS)
 
     x_ref = x_ref * g.item()
@@ -58,7 +59,7 @@ def test_elementwise_mul_scalar_values(N, H, g_val):
     x_ref = x.clone()
 
     B = min(MAX_FUSED_SIZE, triton.next_power_of_2(H))
-    grid = (triton.cdiv(N, B),)
+    grid = (triton.cdiv(N, B), )
     elementwise_mul_kernel[grid](x=x, g=g, N=N, B=B, num_warps=STATIC_WARPS)
 
     x_ref = x_ref * g_val
@@ -78,7 +79,7 @@ def test_elementwise_mul_non_power2(N, H):
     x_ref = x.clone()
 
     B = min(MAX_FUSED_SIZE, triton.next_power_of_2(H))
-    grid = (triton.cdiv(N, B),)
+    grid = (triton.cdiv(N, B), )
     elementwise_mul_kernel[grid](x=x, g=g, N=N, B=B, num_warps=STATIC_WARPS)
 
     x_ref = x_ref * g.item()
@@ -98,7 +99,7 @@ def test_elementwise_mul_small_H(N, H):
     x_ref = x.clone()
 
     B = min(MAX_FUSED_SIZE, triton.next_power_of_2(H))
-    grid = (triton.cdiv(N, B),)
+    grid = (triton.cdiv(N, B), )
     elementwise_mul_kernel[grid](x=x, g=g, N=N, B=B, num_warps=STATIC_WARPS)
 
     x_ref = x_ref * g.item()

@@ -13,7 +13,6 @@
 # 公开对照：triton-lang/triton @ a1afb13b3be67593717bad636d18d5ac70ecd857
 # 许可全文：../licenses/Triton-Tutorial-MIT.txt；内部新增适配另适用仓库根 MIT。
 # 修改通知：补具体版权、许可与固定来源，中文化说明；保留固定 MR 执行正文。
-
 """从公开 triton_kernels 提取的逐行 bitmask 稳定左压缩内核及本地 wrapper。
 
 公开对照路径：
@@ -35,9 +34,9 @@ import triton
 
 import triton.language as tl
 
+
 @triton.jit
-def _masked_compaction(Yv, Yi, BitMask, stride_bm, stride_bn, RetYv, RetYi,
-                       sentinel, K: tl.constexpr):
+def _masked_compaction(Yv, Yi, BitMask, stride_bm, stride_bn, RetYv, RetYi, sentinel, K: tl.constexpr):
     pid_m = tl.program_id(0)
     yv = tl.load(Yv + pid_m * K + tl.arange(0, K))
     yi = tl.load(Yi + pid_m * K + tl.arange(0, K))
@@ -65,14 +64,18 @@ def compaction(yv, yi, bitmask, sentinel=-1, num_warps=4):
     else:
         bitmask_2d = bitmask
 
-    grid = (B,)
+    grid = (B, )
     # 仅将 constexpr 向上取整；原代码不实际补齐张量或增加边界 mask。
     K_constexpr = triton.next_power_of_2(K)
 
     _masked_compaction[grid](
-        yv, yi, bitmask_2d,
-        bitmask_2d.stride(0), bitmask_2d.stride(1),
-        ret_yv, ret_yi,
+        yv,
+        yi,
+        bitmask_2d,
+        bitmask_2d.stride(0),
+        bitmask_2d.stride(1),
+        ret_yv,
+        ret_yi,
         sentinel,
         K=K_constexpr,
         num_warps=num_warps,

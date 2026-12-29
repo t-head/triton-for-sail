@@ -40,12 +40,11 @@ DEVICE = triton.runtime.driver.active.get_active_torch_device()
 # Shape provenance (B27/B27.1): self_chosen, stated plainly. vLLM has neither a benchmark nor a
 # test for this kernel -- tests/v1/determinism/ covers matmul, rms_norm and nvfp4 only -- so
 # there is no same-operator upstream location to cite for these sizes.
-SHAPE_PROVENANCE = ("self_chosen",
-                    "widths 4096 and 14336 are the Llama-3.1-8B hidden and MLP widths in "
+SHAPE_PROVENANCE = ("self_chosen", "widths 4096 and 14336 are the Llama-3.1-8B hidden and MLP widths in "
                     "vLLM's own weight table, benchmarks/kernels/weight_shapes.py:52-57 "
                     "([4096, 4096] and [14336, 4096]); the token counts are chosen here -- "
                     "vLLM ships no mean/reduction benchmark or test to inherit them from")
-SHAPE_PROVENANCE_OVERRIDES = {}   # every row is the same tier and the same reference
+SHAPE_PROVENANCE_OVERRIDES = {}  # every row is the same tier and the same reference
 
 
 # Shapes: D1 from benchmarks/kernels/weight_shapes.py:52-57; D0 self-chosen, see
@@ -69,11 +68,7 @@ def get_test_configs() -> list:
 #     ran at Triton's default 4. 1 is the floor a launch can have, 16 is past anything upstream
 #     uses, and 4 is in the grid.
 def get_tiling_configs() -> list:
-    return [
-        {"BLOCK_SIZE": bs, "num_warps": w}
-        for bs in (128, 256, 512, 1024, 2048, 4096)
-        for w in (1, 2, 4, 8, 16)
-    ]
+    return [{"BLOCK_SIZE": bs, "num_warps": w} for bs in (128, 256, 512, 1024, 2048, 4096) for w in (1, 2, 4, 8, 16)]
 
 
 # 保留固定 MR 的公共计时与切片函数；不用于独立 CI 验收。
@@ -87,7 +82,7 @@ def _timing_stats(all_ms, warmup_ms, rep_ms):
     else:
         p90, std = us[0], 0.0
     return {
-        "latency_us": round(p50, 2),        # headline = p50 (robust; see docstring)
+        "latency_us": round(p50, 2),  # headline = p50 (robust; see docstring)
         "latency_p50_us": round(p50, 2),
         "latency_p90_us": round(p90, 2),
         "latency_std_us": round(std, 2),
@@ -151,15 +146,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """追加一条 JSONL 记录并 flush。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def make_inputs(test_config: dict) -> dict:
@@ -168,9 +163,8 @@ def make_inputs(test_config: dict) -> dict:
         # The limit is this bench, not the kernel: mean_dim is rank-agnostic and handles D2 > 1
         # correctly, so covering it means building a 3D tensor here plus new measured rows.
         # Without the check a D2 > 1 row would emit records naming a shape never built.
-        raise ValueError(
-            f"this bench builds a 2D tensor (torch.randn(D0, D1)), so it can only honour "
-            f"D2=1; got D2={D2!r}")
+        raise ValueError(f"this bench builds a 2D tensor (torch.randn(D0, D1)), so it can only honour "
+                         f"D2=1; got D2={D2!r}")
     x = torch.randn(D0, D1, device=DEVICE, dtype=torch.float16)
     return {"x": x, "dim": dim}
 
@@ -195,12 +189,13 @@ def make_record(test_config: dict, tiling_config: dict, result: dict) -> dict:
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tc_name, SHAPE_PROVENANCE)
     til_name = "BS{BLOCK_SIZE}_w{num_warps}".format(**tiling_config)
     return {
-        "test_config": {"name": tc_name, "params": test_config, "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"name": tc_name, "params": test_config, "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"name": til_name, "params": tiling_config, "source": "default"},
-        **{k: result[k] for k in ('latency_us', 'latency_p50_us', 'latency_p90_us',
-                                  'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms')
-           if k in result},
+        **{
+            k: result[k]
+            for k in ('latency_us', 'latency_p50_us', 'latency_p90_us', 'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms') if k in result
+        },
         "data_type": DATA_TYPE,
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -221,8 +216,7 @@ if __name__ == "__main__":
     errors = []
     _units = build_work_units(get_test_configs(), get_tiling_configs())
     _units = select_work_units(_units, args.begin, args.end)
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     try:

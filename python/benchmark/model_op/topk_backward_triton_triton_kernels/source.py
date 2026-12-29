@@ -8,7 +8,6 @@
 # 公开对照：triton-lang/triton @ a1afb13b3be67593717bad636d18d5ac70ecd857
 # 许可全文：../licenses/Triton-Tutorial-MIT.txt；内部新增适配另适用仓库根 MIT。
 # 修改通知：补具体版权、许可和来源，中文化说明；保留固定 MR 执行正文。
-
 """公开 triton_kernels 的 Top-K backward 提取及本地 wrapper。
 
 公开对照路径：
@@ -32,6 +31,7 @@ import torch
 import triton
 
 import triton.language as tl
+
 
 @triton.jit
 def _topk_backward(
@@ -89,12 +89,16 @@ def topk_backward(x, y_indx, dy_vals, k, apply_softmax=True, num_warps=4):
     N_EXPTS_ACT = k
     N_EXPTS_PAD = triton.next_power_of_2(n_expts_tot)
 
-    grid = (n_rows,)
+    grid = (n_rows, )
     _topk_backward[grid](
-        y_indx, y_indx.stride(0),
-        dy_vals, dy_vals.stride(0),
-        x, x.stride(0),
-        dx, dx.stride(0),
+        y_indx,
+        y_indx.stride(0),
+        dy_vals,
+        dy_vals.stride(0),
+        x,
+        x.stride(0),
+        dx,
+        dx.stride(0),
         n_rows,
         None,  # NRows：保留本地固定值。
         n_expts_tot,

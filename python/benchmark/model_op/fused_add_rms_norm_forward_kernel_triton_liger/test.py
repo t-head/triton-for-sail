@@ -53,9 +53,7 @@ def reference_fused_add_rms_norm(X, R, W, eps, offset, casting_mode):
 # Assertion-bearing upstream matrix: test/transformers/test_fused_add_rms_norm.py:90-180.
 @pytest.mark.parametrize("shape", [(2, 128, 512), (5, 123, 123)])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-@pytest.mark.parametrize(
-    "casting_mode,offset", [("llama", 0.0), ("gemma", 1.0), ("none", 0.0)]
-)
+@pytest.mark.parametrize("casting_mode,offset", [("llama", 0.0), ("gemma", 1.0), ("none", 0.0)])
 def test_forward(shape, dtype, casting_mode, offset):
     torch.manual_seed(0)
     H = shape[-1]
@@ -69,9 +67,7 @@ def test_forward(shape, dtype, casting_mode, offset):
     atol, rtol = ATOL[dtype], RTOL[dtype]
     torch.testing.assert_close(Y, Y_ref, atol=atol, rtol=rtol)
     torch.testing.assert_close(S, S_ref, atol=atol, rtol=rtol)
-    torch.testing.assert_close(
-        RSTD.view(*shape[:-1]).float(), RSTD_ref.float(), atol=atol, rtol=rtol
-    )
+    torch.testing.assert_close(RSTD.view(*shape[:-1]).float(), RSTD_ref.float(), atol=atol, rtol=rtol)
 
 
 def test_benchmark_specialization_bf16_inputs_fp32_ones_weight():
@@ -81,24 +77,17 @@ def test_benchmark_specialization_bf16_inputs_fp32_ones_weight():
     R = torch.randn(1024, 4096, device="cuda", dtype=torch.bfloat16)
     W = torch.ones(4096, device="cuda", dtype=torch.float32)
 
-    Y, S, RSTD, _, used_warps, used_stages, _ = fused_add_rms_norm_forward(
-        X, R, W, 1e-6, 0.0, "llama", num_warps=8, num_stages=2
-    )
-    Y_ref, S_ref, RSTD_ref = reference_fused_add_rms_norm(
-        X, R, W, 1e-6, 0.0, "llama"
-    )
+    Y, S, RSTD, _, used_warps, used_stages, _ = fused_add_rms_norm_forward(X, R, W, 1e-6, 0.0, "llama", num_warps=8,
+                                                                           num_stages=2)
+    Y_ref, S_ref, RSTD_ref = reference_fused_add_rms_norm(X, R, W, 1e-6, 0.0, "llama")
 
     assert X.dtype == R.dtype == torch.bfloat16
     assert W.dtype == torch.float32
     assert used_warps == 8
     assert used_stages == 2
-    torch.testing.assert_close(
-        Y, Y_ref.to(Y.dtype), atol=ATOL[torch.bfloat16], rtol=RTOL[torch.bfloat16]
-    )
+    torch.testing.assert_close(Y, Y_ref.to(Y.dtype), atol=ATOL[torch.bfloat16], rtol=RTOL[torch.bfloat16])
     torch.testing.assert_close(S, S_ref, atol=0, rtol=0)
-    torch.testing.assert_close(
-        RSTD.float(), RSTD_ref.float(), atol=ATOL[torch.bfloat16], rtol=RTOL[torch.bfloat16]
-    )
+    torch.testing.assert_close(RSTD.float(), RSTD_ref.float(), atol=ATOL[torch.bfloat16], rtol=RTOL[torch.bfloat16])
 
 
 def test_residual_output_is_exact_sum():
@@ -134,7 +123,7 @@ def test_matches_torch_functional_rms_norm():
     W = torch.ones(1024, device="cuda", dtype=torch.float32)
 
     Y, S, _, _, _, _, _ = fused_add_rms_norm_forward(X, R, W, 1e-6, 0.0, "llama")
-    Y_ref = F.rms_norm(S, (1024,), W, 1e-6)
+    Y_ref = F.rms_norm(S, (1024, ), W, 1e-6)
     torch.testing.assert_close(Y, Y_ref, atol=1e-4, rtol=1e-6)
 
 
@@ -148,7 +137,7 @@ def test_3d_input_keeps_shape():
     Y, S, RSTD, _, _, _, _ = fused_add_rms_norm_forward(X, R, W, 1e-6, 0.0, "llama")
     assert Y.shape == X.shape
     assert S.shape == X.shape
-    assert RSTD.shape == (4 * 64,)
+    assert RSTD.shape == (4 * 64, )
 
     Y_ref, S_ref, _ = reference_fused_add_rms_norm(X, R, W, 1e-6, 0.0, "llama")
     torch.testing.assert_close(Y, Y_ref, atol=1e-4, rtol=1e-6)
@@ -167,9 +156,7 @@ def test_num_warps_override_matches_default(num_warps):
     Y_default, S_default, _, _, used, used_stages, _ = fused_add_rms_norm_forward(X, R, W, 1e-6, 0.0, "llama")
     assert used == default_warps
     assert used_stages == 2  # upstream hardcodes num_stages=2 for this kernel
-    Y_over, S_over, _, _, _, _, _ = fused_add_rms_norm_forward(
-        X, R, W, 1e-6, 0.0, "llama", num_warps=num_warps
-    )
+    Y_over, S_over, _, _, _, _, _ = fused_add_rms_norm_forward(X, R, W, 1e-6, 0.0, "llama", num_warps=num_warps)
     torch.testing.assert_close(Y_default, Y_over, atol=1e-4, rtol=1e-6)
     torch.testing.assert_close(S_default, S_over, atol=0, rtol=0)
 
@@ -183,7 +170,5 @@ def test_num_stages_override_matches_default(num_stages):
     W = torch.ones(2048, device="cuda", dtype=torch.float32)
 
     Y_default, _, _, _, _, _, _ = fused_add_rms_norm_forward(X, R, W, 1e-6, 0.0, "llama")
-    Y_over, _, _, _, _, _, _ = fused_add_rms_norm_forward(
-        X, R, W, 1e-6, 0.0, "llama", num_stages=num_stages
-    )
+    Y_over, _, _, _, _, _, _ = fused_add_rms_norm_forward(X, R, W, 1e-6, 0.0, "llama", num_stages=num_stages)
     torch.testing.assert_close(Y_default, Y_over, atol=1e-4, rtol=1e-6)

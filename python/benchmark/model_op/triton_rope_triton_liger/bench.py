@@ -42,14 +42,12 @@ MIN_RUNS = 20
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
-SHAPE_PROVENANCE = ("upstream_bench", (
-    "Liger-Kernel@e44a5fe86d3ee00def43913329e4c4ff70c3b416 "
-    "benchmark/scripts/benchmark_rope.py setup_rope/token_length speed/forward; "
-    "benchmark/scripts/benchmark_model_configs.py default Llama-3-8B has "
-    "hidden_size=4096, q_heads=32, kv_heads=8, bf16, max_position_embeddings=8192. "
-    "本地固定 T={1024,2048,4096,8192}；上游 sweep 上限由内存 probe 决定，"
-    "只有成功构造且允许最大长度时才包含全部四项，不声明实际运行结果或相同计时范围。"
-))
+SHAPE_PROVENANCE = ("upstream_bench", ("Liger-Kernel@e44a5fe86d3ee00def43913329e4c4ff70c3b416 "
+                                       "benchmark/scripts/benchmark_rope.py setup_rope/token_length speed/forward; "
+                                       "benchmark/scripts/benchmark_model_configs.py default Llama-3-8B has "
+                                       "hidden_size=4096, q_heads=32, kv_heads=8, bf16, max_position_embeddings=8192. "
+                                       "本地固定 T={1024,2048,4096,8192}；上游 sweep 上限由内存 probe 决定，"
+                                       "只有成功构造且允许最大长度时才包含全部四项，不声明实际运行结果或相同计时范围。"))
 
 
 def get_test_configs():
@@ -150,9 +148,8 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
 
 
@@ -171,11 +168,9 @@ def bench(tc, til):
     dtype = torch.bfloat16
     torch.cuda.empty_cache()
     H_Q = H
-    q = torch.randn(B, T, H_Q, D, device=DEVICE, dtype=dtype,
-                    requires_grad=True).transpose(1, 2)
+    q = torch.randn(B, T, H_Q, D, device=DEVICE, dtype=dtype, requires_grad=True).transpose(1, 2)
     H_KV = H // 4
-    k = torch.randn(B, T, H_KV, D, device=DEVICE, dtype=dtype,
-                    requires_grad=True).transpose(1, 2)
+    k = torch.randn(B, T, H_KV, D, device=DEVICE, dtype=dtype, requires_grad=True).transpose(1, 2)
     cos, sin = build_cos_sin(T, D, DEVICE, dtype)
 
     def run():
@@ -188,12 +183,13 @@ def bench(tc, til):
 def make_record(test_config, tiling_config, result):
     tier, ref = SHAPE_PROVENANCE
     return {
-        "test_config": {"params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config":
+        {"params": dict(test_config), "source": "default", "provenance_tier": tier, "provenance_ref": ref},
         "tiling_config": {"params": dict(tiling_config), "source": "default"},
-        **{k: result[k] for k in ("latency_us", "latency_p50_us", "latency_p90_us",
-                                   "latency_std_us", "n_runs", "warmup_ms", "rep_ms")
-           if k in result},
+        **{
+            k: result[k]
+            for k in ("latency_us", "latency_p50_us", "latency_p90_us", "latency_std_us", "n_runs", "warmup_ms", "rep_ms") if k in result
+        },
         "data_type": DATA_TYPE,
         "tested_at": datetime.now(timezone.utc).isoformat(),
         "kernel_name": TARGET_KERNEL,
@@ -210,12 +206,9 @@ def main():
     parser.add_argument("--end", type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     try:

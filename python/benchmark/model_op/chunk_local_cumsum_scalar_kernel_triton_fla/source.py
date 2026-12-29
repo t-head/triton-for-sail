@@ -63,10 +63,19 @@ import triton.language as tl
 
 @triton.jit(do_not_specialize=['T'])
 def chunk_local_cumsum_scalar_kernel(
-    s, o, scale, cu_seqlens, chunk_indices,
-    T, B: tl.constexpr, H: tl.constexpr, BT: tl.constexpr,
-    REVERSE: tl.constexpr, HAS_SCALE: tl.constexpr,
-    IS_VARLEN: tl.constexpr, HEAD_FIRST: tl.constexpr,
+    s,
+    o,
+    scale,
+    cu_seqlens,
+    chunk_indices,
+    T,
+    B: tl.constexpr,
+    H: tl.constexpr,
+    BT: tl.constexpr,
+    REVERSE: tl.constexpr,
+    HAS_SCALE: tl.constexpr,
+    IS_VARLEN: tl.constexpr,
+    HEAD_FIRST: tl.constexpr,
 ):
     i_t, i_bh = tl.program_id(0), tl.program_id(1)
     i_b, i_h = i_bh // H, i_bh % H
@@ -77,19 +86,19 @@ def chunk_local_cumsum_scalar_kernel(
     else:
         bos, eos = i_b * T, i_b * T + T
     if HEAD_FIRST:
-        p_s = tl.make_block_ptr(s + bos*H + i_h*T, (T,), (1,), (i_t * BT,), (BT,), (0,))
-        p_o = tl.make_block_ptr(o + bos*H + i_h*T, (T,), (1,), (i_t * BT,), (BT,), (0,))
+        p_s = tl.make_block_ptr(s + bos * H + i_h * T, (T, ), (1, ), (i_t * BT, ), (BT, ), (0, ))
+        p_o = tl.make_block_ptr(o + bos * H + i_h * T, (T, ), (1, ), (i_t * BT, ), (BT, ), (0, ))
     else:
-        p_s = tl.make_block_ptr(s + bos*H + i_h, (T,), (H,), (i_t * BT,), (BT,), (0,))
-        p_o = tl.make_block_ptr(o + bos*H + i_h, (T,), (H,), (i_t * BT,), (BT,), (0,))
-    b_s = tl.load(p_s, boundary_check=(0,)).to(tl.float32)
+        p_s = tl.make_block_ptr(s + bos * H + i_h, (T, ), (H, ), (i_t * BT, ), (BT, ), (0, ))
+        p_o = tl.make_block_ptr(o + bos * H + i_h, (T, ), (H, ), (i_t * BT, ), (BT, ), (0, ))
+    b_s = tl.load(p_s, boundary_check=(0, )).to(tl.float32)
     b_o = tl.cumsum(b_s, axis=0)
     if REVERSE:
         b_z = tl.sum(b_s, axis=0)
         b_o = -b_o + b_z[None] + b_s
     if HAS_SCALE:
         b_o *= scale
-    tl.store(p_o, b_o.to(p_o.dtype.element_ty), boundary_check=(0,))
+    tl.store(p_o, b_o.to(p_o.dtype.element_ty), boundary_check=(0, ))
 
 
 def chunk_local_cumsum_scalar(
@@ -113,19 +122,27 @@ def chunk_local_cumsum_scalar(
         B, H, T = g.shape
     else:
         B, T, H = g.shape
-    assert chunk_size == 2 ** (chunk_size.bit_length() - 1), "chunk_size must be a power of 2"
+    assert chunk_size == 2**(chunk_size.bit_length() - 1), "chunk_size must be a power of 2"
     BT = chunk_size
     NT = triton.cdiv(T, BT)
     out = torch.empty_like(g, dtype=output_dtype or g.dtype)
     grid = (NT, B * H)
     chunk_local_cumsum_scalar_kernel[grid](
-        s=g, o=out, scale=scale, cu_seqlens=None, chunk_indices=None,
-        T=T, B=B, H=H, BT=BT,
+        s=g,
+        o=out,
+        scale=scale,
+        cu_seqlens=None,
+        chunk_indices=None,
+        T=T,
+        B=B,
+        H=H,
+        BT=BT,
         REVERSE=reverse,
-        HAS_SCALE=scale is not None,   # upstream's @triton.heuristics, inlined
+        HAS_SCALE=scale is not None,  # upstream's @triton.heuristics, inlined
         IS_VARLEN=False,
         HEAD_FIRST=head_first,
-        **{k: v for k, v in (("num_warps", num_warps), ("num_stages", num_stages))
+        **{k: v
+           for k, v in (("num_warps", num_warps), ("num_stages", num_stages))
            if v is not None},
     )
     return out

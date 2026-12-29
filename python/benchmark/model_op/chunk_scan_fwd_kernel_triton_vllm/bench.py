@@ -40,17 +40,14 @@ LAUNCHED_KERNELS = [TARGET_KERNEL]
 BENCH_SHARD_SIZE = 0
 MIN_RUNS = 20
 
-
 DTYPE = torch.float16
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 
 # 固定 MR 的本地合成 workload，不声明生产数据或模型配置推导。
-SHAPE_PROVENANCE = (
-    "self_chosen",
-    "固定 MR 的三组 workload 保留尺寸与顺序；non-production/synthetic；"
-    "未据单文件对照断言固定公开提交全仓不存在同算子 benchmark/test。"
-)
+SHAPE_PROVENANCE = ("self_chosen", "固定 MR 的三组 workload 保留尺寸与顺序；non-production/synthetic；"
+                    "未据单文件对照断言固定公开提交全仓不存在同算子 benchmark/test。")
 SHAPE_PROVENANCE_OVERRIDES = {}
+
 
 # batch=1，seqlen 是 flattened token 数，chunk_size 决定 nchunks。
 def get_test_configs() -> list:
@@ -68,15 +65,8 @@ def get_test_configs() -> list:
 # 五个旋钮先进入 wrapper 再决定 launch；失败组合打印后跳过，不输出 error record。
 def get_tiling_configs() -> list:
     """仅扫描 launch 参数，全部传入本地 wrapper。"""
-    return [
-        {"BLOCK_SIZE_M": bm, "BLOCK_SIZE_N": bn, "BLOCK_SIZE_K": bk,
-         "num_warps": w, "num_stages": s}
-        for bm in (32, 64)
-        for bn in (32, 64)
-        for bk in (32, 64)
-        for w in (4, 8)
-        for s in (2, 3)
-    ]
+    return [{"BLOCK_SIZE_M": bm, "BLOCK_SIZE_N": bn, "BLOCK_SIZE_K": bk, "num_warps": w, "num_stages":
+             s} for bm in (32, 64) for bn in (32, 64) for bk in (32, 64) for w in (4, 8) for s in (2, 3)]
 
 
 def make_inputs(test_config: dict) -> dict:
@@ -98,13 +88,10 @@ def make_inputs(test_config: dict) -> dict:
         "C": torch.randn(seqlen, ngroups, dstate, device=DEVICE, dtype=DTYPE),
         "cb": torch.randn(nchunks, ngroups, chunk_size, chunk_size, device=DEVICE, dtype=DTYPE),
         "dt": torch.rand(nheads, nchunks, chunk_size, device=DEVICE, dtype=torch.float32) * 0.1,
-        "dA_cumsum": torch.randn(nheads, nchunks, chunk_size, device=DEVICE,
-                                 dtype=torch.float32) * 0.1,
-        "states": torch.randn(nchunks, nheads, headdim, dstate, device=DEVICE,
-                              dtype=torch.float32),
+        "dA_cumsum": torch.randn(nheads, nchunks, chunk_size, device=DEVICE, dtype=torch.float32) * 0.1,
+        "states": torch.randn(nchunks, nheads, headdim, dstate, device=DEVICE, dtype=torch.float32),
         "seq_idx": torch.zeros(nchunks, device=DEVICE, dtype=torch.int64),
-        "cu_chunk_seqlens": torch.arange(0, seqlen + 1, chunk_size, device=DEVICE,
-                                         dtype=torch.int32),
+        "cu_chunk_seqlens": torch.arange(0, seqlen + 1, chunk_size, device=DEVICE, dtype=torch.int32),
         "out": torch.empty(seqlen, nheads, headdim, device=DEVICE, dtype=torch.float32),
     }
 
@@ -184,15 +171,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """追加一条 JSONL 并 flush，保留原行为。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config: dict, tiling_config: dict) -> dict:
@@ -204,13 +191,20 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
 
     def run():
         chunk_scan_fwd(
-            inputs["cb"], inputs["x"], inputs["dt"], inputs["dA_cumsum"],
-            inputs["C"], inputs["states"], inputs["cu_chunk_seqlens"],
-            inputs["out"], inputs["seq_idx"],
+            inputs["cb"],
+            inputs["x"],
+            inputs["dt"],
+            inputs["dA_cumsum"],
+            inputs["C"],
+            inputs["states"],
+            inputs["cu_chunk_seqlens"],
+            inputs["out"],
+            inputs["seq_idx"],
             BLOCK_SIZE_M_OVERRIDE=bm,
             BLOCK_SIZE_N_OVERRIDE=bn,
             BLOCK_SIZE_K_OVERRIDE=bk,
-            num_warps=nw, num_stages=ns,
+            num_warps=nw,
+            num_stages=ns,
         )
 
     stats = timed_run(run)
@@ -223,12 +217,16 @@ def make_record(test_config, tiling_config, result=None, error=None):
                "_cs{chunk_size}_ds{dstate}").format(**test_config)
     tier, ref = SHAPE_PROVENANCE_OVERRIDES.get(tc_name, SHAPE_PROVENANCE)
     rec = {
-        "test_config": {"name": tc_name, "params": dict(test_config), "source": "default",
-                        "provenance_tier": tier, "provenance_ref": ref},
+        "test_config": {
+            "name": tc_name, "params": dict(test_config), "source": "default", "provenance_tier": tier,
+            "provenance_ref": ref
+        },
         "tiling_config": {
             "name": ("BM{BLOCK_SIZE_M}_BN{BLOCK_SIZE_N}_BK{BLOCK_SIZE_K}"
-                     "_w{num_warps}_s{num_stages}").format(**tiling_config),
-            "params": dict(tiling_config), "source": "default"},
+                     "_w{num_warps}_s{num_stages}").format(**tiling_config), "params":
+            dict(tiling_config), "source":
+            "default"
+        },
     }
     if error is not None:
         rec["error"] = str(error)[:200]
@@ -249,12 +247,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

@@ -33,19 +33,18 @@ TRIGGER = "direct launch via chunk_local_cumsum_scalar; the production path REVE
 LAUNCHED_KERNELS = [TARGET_KERNEL]
 
 BENCH_SHARD_SIZE = 0
-DTYPE = torch.float32   # g is fp32 in every FLA caller; the output is fp32 as well
+DTYPE = torch.float32  # g is fp32 in every FLA caller; the output is fp32 as well
 DTYPE_NAME = {torch.float16: "fp16", torch.bfloat16: "bf16", torch.float32: "fp32"}
 
-MIN_RUNS = 20           # 原 benchmark 的采样目标，不是独立 CI 协议
-MAX_REP_PASSES = 4      # 保留原常量；当前正文仅做一次补采
+MIN_RUNS = 20  # 原 benchmark 的采样目标，不是独立 CI 协议
+MAX_REP_PASSES = 4  # 保留原常量；当前正文仅做一次补采
 
 # --- shape provenance (B27/B27.1) ------------------------------------------------
 # Tier upstream_bench: (B, T, H) are upstream's own benchmark shape table,
 # benchmarks/ops/registry.py:194-201 (SHAPE_CONFIGS), all six entries; D is dropped
 # because a scalar cumsum has no head-dim. BT=64 is the chunk length every FLA caller
 # passes (fla/ops/gated_delta_rule/chunk.py:48) and is a workload key, not a tiling axis.
-SHAPE_PROVENANCE = ("upstream_bench",
-                    "benchmarks/ops/registry.py:194-201 SHAPE_CONFIGS (B,T,H), all six "
+SHAPE_PROVENANCE = ("upstream_bench", "benchmarks/ops/registry.py:194-201 SHAPE_CONFIGS (B,T,H), all six "
                     "entries; BT=64 per fla/ops/gated_delta_rule/chunk.py:48")
 SHAPE_PROVENANCE_OVERRIDES = {}
 
@@ -53,9 +52,8 @@ SHAPE_PROVENANCE_OVERRIDES = {}
 # Shapes: upstream's SHAPE_CONFIGS at benchmarks/ops/registry.py:194-201.
 def get_test_configs() -> list:
     """Problem SIZES only (B7): upstream's six benchmark shapes, BT=64."""
-    return [{"B": b, "T": t, "H": h, "BT": 64} for (b, t, h) in (
-        (1, 8192, 96), (2, 16384, 16), (4, 2048, 16),
-        (4, 4096, 64), (8, 2048, 32), (8, 1024, 8))]
+    return [{"B": b, "T": t, "H": h, "BT": 64}
+            for (b, t, h) in ((1, 8192, 96), (2, 16384, 16), (4, 2048, 16), (4, 4096, 64), (8, 2048, 32), (8, 1024, 8))]
 
 
 # --- tiling (B13) ----------------------------------------------------------------
@@ -77,10 +75,6 @@ def make_inputs(test_config: dict) -> dict:
     }
 
 
-
-
-
-
 def _timing_stats(all_ms, warmup_ms, rep_ms):
     us = sorted(t * 1000.0 for t in all_ms)
     p50 = statistics.median(us)
@@ -90,7 +84,7 @@ def _timing_stats(all_ms, warmup_ms, rep_ms):
     else:
         p90, std = us[0], 0.0
     return {
-        "latency_us": round(p50, 2),        # headline = p50 (robust; see docstring)
+        "latency_us": round(p50, 2),  # headline = p50 (robust; see docstring)
         "latency_p50_us": round(p50, 2),
         "latency_p90_us": round(p90, 2),
         "latency_std_us": round(std, 2),
@@ -164,15 +158,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """追加一条原来源 JSONL 记录并刷新。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config: dict, tiling_config: dict) -> dict:
@@ -180,22 +174,18 @@ def bench(test_config: dict, tiling_config: dict) -> dict:
     inputs = make_inputs(test_config)
 
     def run():
-        chunk_local_cumsum_scalar(inputs["g"], inputs["BT"],
-                                  num_warps=tiling_config["num_warps"])
+        chunk_local_cumsum_scalar(inputs["g"], inputs["BT"], num_warps=tiling_config["num_warps"])
 
     return {**timed_run(run), "data_type": DTYPE_NAME[DTYPE]}
-
-
-
-
 
 
 def make_record(test_config, tiling_config, result=None, error=None):
     """Single place that assembles a record, so identity keys cannot drift."""
     rec = {
-        "test_config": {"params": dict(test_config), "source": "default",
-                        "provenance_tier": SHAPE_PROVENANCE[0],
-                        "provenance_ref": SHAPE_PROVENANCE[1]},
+        "test_config": {
+            "params": dict(test_config), "source": "default", "provenance_tier": SHAPE_PROVENANCE[0], "provenance_ref":
+            SHAPE_PROVENANCE[1]
+        },
         "tiling_config": {"params": dict(tiling_config), "source": "default"},
     }
     if error is not None:
@@ -217,12 +207,9 @@ def main():
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
 
-    units = select_work_units(
-        build_work_units(get_test_configs(), get_tiling_configs()),
-        args.begin, args.end)
+    units = select_work_units(build_work_units(get_test_configs(), get_tiling_configs()), args.begin, args.end)
 
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, til in units:

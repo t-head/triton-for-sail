@@ -145,9 +145,7 @@ def test_exec_param_overrides_match_default(num_warps, num_stages):
     dY = torch.randn(512, 4096, device="cuda", dtype=torch.float32)
 
     base = layer_norm_backward(dY.clone(), X, W, B, None, None, 1e-6)
-    tuned = layer_norm_backward(
-        dY.clone(), X, W, B, None, None, 1e-6, num_warps=num_warps, num_stages=num_stages
-    )
+    tuned = layer_norm_backward(dY.clone(), X, W, B, None, None, 1e-6, num_warps=num_warps, num_stages=num_stages)
     for got, ref in zip(tuned, base):
         torch.testing.assert_close(got, ref, atol=1e-5, rtol=1e-5)
 

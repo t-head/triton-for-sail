@@ -19,12 +19,9 @@ import triton.language as tl
 
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
+
 @triton.jit
-def _attn_bwd_preprocess(O, DO,
-                         Delta,
-                         Z, H, N_CTX,
-                         BLOCK_M: tl.constexpr, HEAD_DIM: tl.constexpr
-                         ):
+def _attn_bwd_preprocess(O, DO, Delta, Z, H, N_CTX, BLOCK_M: tl.constexpr, HEAD_DIM: tl.constexpr):
     off_m = tl.program_id(0) * BLOCK_M + tl.arange(0, BLOCK_M)
     off_hz = tl.program_id(1)
     off_n = tl.arange(0, HEAD_DIM)
@@ -33,17 +30,10 @@ def _attn_bwd_preprocess(O, DO,
     delta = tl.sum(o * do, axis=1)
     tl.store(Delta + off_hz * N_CTX + off_m, delta)
 
+
 @triton.jit
-def _attn_bwd_dkdv(dk, dv,
-                   Q, k, v, sm_scale,
-                   DO,
-                   M, D,
-                   stride_tok, stride_d,
-                   H, N_CTX, BLOCK_M1: tl.constexpr,
-                   BLOCK_N1: tl.constexpr,
-                   HEAD_DIM: tl.constexpr,
-                   start_n, start_m, num_steps,
-                   MASK: tl.constexpr):
+def _attn_bwd_dkdv(dk, dv, Q, k, v, sm_scale, DO, M, D, stride_tok, stride_d, H, N_CTX, BLOCK_M1: tl.constexpr,
+                   BLOCK_N1: tl.constexpr, HEAD_DIM: tl.constexpr, start_n, start_m, num_steps, MASK: tl.constexpr):
     offs_m = start_m + tl.arange(0, BLOCK_M1)
     offs_n = start_n + tl.arange(0, BLOCK_N1)
     offs_k = tl.arange(0, HEAD_DIM)
@@ -75,16 +65,10 @@ def _attn_bwd_dkdv(dk, dv,
         do_ptrs += step_m * stride_tok
     return dk, dv
 
+
 @triton.jit
-def _attn_bwd_dq(dq, q, K, V,
-                 do, m, D,
-                 stride_tok, stride_d,
-                 H, N_CTX,
-                 BLOCK_M2: tl.constexpr,
-                 BLOCK_N2: tl.constexpr,
-                 HEAD_DIM: tl.constexpr,
-                 start_m, start_n, num_steps,
-                 MASK: tl.constexpr):
+def _attn_bwd_dq(dq, q, K, V, do, m, D, stride_tok, stride_d, H, N_CTX, BLOCK_M2: tl.constexpr, BLOCK_N2: tl.constexpr,
+                 HEAD_DIM: tl.constexpr, start_m, start_n, num_steps, MASK: tl.constexpr):
     offs_m = start_m + tl.arange(0, BLOCK_M2)
     offs_n = start_n + tl.arange(0, BLOCK_N2)
     offs_k = tl.arange(0, HEAD_DIM)
@@ -112,20 +96,11 @@ def _attn_bwd_dq(dq, q, K, V,
         vT_ptrs += step_n * stride_tok
     return dq
 
+
 @triton.jit
-def _attn_bwd(Q, K, V, sm_scale,
-              DO,
-              DQ, DK, DV,
-              M, D,
-              stride_z, stride_h, stride_tok, stride_d,
-              H, N_CTX,
-              BLOCK_M1: tl.constexpr,
-              BLOCK_N1: tl.constexpr,
-              BLOCK_M2: tl.constexpr,
-              BLOCK_N2: tl.constexpr,
-              BLK_SLICE_FACTOR: tl.constexpr,
-              HEAD_DIM: tl.constexpr,
-              CAUSAL: tl.constexpr):
+def _attn_bwd(Q, K, V, sm_scale, DO, DQ, DK, DV, M, D, stride_z, stride_h, stride_tok, stride_d, H, N_CTX,
+              BLOCK_M1: tl.constexpr, BLOCK_N1: tl.constexpr, BLOCK_M2: tl.constexpr, BLOCK_N2: tl.constexpr,
+              BLK_SLICE_FACTOR: tl.constexpr, HEAD_DIM: tl.constexpr, CAUSAL: tl.constexpr):
     LN2: tl.constexpr = 0.6931471824645996
     bhid = tl.program_id(2)
     off_chz = (bhid * N_CTX).to(tl.int64)
@@ -152,27 +127,50 @@ def _attn_bwd(Q, K, V, sm_scale,
     if CAUSAL:
         start_m = start_n
         num_steps = BLOCK_N1 // MASK_BLOCK_M1
-        dk, dv = _attn_bwd_dkdv(dk, dv,
-                                Q, k, v, sm_scale,
-                                DO,
-                                M, D,
-                                stride_tok, stride_d,
-                                H, N_CTX,
-                                MASK_BLOCK_M1, BLOCK_N1, HEAD_DIM,
-                                start_n, start_m, num_steps,
-                                MASK=True,
-                                )
+        dk, dv = _attn_bwd_dkdv(
+            dk,
+            dv,
+            Q,
+            k,
+            v,
+            sm_scale,
+            DO,
+            M,
+            D,
+            stride_tok,
+            stride_d,
+            H,
+            N_CTX,
+            MASK_BLOCK_M1,
+            BLOCK_N1,
+            HEAD_DIM,
+            start_n,
+            start_m,
+            num_steps,
+            MASK=True,
+        )
         start_m += num_steps * MASK_BLOCK_M1
     num_steps = (N_CTX - start_m) // BLOCK_M1
     dk, dv = _attn_bwd_dkdv(
-        dk, dv,
-        Q, k, v, sm_scale,
+        dk,
+        dv,
+        Q,
+        k,
+        v,
+        sm_scale,
         DO,
-        M, D,
-        stride_tok, stride_d,
-        H, N_CTX,
-        BLOCK_M1, BLOCK_N1, HEAD_DIM,
-        start_n, start_m, num_steps,
+        M,
+        D,
+        stride_tok,
+        stride_d,
+        H,
+        N_CTX,
+        BLOCK_M1,
+        BLOCK_N1,
+        HEAD_DIM,
+        start_n,
+        start_m,
+        num_steps,
         MASK=False,
     )
     dv_ptrs = DV + offs_n[:, None] * stride_tok + offs_k[None, :]
@@ -193,34 +191,56 @@ def _attn_bwd(Q, K, V, sm_scale,
     if CAUSAL:
         end_n = start_m + BLOCK_M2
         num_steps = BLOCK_M2 // MASK_BLOCK_N2
-        dq = _attn_bwd_dq(dq, q, K, V,
-                          do, m, D,
-                          stride_tok, stride_d,
-                          H, N_CTX,
-                          BLOCK_M2, MASK_BLOCK_N2, HEAD_DIM,
-                          start_m, end_n - num_steps * MASK_BLOCK_N2, num_steps,
-                          MASK=True,
-                          )
+        dq = _attn_bwd_dq(
+            dq,
+            q,
+            K,
+            V,
+            do,
+            m,
+            D,
+            stride_tok,
+            stride_d,
+            H,
+            N_CTX,
+            BLOCK_M2,
+            MASK_BLOCK_N2,
+            HEAD_DIM,
+            start_m,
+            end_n - num_steps * MASK_BLOCK_N2,
+            num_steps,
+            MASK=True,
+        )
         end_n -= num_steps * MASK_BLOCK_N2
         num_steps = end_n // BLOCK_N2
         start_n = end_n - num_steps * BLOCK_N2
-    dq = _attn_bwd_dq(dq, q, K, V,
-                      do, m, D,
-                      stride_tok, stride_d,
-                      H, N_CTX,
-                      BLOCK_M2, BLOCK_N2, HEAD_DIM,
-                      start_m, start_n, num_steps,
-                      MASK=False,
-                      )
+    dq = _attn_bwd_dq(
+        dq,
+        q,
+        K,
+        V,
+        do,
+        m,
+        D,
+        stride_tok,
+        stride_d,
+        H,
+        N_CTX,
+        BLOCK_M2,
+        BLOCK_N2,
+        HEAD_DIM,
+        start_m,
+        start_n,
+        num_steps,
+        MASK=False,
+    )
     dq_ptrs = DQ + offs_m[:, None] * stride_tok + offs_k[None, :]
     dq *= LN2
     tl.store(dq_ptrs, dq)
 
 
-def attention_bwd(q, k, v, o, do, M, sm_scale, causal, HEAD_DIM,
-                  num_warps=4, num_stages=5,
-                  BLOCK_M1_OVERRIDE=None, BLOCK_N1_OVERRIDE=None,
-                  BLOCK_M2_OVERRIDE=None, BLOCK_N2_OVERRIDE=None,
+def attention_bwd(q, k, v, o, do, M, sm_scale, causal, HEAD_DIM, num_warps=4, num_stages=5, BLOCK_M1_OVERRIDE=None,
+                  BLOCK_N1_OVERRIDE=None, BLOCK_M2_OVERRIDE=None, BLOCK_N2_OVERRIDE=None,
                   BLK_SLICE_FACTOR_OVERRIDE=None):
     """完整wrapper：分配dq/dk/dv/delta、Torch预缩放K、preprocess与backward。
 
@@ -245,20 +265,41 @@ def attention_bwd(q, k, v, o, do, M, sm_scale, causal, HEAD_DIM,
     delta = torch.empty_like(M)
     pre_grid = (N_CTX // PRE_BLOCK, BATCH * N_HEAD)
     _attn_bwd_preprocess[pre_grid](
-        o, do, delta,
-        BATCH, N_HEAD, N_CTX,
-        BLOCK_M=PRE_BLOCK, HEAD_DIM=HEAD_DIM,
+        o,
+        do,
+        delta,
+        BATCH,
+        N_HEAD,
+        N_CTX,
+        BLOCK_M=PRE_BLOCK,
+        HEAD_DIM=HEAD_DIM,
     )
     grid = (N_CTX // BLOCK_N1, 1, BATCH * N_HEAD)
     _attn_bwd[grid](
-        q, arg_k, v, sm_scale, do, dq, dk, dv,
-        M, delta,
-        q.stride(0), q.stride(1), q.stride(2), q.stride(3),
-        N_HEAD, N_CTX,
-        BLOCK_M1=BLOCK_M1, BLOCK_N1=BLOCK_N1,
-        BLOCK_M2=BLOCK_M2, BLOCK_N2=BLOCK_N2,
-        BLK_SLICE_FACTOR=BLK_SLICE_FACTOR, HEAD_DIM=HEAD_DIM,
+        q,
+        arg_k,
+        v,
+        sm_scale,
+        do,
+        dq,
+        dk,
+        dv,
+        M,
+        delta,
+        q.stride(0),
+        q.stride(1),
+        q.stride(2),
+        q.stride(3),
+        N_HEAD,
+        N_CTX,
+        BLOCK_M1=BLOCK_M1,
+        BLOCK_N1=BLOCK_N1,
+        BLOCK_M2=BLOCK_M2,
+        BLOCK_N2=BLOCK_N2,
+        BLK_SLICE_FACTOR=BLK_SLICE_FACTOR,
+        HEAD_DIM=HEAD_DIM,
         CAUSAL=causal,
-        num_warps=num_warps, num_stages=num_stages,
+        num_warps=num_warps,
+        num_stages=num_stages,
     )
     return dq, dk, dv

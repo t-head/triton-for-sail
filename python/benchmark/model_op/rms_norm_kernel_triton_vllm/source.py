@@ -24,10 +24,10 @@ import torch
 import triton
 import triton.language as tl
 
-
 # ---------------------------------------------------------------------------
 # Triton JIT kernel
 # ---------------------------------------------------------------------------
+
 
 @triton.jit
 def _rms_norm_kernel(
@@ -82,6 +82,7 @@ def _rms_norm_kernel(
 # Python launcher wrapper
 # ---------------------------------------------------------------------------
 
+
 def rms_norm(
     input: torch.Tensor,
     weight: torch.Tensor,
@@ -101,8 +102,7 @@ def rms_norm(
     """
     assert weight.dim() == 1, "Weight must be 1-dimensional"
     assert input.shape[-1] == weight.shape[0], (
-        f"Input last dim ({input.shape[-1]}) must match weight dim ({weight.shape[0]})"
-    )
+        f"Input last dim ({input.shape[-1]}) must match weight dim ({weight.shape[0]})")
 
     original_shape = input.shape
     input_2d = input.reshape(-1, input.shape[-1]).contiguous()
@@ -115,7 +115,7 @@ def rms_norm(
     # 内核分块循环并使用尾部 mask；不据此保证任意2的幂调度在目标设备上合法或正确。
     # 独立 CI 仅启用清单中的 BLOCK_SIZE=1024，不表示其他 override 已验收。
     BLOCK_SIZE = 1024 if block_size is None else block_size
-    grid = (n_rows,)
+    grid = (n_rows, )
     _rms_norm_kernel[grid](
         input_2d,
         weight,

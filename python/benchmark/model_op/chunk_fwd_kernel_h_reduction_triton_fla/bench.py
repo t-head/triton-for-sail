@@ -21,10 +21,10 @@ import triton
 from source import chunk_fwd_kernel_h_reduction
 import math
 import statistics
-BENCH_SHARD_SIZE = 0
-MIN_RUNS = 20      # 原 benchmark 的最少样本标记。
-MAX_REP_PASSES = 4 # 保留原常量；正文只决定一次补采。
 
+BENCH_SHARD_SIZE = 0
+MIN_RUNS = 20  # 原 benchmark 的最少样本标记。
+MAX_REP_PASSES = 4  # 保留原常量；正文只决定一次补采。
 
 TARGET_KERNEL = "chunk_fwd_kernel_h_reduction"
 ENTRYPOINT = "chunk_fwd_kernel_h_reduction"
@@ -34,17 +34,16 @@ LAUNCHED_KERNELS = [TARGET_KERNEL]
 DEVICE = triton.runtime.driver.active.get_active_torch_device()
 
 # 保留固定 MR 的公开 shape 归属说明，不作为已完成独立 CI 验收的证据。
-SHAPE_PROVENANCE = (
-    "upstream_bench",
-    "flash-linear-attention benchmarks/ops/registry.py SHAPE_CONFIGS @ 15bab370, verbatim: "
-    "B4_T2048_H16_D128, B8_T1024_H8_D64, B4_T4096_H64_D128, B8_T2048_H32_D256 (D -> K = V)")
+SHAPE_PROVENANCE = ("upstream_bench",
+                    "flash-linear-attention benchmarks/ops/registry.py SHAPE_CONFIGS @ 15bab370, verbatim: "
+                    "B4_T2048_H16_D128, B8_T1024_H8_D64, B4_T4096_H64_D128, B8_T2048_H32_D256 (D -> K = V)")
 
 
 def get_test_configs() -> list:
     """保留问题尺寸 {B, T, H, K, V}；D 映射到 K=V，本例没有 split 维度 S。"""
     return [
         {"B": 4, "T": 2048, "H": 16, "K": 128, "V": 128},
-        {"B": 8, "T": 1024, "H": 8,  "K": 64,  "V": 64},
+        {"B": 8, "T": 1024, "H": 8, "K": 64, "V": 64},
         {"B": 4, "T": 4096, "H": 64, "K": 128, "V": 128},
         {"B": 8, "T": 2048, "H": 32, "K": 256, "V": 256},
     ]
@@ -61,8 +60,10 @@ def get_tiling_configs() -> list:
             for nw in [2, 4, 8, 16, 32]:
                 for ns in [2, 3, 4]:
                     configs.append({
-                        "BK": BK, "BV": BV,
-                        "num_warps": nw, "num_stages": ns,
+                        "BK": BK,
+                        "BV": BV,
+                        "num_warps": nw,
+                        "num_stages": ns,
                     })
     return configs
 
@@ -153,15 +154,15 @@ def select_work_units(work_units, begin, end):
     if begin is None or end is None:
         raise ValueError("--begin and --end must be provided together")
     if not (0 <= begin < end <= len(work_units)):
-        raise ValueError(
-            f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
-            f"got begin={begin}, end={end}")
+        raise ValueError(f"require 0 <= begin < end <= len(work_units)={len(work_units)}; "
+                         f"got begin={begin}, end={end}")
     return work_units[begin:end]
+
+
 def emit_record(fh, record):
     """保留逐行 JSONL 写入与 flush 行为。"""
     fh.write(json.dumps(record) + "\n")
     fh.flush()
-
 
 
 def bench(test_config, tiling_config):
@@ -172,12 +173,12 @@ def bench(test_config, tiling_config):
         raise ValueError(
             f"S is not applicable to chunk_fwd_kernel_h_reduction: full-sequence tiling by BT, no split dimension -- got {test_config['S']!r}"
         )
-    B  = test_config["B"]
-    T  = test_config["T"]
-    H  = test_config["H"]
-    K  = test_config["K"]
-    V  = test_config["V"]
-    BT = 64          # 保留固定 MR 的 chunk_size。
+    B = test_config["B"]
+    T = test_config["T"]
+    H = test_config["H"]
+    K = test_config["K"]
+    V = test_config["V"]
+    BT = 64  # 保留固定 MR 的 chunk_size。
     NT = triton.cdiv(T, BT)
     BK = tiling_config["BK"]
     BV = tiling_config["BV"]
@@ -196,17 +197,29 @@ def bench(test_config, tiling_config):
 
     # 计时区间为一次直接 launch；分配在闭包外，每个 tiling 值显式传入。
     def run():
-        chunk_fwd_kernel_h_reduction[
-            (NK, NV, B * H)
-        ](
-            h=h, g=g, gk=None, gv=None,
+        chunk_fwd_kernel_h_reduction[(NK, NV, B * H)](
+            h=h,
+            g=g,
+            gk=None,
+            gv=None,
             kvt=kvt,
             ht=None,
-            cu_seqlens=None, chunk_offsets=None,
-            T=T, H=H, K=K, V=V, BT=BT, BK=BK, BV=BV,
-            USE_G=True, USE_GK=False, USE_GV=False,
-            STORE_FINAL_STATE=False, IS_VARLEN=False,
-            num_warps=nw, num_stages=ns,
+            cu_seqlens=None,
+            chunk_offsets=None,
+            T=T,
+            H=H,
+            K=K,
+            V=V,
+            BT=BT,
+            BK=BK,
+            BV=BV,
+            USE_G=True,
+            USE_GK=False,
+            USE_GV=False,
+            STORE_FINAL_STATE=False,
+            IS_VARLEN=False,
+            num_warps=nw,
+            num_stages=ns,
         )
 
     return timed_run(run, warmup=25, rep=100)
@@ -218,7 +231,7 @@ def bench(test_config, tiling_config):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="chunk_fwd_kernel_h_reduction tiling sweep")
-    parser.add_argument("--json",       action="store_true")
+    parser.add_argument("--json", action="store_true")
     parser.add_argument('--begin', type=int, default=None)
     parser.add_argument('--end', type=int, default=None)
     args = parser.parse_args()
@@ -231,8 +244,7 @@ if __name__ == "__main__":
 
     _units = build_work_units(get_test_configs(), get_tiling_configs())
     _units = select_work_units(_units, args.begin, args.end)
-    _name = (f"bench_result_{args.begin}_{args.end}.jsonl"
-             if args.begin is not None else "bench_result.jsonl")
+    _name = (f"bench_result_{args.begin}_{args.end}.jsonl" if args.begin is not None else "bench_result.jsonl")
     _out = os.path.join(os.path.dirname(os.path.abspath(__file__)), _name)
     _fh = open(_out, "w") if args.json else None
     for tc, tilc in _units:
@@ -243,11 +255,15 @@ if __name__ == "__main__":
             r = bench(tc, tilc)
             if args.json:
                 results.append({
-                    "test_config":   {"name": tc_name, "params": tc, "source": "default",
-                                      "provenance_tier": tier, "provenance_ref": ref},
+                    "test_config": {
+                        "name": tc_name, "params": tc, "source": "default", "provenance_tier": tier, "provenance_ref":
+                        ref
+                    },
                     "tiling_config": {"name": tilc_name, "params": tilc, "source": "default"},
-                    **{k: r[k] for k in ('latency_us', 'latency_p50_us', 'latency_p90_us', 'latency_std_us',
-                                         'n_runs', 'warmup_ms', 'rep_ms') if k in r},
+                    **{
+                        k: r[k]
+                        for k in ('latency_us', 'latency_p50_us', 'latency_p90_us', 'latency_std_us', 'n_runs', 'warmup_ms', 'rep_ms') if k in r
+                    },
                     "data_type": "fp32",
                     "tested_at": datetime.now(timezone.utc).isoformat(),
                     "kernel_name": TARGET_KERNEL,
@@ -259,7 +275,7 @@ if __name__ == "__main__":
             print(f"DROPPED_UNIT\t{tc}\t{tilc}\t{e!r}", file=sys.stderr)
             if args.json:
                 errors.append({
-                    "test_config":   {"name": tc_name, "params": tc, "source": "default"},
+                    "test_config": {"name": tc_name, "params": tc, "source": "default"},
                     "tiling_config": {"name": tilc_name, "params": tilc, "source": "default"},
                     "data_type": "fp32",
                     "error": str(e),

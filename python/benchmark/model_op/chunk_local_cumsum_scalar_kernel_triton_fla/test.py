@@ -64,15 +64,15 @@ def run_case(B, T, H, chunk_size, seed=0):
         torch.cuda.synchronize()
         # tl.cumsum's summation order follows the tile's warp layout and fp32 addition
         # is not associative, so this is invariance up to reassociation, not bitwise.
-        assert torch.allclose(alt, base, atol=1e-5, rtol=1e-5), (
-            f"num_warps={nw} changed the output beyond reassociation")
+        assert torch.allclose(alt, base, atol=1e-5,
+                              rtol=1e-5), (f"num_warps={nw} changed the output beyond reassociation")
     print("  num_warps invariance PASS (up to fp32 reassociation)")
 
 
 def test_chunk_local_cumsum_scalar():
-    run_case(4, 2048, 16, 64)     # FLA benchmark shape B4_T2048_H16, production BT=64
-    run_case(8, 1024, 8, 64)      # smallest FLA benchmark shape -> lowest occupancy
-    run_case(2, 1000, 4, 64)      # T not a multiple of BT -> ragged final chunk
+    run_case(4, 2048, 16, 64)  # FLA benchmark shape B4_T2048_H16, production BT=64
+    run_case(8, 1024, 8, 64)  # smallest FLA benchmark shape -> lowest occupancy
+    run_case(2, 1000, 4, 64)  # T not a multiple of BT -> ragged final chunk
 
 
 if __name__ == "__main__":

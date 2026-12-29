@@ -31,28 +31,45 @@ ADAPTER_SPEC = importlib.util.spec_from_file_location("model_op_adapter_under_te
 ADAPTER = importlib.util.module_from_spec(ADAPTER_SPEC)
 ADAPTER_SPEC.loader.exec_module(ADAPTER)
 EXPECTED_INVENTORY = (
-    "attn_bwd_triton_basic", "attn_fwd_aiu_triton_basic", "attn_fwd_triton_basic",
-    "block_scale_fp4_matmul_aiu_triton_basic", "block_scale_fp4_matmul_reshape_aiu_triton_basic",
-    "block_scale_fp4_matmul_triton_basic", "bmm_kernel_triton_vllm", "causal_conv1d_fwd_kernel_triton_sglang",
-    "chunk_fwd_kernel_h_reduction_triton_fla", "chunk_local_cumsum_scalar_kernel_triton_fla",
-    "chunk_scan_fwd_kernel_triton_vllm", "elementwise_mul_kernel_triton_fla",
-    "fused_add_rms_norm_forward_kernel_triton_liger", "fused_moe_kernel_triton_vllm",
-    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm", "fwd_kernel_triton_sglang_extend_attention",
-    "kernel_paged_attention_2d_triton_vllm", "layer_norm_backward_kernel_triton_liger",
-    "masked_compaction_triton_triton_kernels", "matmul_aiu_kernel_triton_basic",
-    "matmul_kernel_descriptor_persistent_triton_basic", "matmul_kernel_triton_basic", "mean_kernel_triton_vllm",
-    "parallel_nsa_fwd_kernel_triton_fla", "rms_norm_kernel_triton_vllm",
-    "softmax_single_block_forward_kernel_triton_liger", "topk_backward_triton_triton_kernels",
+    "attn_bwd_triton_basic",
+    "attn_fwd_aiu_triton_basic",
+    "attn_fwd_triton_basic",
+    "block_scale_fp4_matmul_aiu_triton_basic",
+    "block_scale_fp4_matmul_reshape_aiu_triton_basic",
+    "block_scale_fp4_matmul_triton_basic",
+    "bmm_kernel_triton_vllm",
+    "causal_conv1d_fwd_kernel_triton_sglang",
+    "chunk_fwd_kernel_h_reduction_triton_fla",
+    "chunk_local_cumsum_scalar_kernel_triton_fla",
+    "chunk_scan_fwd_kernel_triton_vllm",
+    "elementwise_mul_kernel_triton_fla",
+    "fused_add_rms_norm_forward_kernel_triton_liger",
+    "fused_moe_kernel_triton_vllm",
+    "fused_recurrent_gated_delta_rule_fwd_kernel_triton_vllm",
+    "fwd_kernel_triton_sglang_extend_attention",
+    "kernel_paged_attention_2d_triton_vllm",
+    "layer_norm_backward_kernel_triton_liger",
+    "masked_compaction_triton_triton_kernels",
+    "matmul_aiu_kernel_triton_basic",
+    "matmul_kernel_descriptor_persistent_triton_basic",
+    "matmul_kernel_triton_basic",
+    "mean_kernel_triton_vllm",
+    "parallel_nsa_fwd_kernel_triton_fla",
+    "rms_norm_kernel_triton_vllm",
+    "softmax_single_block_forward_kernel_triton_liger",
+    "topk_backward_triton_triton_kernels",
     "triton_rope_triton_liger",
 )
 
 
 def request():
-    value = {"schema_version": 1, "repository": "owner/repo", "base_sha": "a" * 40, "head_sha": "b" * 40,
-             "control_sha": "c" * 40, "actor": "maintainer", "actor_id": 1, "event_name": "workflow_dispatch",
-             "pr_number": None, "comment_id": None, "approval_body": None, "run_id": "123", "run_attempt": "1",
-             "board": "ZW-M890P", "image": "registry.example/ppu@sha256:" + "d" * 64,
-             "deployment_confirmed": True, "source_archive_sha256": {"OLD": "e" * 64, "NEW": "f" * 64}}
+    value = {
+        "schema_version": 1, "repository": "owner/repo", "base_sha": "a" * 40, "head_sha": "b" * 40, "control_sha":
+        "c" * 40, "actor": "maintainer", "actor_id": 1, "event_name": "workflow_dispatch", "pr_number": None,
+        "comment_id": None, "approval_body": None, "run_id": "123", "run_attempt": "1", "board": "ZW-M890P", "image":
+        "registry.example/ppu@sha256:" + "d" * 64, "deployment_confirmed": True, "source_archive_sha256":
+        {"OLD": "e" * 64, "NEW": "f" * 64}
+    }
     for field in ("suite_sha256", "manifest_sha256", "controller_sha256", "timer_sha256", "adapter_sha256"):
         value[field] = "1" * 64
     value["request_id"] = CONTROL.seal_request(value)
@@ -64,21 +81,22 @@ def record(req, instance=None, side="OLD", round_index=1, attempt=1, samples=Non
     case = CONTROL.DEFAULT_CASES[instance]
     samples = list(samples if samples is not None else range(5000, 5020))
     root = f"/workspace/model-op-perf/{side}/venv/lib/python3.12/site-packages/"
-    provenance = {"source_sha": req["base_sha"] if side == "OLD" else req["head_sha"],
-                  "control_sha": req["control_sha"], "suite_sha256": req["suite_sha256"],
-                  "manifest_sha256": req["manifest_sha256"], "image": req["image"], "board": req["board"],
-                  "python": "3.12.8", "torch": "2.13.0", "sdk": "2.2.0",
-                  "sdk_source": "deployment_verified_image_contract", "event_backend": "torch.cuda",
-                  "device_index": 0, "device_fingerprint": "2" * 64, "wheel_sha256": "3" * 64,
-                  "extension_sha256": "4" * 64, "source_archive_sha256": req["source_archive_sha256"][side],
-                  "triton_file": root + "triton/__init__.py", "extension_file": root + "triton/_C/libtriton.so",
-                  "distribution_root": root}
-    return {"schema_version": 1, "request_id": req["request_id"], "instance": instance, "dtype": case["dtype"],
-            "test": copy.deepcopy(case["test"]), "tiling": copy.deepcopy(case["tiling"]), "side": side,
-            "round": round_index, "attempt": attempt, "correctness": "passed",
-            "status": "ok" if len(samples) >= 20 else "insufficient_samples", "scope": case["scope"],
-            "timing": copy.deepcopy(CONTROL.TIMING), "raw_samples_us": samples,
-            **CONTROL.sample_stats(samples), "provenance": provenance}
+    provenance = {
+        "source_sha": req["base_sha"] if side == "OLD" else req["head_sha"], "control_sha": req["control_sha"],
+        "suite_sha256": req["suite_sha256"], "manifest_sha256": req["manifest_sha256"], "image": req["image"], "board":
+        req["board"], "python": "3.12.8", "torch": "2.13.0", "sdk": "2.2.0", "sdk_source":
+        "deployment_verified_image_contract", "event_backend": "torch.cuda", "device_index": 0, "device_fingerprint":
+        "2" * 64, "wheel_sha256": "3" * 64, "extension_sha256": "4" * 64, "source_archive_sha256":
+        req["source_archive_sha256"][side], "triton_file": root + "triton/__init__.py", "extension_file":
+        root + "triton/_C/libtriton.so", "distribution_root": root
+    }
+    return {
+        "schema_version": 1, "request_id": req["request_id"], "instance": instance, "dtype": case["dtype"], "test":
+        copy.deepcopy(case["test"]), "tiling": copy.deepcopy(case["tiling"]), "side": side, "round": round_index,
+        "attempt": attempt, "correctness": "passed", "status": "ok" if len(samples) >= 20 else "insufficient_samples",
+        "scope": case["scope"], "timing": copy.deepcopy(CONTROL.TIMING), "raw_samples_us": samples,
+        **CONTROL.sample_stats(samples), "provenance": provenance
+    }
 
 
 def complete_directory(root, req):
@@ -92,8 +110,10 @@ def complete_directory(root, req):
                 processes.append({"instance": instance, "side": side, "round": round_index, "status": "succeeded"})
                 item = record(req, instance, side, round_index)
                 CONTROL.atomic_bytes(root / f"{instance}.{side}.r{round_index}.jsonl", CONTROL.canonical(item) + b"\n")
-    CONTROL.write_json(root / "completion.json", {"schema_version": 1, "request_id": req["request_id"],
-                                                "processes": processes, "status": "succeeded", "error": None})
+    CONTROL.write_json(root / "completion.json", {
+        "schema_version": 1, "request_id": req["request_id"], "processes": processes, "status": "succeeded", "error":
+        None
+    })
 
 
 def report_fixture(root, req, succeeded=False, missing=None):
@@ -103,8 +123,8 @@ def report_fixture(root, req, succeeded=False, missing=None):
     if missing:
         os.rename(incoming / missing, root / "removed")
     CONTROL.write_json(root / "approval.json", req)
-    args = mock.Mock(request=root / "approval.json", repository="unused", results=incoming,
-                     output=root / "bundle", cluster_status="succeeded" if succeeded else "failed")
+    args = mock.Mock(request=root / "approval.json", repository="unused", results=incoming, output=root / "bundle",
+                     cluster_status="succeeded" if succeeded else "failed")
     with mock.patch.object(CONTROL, "verify_local_control"), mock.patch.dict(os.environ, {}, clear=True):
         if succeeded and not missing:
             CONTROL.report(args)
@@ -115,6 +135,7 @@ def report_fixture(root, req, succeeded=False, missing=None):
 
 
 class SchemaTests(unittest.TestCase):
+
     def setUp(self):
         self.req = request()
         self.item = record(self.req)
@@ -137,8 +158,7 @@ class SchemaTests(unittest.TestCase):
         tagged["image"] = "registry.example/ppu:2.14.1-sdk2.2.2"
         tagged["request_id"] = CONTROL.seal_request(tagged)
         self.assertEqual(CONTROL.check_request(tagged), tagged)
-        for field, value in (("image", "registry.example/ppu"),
-                             ("image", "registry.example/ppu@sha256:" + "d" * 63),
+        for field, value in (("image", "registry.example/ppu"), ("image", "registry.example/ppu@sha256:" + "d" * 63),
                              ("deployment_confirmed", False)):
             with self.subTest(field=field):
                 req = request()
@@ -170,8 +190,8 @@ class SchemaTests(unittest.TestCase):
                 CONTROL.validate_record(item, self.req, self.key, 1)
 
     def test_correctness_skip_units_tiling_and_provenance(self):
-        for field, value in (("correctness", "skipped"), ("correctness", "failed"), ("round", True),
-                             ("dtype", "bf16"), ("scope", "pure_kernel")):
+        for field, value in (("correctness", "skipped"), ("correctness", "failed"), ("round", True), ("dtype", "bf16"),
+                             ("scope", "pure_kernel")):
             item = copy.deepcopy(self.item)
             item[field] = value
             with self.assertRaises(CONTROL.Rejected):
@@ -204,7 +224,7 @@ class SchemaTests(unittest.TestCase):
         with self.assertRaisesRegex(CONTROL.Rejected, "invalid_json"):
             CONTROL.parse_json(b"[" * 2000 + b"0" + b"]" * 2000)
         item = copy.deepcopy(self.item)
-        item["raw_samples_us"][0] = 10 ** 400
+        item["raw_samples_us"][0] = 10**400
         with self.assertRaisesRegex(CONTROL.Rejected, "invalid_sample"):
             CONTROL.validate_record(item, self.req, self.key, 1)
         with self.assertRaises(CONTROL.Rejected):
@@ -225,6 +245,7 @@ class SchemaTests(unittest.TestCase):
 
 
 class TimerTests(unittest.TestCase):
+
     def test_slow_retry_reaches_twenty_separate_samples(self):
         torch = mock.Mock()
         torch.cuda.Event.return_value.elapsed_time.return_value = 60.0
@@ -272,15 +293,18 @@ class TimerTests(unittest.TestCase):
 
 
 class AuthorizationTests(unittest.TestCase):
+
     def setUp(self):
         self.api = CONTROL.GitHub("owner/repo", "test-token-not-real")
-        self.pr = {"state": "open", "merged": False, "base": {"ref": "main", "repo": {"full_name": "owner/repo"}},
-                   "head": {"sha": "b" * 40, "repo": {"full_name": "owner/repo"}}}
+        self.pr = {
+            "state": "open", "merged": False, "base": {"ref": "main", "repo": {"full_name": "owner/repo"}}, "head":
+            {"sha": "b" * 40, "repo": {"full_name": "owner/repo"}}
+        }
 
     def test_fork_closed_merged_and_head_race(self):
-        for edit in (lambda p: p["head"].update(repo={"full_name": "fork/repo"}),
-                     lambda p: p.update(state="closed"), lambda p: p.update(merged=True),
-                     lambda p: p["head"].update(sha="e" * 40), lambda p: p["base"].update(ref="other")):
+        for edit in (lambda p: p["head"].update(repo={"full_name": "fork/repo"}), lambda p: p.update(state="closed"),
+                     lambda p: p.update(merged=True), lambda p: p["head"].update(sha="e" * 40),
+                     lambda p: p["base"].update(ref="other")):
             pr = copy.deepcopy(self.pr)
             edit(pr)
             with mock.patch.object(self.api, "call", return_value=pr), self.assertRaises(CONTROL.Rejected):
@@ -314,9 +338,12 @@ class AuthorizationTests(unittest.TestCase):
             req["pr_number"] = 1
             req["request_id"] = CONTROL.seal_request(req)
             bundle = report_fixture(root, req)
-            args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle, compare_result="failure")
-            env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo",
-                   "GH_TOKEN": "test-token-not-real"}
+            args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle,
+                             compare_result="failure")
+            env = {
+                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN":
+                "test-token-not-real"
+            }
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(CONTROL, "verify_local_control"), \
                     mock.patch.object(CONTROL, "revalidate_request"), mock.patch.object(CONTROL, "current_run_evidence"), \
                     mock.patch.object(CONTROL, "latest_request", side_effect=CONTROL.Rejected("stale_report_newer_frozen_request")), \
@@ -335,9 +362,12 @@ class AuthorizationTests(unittest.TestCase):
                 result = {"schema_version": 1, "request": copy.deepcopy(req), "status": "failed"}
                 mutation(result)
                 CONTROL.write_json(root / "report.json", result)
-                args = mock.Mock(request=root / "request.json", repository="unused", report=root, compare_result="failure")
-                env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo",
-                       "GH_TOKEN": "test-token-not-real"}
+                args = mock.Mock(request=root / "request.json", repository="unused", report=root,
+                                 compare_result="failure")
+                env = {
+                    "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN":
+                    "test-token-not-real"
+                }
                 with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(CONTROL, "verify_local_control"), \
                         mock.patch.object(CONTROL, "revalidate_request"), \
                         mock.patch.object(CONTROL.GitHub, "call") as api:
@@ -353,6 +383,7 @@ class AuthorizationTests(unittest.TestCase):
 
 
 class FilesAndReportTests(unittest.TestCase):
+
     def test_nofollow_parent_leaf_hardlink_oversize(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -417,8 +448,8 @@ class FilesAndReportTests(unittest.TestCase):
             with mock.patch.object(CONTROL, "write_json", side_effect=OSError("simulated")), \
                     self.assertRaises(OSError):
                 CONTROL.finish_process(local, remote, completion, instance, "OLD", 1, "succeeded")
-            self.assertEqual(completion["processes"], [{"instance": instance, "side": "OLD", "round": 1,
-                                                      "status": "succeeded"}])
+            self.assertEqual(completion["processes"],
+                             [{"instance": instance, "side": "OLD", "round": 1, "status": "succeeded"}])
             self.assertEqual(CONTROL.bounded_read(remote, stem + ".log"), b"private-log")
             self.assertEqual(CONTROL.bounded_read(remote, stem + ".jsonl"), b"{}\n")
             self.assertFalse((remote / "completion.json").exists())
@@ -451,8 +482,7 @@ class FilesAndReportTests(unittest.TestCase):
             self.assertEqual(rows[0]["OLD"]["cross_round_p50_cv"], 0)
 
     def test_missing_log_fails_but_preserves_valid_raw_and_safe_log_index(self):
-        for missing_name in ("OLD.venv.log", "NEW.install.log",
-                             f"{CONTROL.INSTANCES[0]}.OLD.r1.log"):
+        for missing_name in ("OLD.venv.log", "NEW.install.log", f"{CONTROL.INSTANCES[0]}.OLD.r1.log"):
             with self.subTest(missing_name=missing_name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 incoming = root / "incoming"
@@ -473,7 +503,8 @@ class FilesAndReportTests(unittest.TestCase):
                 self.assertEqual(result["status"], "failed")
                 self.assertEqual(result["errors"], ["missing_process_logs"])
                 self.assertEqual(len(list((root / "partial").glob("*.jsonl"))), 6 * len(CONTROL.INSTANCES))
-                self.assertEqual({item["name"] for item in result["private_log_metadata"]},
+                self.assertEqual({item["name"]
+                                  for item in result["private_log_metadata"]},
                                  CONTROL.expected_logs() - {missing_name})
                 self.assertNotIn(b"private-candidate-output", (root / "partial/process.log").read_bytes())
                 self.assertEqual(set((root / "partial").glob("*.log")), {root / "partial/process.log"})
@@ -487,8 +518,8 @@ class FilesAndReportTests(unittest.TestCase):
             complete_directory(incoming, req)
             os.rename(incoming / "OLD.venv.log", root / "missing.log")
             output = root / "partial"
-            args = mock.Mock(request=root / "request.json", repository="unused", results=incoming,
-                             output=output, cluster_status="failed")
+            args = mock.Mock(request=root / "request.json", repository="unused", results=incoming, output=output,
+                             cluster_status="failed")
             CONTROL.write_json(args.request, req)
             failed_name = f"{CONTROL.INSTANCES[0]}.OLD.r1.jsonl"
             original_write = CONTROL.atomic_bytes
@@ -550,8 +581,8 @@ class FilesAndReportTests(unittest.TestCase):
             self.assertEqual(result["status"], "failed")
             self.assertEqual(result["errors"], ["cluster_not_succeeded"])
             self.assertEqual(len(result["private_log_metadata"]), len(CONTROL.expected_logs()))
-            self.assertEqual(len({item["name"] for item in result["private_log_metadata"]}),
-                             len(CONTROL.expected_logs()))
+            self.assertEqual(len({item["name"]
+                                  for item in result["private_log_metadata"]}), len(CONTROL.expected_logs()))
 
     def test_missing_duplicate_extra_and_partial_failure_report(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -587,6 +618,7 @@ class FilesAndReportTests(unittest.TestCase):
 
 
 class Delivery721Tests(unittest.TestCase):
+
     def test_each_required_output_write_failure_never_commits_success(self):
         for failed in sorted(CONTROL.REPORT_OUTPUTS | set(CONTROL.raw_names())):
             with self.subTest(output=failed), tempfile.TemporaryDirectory() as directory:
@@ -611,8 +643,8 @@ class Delivery721Tests(unittest.TestCase):
                 result = CONTROL.validate_bundle(args.output, req, "failure")
                 self.assertEqual(result["status"], "failed")
                 self.assertIn(failed, result["delivery"]["missing"])
-                code = ("output_delivery_failed_" + failed.replace(".", "_") if failed in CONTROL.REPORT_OUTPUTS
-                        else "partial_raw_delivery_failed")
+                code = ("output_delivery_failed_" +
+                        failed.replace(".", "_") if failed in CONTROL.REPORT_OUTPUTS else "partial_raw_delivery_failed")
                 self.assertIn(code, result["errors"])
 
     def test_json_failure_before_and_after_rename_rolls_back(self):
@@ -640,8 +672,8 @@ class Delivery721Tests(unittest.TestCase):
                             raise OSError("simulated")
                     return original(path, data)
 
-                def reading(parent, name, limit=CONTROL.MAX_JSON, *, original_read=original_read,
-                            phase=phase, injected=injected):
+                def reading(parent, name, limit=CONTROL.MAX_JSON, *, original_read=original_read, phase=phase,
+                            injected=injected):
                     data = original_read(parent, name, limit)
                     if name == "report.json" and phase == "success_readback" and not injected and \
                             CONTROL.parse_json(data)["status"] == "succeeded":
@@ -680,7 +712,8 @@ class Delivery721Tests(unittest.TestCase):
 
                 def reading(parent, name, limit=CONTROL.MAX_JSON, *, summary=summary, fault=fault,
                             original_read=original_read):
-                    return b"corrupted" if name == summary.name and fault == "readback" else original_read(parent, name, limit)
+                    return b"corrupted" if name == summary.name and fault == "readback" else original_read(
+                        parent, name, limit)
 
                 with mock.patch.object(CONTROL, "verify_local_control"), \
                         mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}, clear=True), \
@@ -702,8 +735,8 @@ class Delivery721Tests(unittest.TestCase):
                 summary = root / "step-summary"
                 args = mock.Mock(request=root / "approval.json", repository="unused", results=incoming,
                                  output=root / "bundle", cluster_status="succeeded")
-                target = (args.output / "comparison.csv" if fault == "output" else
-                          args.output / min(CONTROL.raw_names()) if fault == "raw" else summary)
+                target = (args.output / "comparison.csv" if fault == "output" else args.output /
+                          min(CONTROL.raw_names()) if fault == "raw" else summary)
                 original, reads = CONTROL.bounded_read, []
 
                 def reading(parent, name, limit=CONTROL.MAX_JSON, *, target=target, reads=reads, original=original):
@@ -738,7 +771,8 @@ class Delivery721Tests(unittest.TestCase):
             def writing(path, data):
                 writes.append(Path(path).name)
                 if Path(path).name == "report.json" and CONTROL.parse_json(data)["status"] == "succeeded":
-                    self.assertEqual({path.name for path in args.output.iterdir()},
+                    self.assertEqual({path.name
+                                      for path in args.output.iterdir()},
                                      CONTROL.REPORT_OUTPUTS | set(CONTROL.raw_names()) | {"report.json"})
                     self.assertTrue(summary.read_bytes())
                 return original(path, data)
@@ -802,6 +836,7 @@ class Delivery721Tests(unittest.TestCase):
 
 
 class Request721Tests(unittest.TestCase):
+
     def setUp(self):
         self.api = CONTROL.GitHub("owner/repo", "test-token-not-real")
         self.req = request()
@@ -809,26 +844,32 @@ class Request721Tests(unittest.TestCase):
         self.control = b"trusted-controller-fixture"
         self.req["controller_sha256"] = CONTROL.digest(self.control)
         self.req["request_id"] = CONTROL.seal_request(self.req)
-        self.run = {"id": 123, "workflow_id": 77, "run_number": 10, "run_attempt": 1,
-                    "repository": {"full_name": "owner/repo"}, "head_repository": {"full_name": "owner/repo"},
-                    "head_branch": "main", "path": CONTROL.WORKFLOW, "event": "workflow_dispatch",
-                    "head_sha": self.req["control_sha"], "created_at": "2026-12-01T00:00:00Z"}
+        self.run = {
+            "id": 123, "workflow_id": 77, "run_number": 10, "run_attempt": 1, "repository": {"full_name": "owner/repo"},
+            "head_repository": {"full_name": "owner/repo"}, "head_branch": "main", "path": CONTROL.WORKFLOW, "event":
+            "workflow_dispatch", "head_sha": self.req["control_sha"], "created_at": "2026-12-01T00:00:00Z"
+        }
 
     def artifact(self, run, identifier=1001, attempt=1, report=False):
         prefix = "model-op-report" if report else "model-op-request"
-        return {"id": identifier, "name": f"{prefix}-{run['id']}-{attempt}", "expired": False,
-                "workflow_run": {"id": run["id"], "head_branch": "main", "head_sha": run["head_sha"]},
-                "created_at": "2026-12-01T00:00:02Z"}
+        return {
+            "id": identifier, "name": f"{prefix}-{run['id']}-{attempt}", "expired": False, "workflow_run":
+            {"id": run["id"], "head_branch": "main", "head_sha": run["head_sha"]}, "created_at": "2026-12-01T00:00:02Z"
+        }
 
     def jobs(self, run, attempt=1):
-        steps = [{"name": "Resolve immutable approval", "number": 2, "status": "completed", "conclusion": "success"},
-                 {"name": "Upload frozen request", "number": 3, "status": "completed", "conclusion": "success",
-                  "started_at": "2026-12-01T00:00:01Z", "completed_at": "2026-12-01T00:00:03Z"}]
-        return [{"id": 3001, "name": "resolve", "run_id": run["id"], "run_attempt": attempt,
-                 "head_sha": run["head_sha"], "status": "completed", "conclusion": "success", "steps": steps}]
+        steps = [{"name": "Resolve immutable approval", "number": 2, "status": "completed", "conclusion": "success"}, {
+            "name": "Upload frozen request", "number": 3, "status": "completed", "conclusion": "success", "started_at":
+            "2026-12-01T00:00:01Z", "completed_at": "2026-12-01T00:00:03Z"
+        }]
+        return [{
+            "id": 3001, "name": "resolve", "run_id": run["id"], "run_attempt": attempt, "head_sha": run["head_sha"],
+            "status": "completed", "conclusion": "success", "steps": steps
+        }]
 
     def test_newer_run_number_same_head_no_report_blocks_cross_entrypoint(self):
-        for current_event, newer_event in (("workflow_dispatch", "issue_comment"), ("issue_comment", "workflow_dispatch")):
+        for current_event, newer_event in (("workflow_dispatch", "issue_comment"), ("issue_comment",
+                                                                                    "workflow_dispatch")):
             with self.subTest(current=current_event, newer=newer_event):
                 current = {**self.run, "event": current_event}
                 approved = {**self.req, "event_name": current_event}
@@ -882,7 +923,8 @@ class Request721Tests(unittest.TestCase):
 
     def test_same_run_attempt_not_run_id_or_updated_at_orders_reruns(self):
         rerun = {**self.run, "run_attempt": 2, "updated_at": "2020-01-01T00:00:00Z"}
-        with mock.patch.object(self.api, "pages", return_value=[rerun]), self.assertRaisesRegex(CONTROL.Rejected, "newer_attempt"):
+        with mock.patch.object(self.api, "pages",
+                               return_value=[rerun]), self.assertRaisesRegex(CONTROL.Rejected, "newer_attempt"):
             CONTROL.latest_request(self.api, self.req, "unused", self.run)
 
     def test_artifact_identity_expiry_tamper_and_untrusted_upload(self):
@@ -915,8 +957,9 @@ class Request721Tests(unittest.TestCase):
                     CONTROL.check_binding(mock.Mock(freeze_attempt="2", artifact_id=value))
         req = {**self.req, "run_attempt": "2"}
         req["request_id"] = CONTROL.seal_request(req)
-        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2", "GITHUB_RUN_ID": "123",
-                                          "GITHUB_REPOSITORY": "owner/repo"}, clear=True):
+        with mock.patch.dict(os.environ,
+                             {"GITHUB_RUN_ATTEMPT": "2", "GITHUB_RUN_ID": "123", "GITHUB_REPOSITORY": "owner/repo"},
+                             clear=True):
             with self.assertRaisesRegex(CONTROL.Rejected, "Re-run all jobs"):
                 CONTROL.current_request(self.req)
             CONTROL.current_request(req)
@@ -924,13 +967,18 @@ class Request721Tests(unittest.TestCase):
     def test_manual_explicit_pr_always_bound_even_for_main_history(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            event = {"repository": {"full_name": "owner/repo"}, "inputs": {"base_sha": "a" * 40,
-                     "head_sha": "b" * 40, "pr_number": "1"}}
+            event = {
+                "repository": {"full_name": "owner/repo"}, "inputs":
+                {"base_sha": "a" * 40, "head_sha": "b" * 40, "pr_number": "1"}
+            }
             CONTROL.write_json(root / "event.json", event)
-            env = {"MODEL_OP_PERF_ENABLED": "true", "MODEL_OP_DEPLOYMENT_CONFIRMED": "true", "MODEL_OP_IMAGE": self.req["image"],
-                   "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "test-token-not-real", "GITHUB_EVENT_PATH": str(root / "event.json"),
-                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_SHA": "c" * 40, "GITHUB_REF": "refs/heads/main",
-                   "GITHUB_ACTOR": "maintainer", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_OUTPUT": str(root / "outputs")}
+            env = {
+                "MODEL_OP_PERF_ENABLED": "true", "MODEL_OP_DEPLOYMENT_CONFIRMED": "true", "MODEL_OP_IMAGE":
+                self.req["image"], "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "test-token-not-real",
+                "GITHUB_EVENT_PATH": str(root / "event.json"), "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_WORKFLOW_SHA": "c" * 40, "GITHUB_REF": "refs/heads/main", "GITHUB_ACTOR": "maintainer",
+                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_OUTPUT": str(root / "outputs")
+            }
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(CONTROL.GitHub, "main", return_value="c" * 40), \
                     mock.patch.object(CONTROL.GitHub, "permission", return_value=1), mock.patch.object(CONTROL.GitHub, "ancestor", return_value=True), \
                     mock.patch.object(CONTROL.GitHub, "trusted_pr") as pr, mock.patch.object(CONTROL, "git", return_value=b"archive"), \
@@ -950,20 +998,30 @@ class Request721Tests(unittest.TestCase):
         for second in (CONTROL.Rejected("github_api_failed"), [{"id": 1}]):
             with mock.patch.object(self.api, "call", side_effect=[page, second]), self.assertRaises(CONTROL.Rejected):
                 self.api.pages("/issues/1/comments")
+        # HTTP 层错误带出状态码（不含 URL/响应体），与纯网络失败区分。
+        refused = CONTROL.urllib.error.HTTPError("https://api.github.com/x", 403, "Forbidden", {}, None)
+        with mock.patch.object(CONTROL.urllib.request, "build_opener") as opener, \
+                self.assertRaisesRegex(CONTROL.Rejected, "^github_api_http_403$"):
+            opener.return_value.open.side_effect = refused
+            self.api.call("/issues/1/comments", "POST", {"body": "x"})
         with mock.patch.object(self.api, "call", return_value={"total_count": 2, "artifacts": [{"id": 1}]}), \
                 self.assertRaisesRegex(CONTROL.Rejected, "pagination_incomplete"):
             self.api.pages("/actions/runs/123/artifacts", "artifacts")
         with mock.patch.object(self.api, "call", return_value={"total_count": 1000, "workflow_runs": page}), \
                 self.assertRaises(CONTROL.Rejected):
             self.api.pages("/actions/workflows/77/runs", "workflow_runs")
-        with mock.patch.object(self.api, "call", side_effect=[[{"id": start + i} for i in range(1, 101)]
-                                                           for start in range(0, 1000, 100)]), self.assertRaises(CONTROL.Rejected):
+        with mock.patch.object(
+                self.api, "call", side_effect=[[{"id": start + i}
+                                                for i in range(1, 101)]
+                                               for start in range(0, 1000, 100)]), self.assertRaises(CONTROL.Rejected):
             self.api.pages("/issues/1/comments")
 
     def test_new_approved_comment_blocks_manual_with_permission_and_identity_checks(self):
-        comment = {"id": 8, "body": "@ppu-regression " + self.req["head_sha"], "created_at": "2026-12-01T00:00:05Z",
-                   "updated_at": "2026-12-01T00:00:05Z", "user": {"id": 2, "login": "maintainer"},
-                   "issue_url": "https://api.github.com/repos/owner/repo/issues/1"}
+        comment = {
+            "id": 8, "body": "@ppu-regression " + self.req["head_sha"], "created_at": "2026-12-01T00:00:05Z",
+            "updated_at": "2026-12-01T00:00:05Z", "user": {"id": 2, "login": "maintainer"}, "issue_url":
+            "https://api.github.com/repos/owner/repo/issues/1"
+        }
         with mock.patch.object(self.api, "pages", return_value=[comment]), mock.patch.object(self.api, "permission", return_value=2), \
                 mock.patch.object(self.api, "trusted_pr"), self.assertRaisesRegex(CONTROL.Rejected, "unfrozen_approval"):
             CONTROL.approval_comments(self.api, self.req, self.run)
@@ -980,10 +1038,13 @@ class Request721Tests(unittest.TestCase):
         old["expired"] = True
         artifacts = [old, self.artifact(run, 2001, 2), self.artifact(run, 2002, 2, report=True)]
         compare_job = {**self.jobs(run, 2)[0], "id": 3002, "name": "compare", "conclusion": "failure"}
-        compare_job["steps"] = [{**compare_job["steps"][1],
-                                 "name": "Upload CPU regenerated report and valid partial raw records"}]
-        env = {"GITHUB_WORKFLOW_REF": "owner/repo/" + CONTROL.WORKFLOW + "@refs/heads/main",
-               "GITHUB_WORKFLOW_SHA": req["control_sha"], "REQUEST_ARTIFACT_ID": "2001", "REPORT_ARTIFACT_ID": "2002"}
+        compare_job["steps"] = [
+            {**compare_job["steps"][1], "name": "Upload CPU regenerated report and valid partial raw records"}
+        ]
+        env = {
+            "GITHUB_WORKFLOW_REF": "owner/repo/" + CONTROL.WORKFLOW + "@refs/heads/main", "GITHUB_WORKFLOW_SHA":
+            req["control_sha"], "REQUEST_ARTIFACT_ID": "2001", "REPORT_ARTIFACT_ID": "2002"
+        }
 
         def pages(endpoint, key=None):
             return artifacts if key == "artifacts" else self.jobs(run, 2) + [compare_job]
@@ -1008,10 +1069,13 @@ class Request721Tests(unittest.TestCase):
             with self.subTest(method=method), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 bundle = report_fixture(root, self.req, missing=next(iter(CONTROL.raw_names())))
-                args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle, compare_result="failure")
-                saved = {"id": 5, "body": "<!-- model-op-perf:pr=1;run=123;attempt=1 -->",
-                         "issue_url": "https://api.github.com/repos/owner/repo/issues/1",
-                         "user": {"type": "Bot", "login": "github-actions[bot]"}}
+                args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle,
+                                 compare_result="failure")
+                saved = {
+                    "id": 5, "body": "<!-- model-op-perf:pr=1;run=123;attempt=1 -->", "issue_url":
+                    "https://api.github.com/repos/owner/repo/issues/1", "user":
+                    {"type": "Bot", "login": "github-actions[bot]"}
+                }
                 comments = [saved] if method == "PATCH" else []
                 writes = []
 
@@ -1023,8 +1087,10 @@ class Request721Tests(unittest.TestCase):
                             raise CONTROL.Rejected("github_api_failed")
                     return copy.deepcopy(saved)
 
-                env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo",
-                       "GH_TOKEN": "test-token-not-real"}
+                env = {
+                    "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN":
+                    "test-token-not-real"
+                }
                 with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(CONTROL, "verify_local_control"), \
                         mock.patch.object(CONTROL, "revalidate_request"), mock.patch.object(CONTROL, "current_run_evidence", return_value=self.run), \
                         mock.patch.object(CONTROL, "latest_request") as latest, \
@@ -1034,16 +1100,19 @@ class Request721Tests(unittest.TestCase):
                     CONTROL.publish(args)
                     self.assertEqual(latest.call_count, 2)
                     self.assertEqual(writes, ["PATCH" if method == "PATCH" else "POST"])
-                    self.assertEqual(api.call_args.args, ("/issues/comments/5",))
+                    self.assertEqual(api.call_args.args, ("/issues/comments/5", ))
                     self.assertIn("结果：失败", saved["body"])
 
     def test_final_latest_check_and_comment_get_readback_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             bundle = report_fixture(root, self.req)
-            args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle, compare_result="failure")
-            env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo",
-                   "GH_TOKEN": "test-token-not-real"}
+            args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle,
+                             compare_result="failure")
+            env = {
+                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN":
+                "test-token-not-real"
+            }
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(CONTROL, "verify_local_control"), \
                     mock.patch.object(CONTROL, "revalidate_request"), mock.patch.object(CONTROL, "current_run_evidence", return_value=self.run), \
                     mock.patch.object(CONTROL, "latest_request", side_effect=[None, CONTROL.Rejected("stale_report_newer_frozen_request")]), \
@@ -1055,7 +1124,7 @@ class Request721Tests(unittest.TestCase):
                 self.assertRaisesRegex(CONTROL.Rejected, "readback_failed"):
             CONTROL.comment_readback(self.api, {"id": 5}, 1, "expected")
 
-    def zip_request(self, names=("request.json",), body=None, symlink=False):
+    def zip_request(self, names=("request.json", ), body=None, symlink=False):
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for name in names:
@@ -1068,7 +1137,7 @@ class Request721Tests(unittest.TestCase):
 
     def test_request_zip_only_exact_member_bounded_and_sealed(self):
         self.assertEqual(CONTROL.read_request_zip(self.zip_request()), self.req)
-        for names in (("../request.json",), ("/request.json",), ("nested/request.json",),
+        for names in (("../request.json", ), ("/request.json", ), ("nested/request.json", ),
                       ("request.json", "extra.json"), ("request.json", "request.json")):
             with self.subTest(names=names), self.assertRaises(CONTROL.Rejected):
                 CONTROL.read_request_zip(self.zip_request(names))
@@ -1081,7 +1150,8 @@ class Request721Tests(unittest.TestCase):
     def test_signed_download_never_forwards_github_token_or_follows_another_redirect(self):
         signed = "https://fixture.blob.core.windows.net/request.zip?sig=fixture"
         first, second, response = mock.Mock(), mock.Mock(), mock.MagicMock(status=200)
-        first.open.side_effect = urllib.error.HTTPError("https://api.github.com", 302, "found", {"Location": signed}, io.BytesIO())
+        first.open.side_effect = urllib.error.HTTPError("https://api.github.com", 302, "found", {"Location": signed},
+                                                        io.BytesIO())
         response.__enter__.return_value = response
         response.geturl.return_value = signed
         response.read.return_value = self.zip_request()
@@ -1102,7 +1172,8 @@ class Request721Tests(unittest.TestCase):
                              (302, "https://user:pass@fixture.blob.core.windows.net/request.zip")):
             with self.subTest(code=code, signed=signed):
                 first = mock.Mock()
-                first.open.side_effect = urllib.error.HTTPError("https://api.github.com", code, "failed", {"Location": signed}, io.BytesIO())
+                first.open.side_effect = urllib.error.HTTPError("https://api.github.com", code, "failed",
+                                                                {"Location": signed}, io.BytesIO())
                 with mock.patch.object(CONTROL.urllib.request, "build_opener", return_value=first) as opener, \
                         self.assertRaises(CONTROL.Rejected):
                     self.api.download_request(1001)
@@ -1114,19 +1185,21 @@ class PushDebugTests(unittest.TestCase):
 
     def write_event(self, root, before="a" * 40, after="b" * 40, ref="refs/heads/" + CONTROL.DEBUG_BRANCH,
                     commit_id=None, sender=None):
-        event = {"repository": {"full_name": "owner/repo"}, "ref": ref, "before": before, "after": after,
-                 "forced": False, "deleted": False,
-                 "head_commit": {"id": after if commit_id is None else commit_id},
-                 "sender": {"login": "maintainer", "id": 7} if sender is None else sender}
+        event = {
+            "repository": {"full_name": "owner/repo"}, "ref": ref, "before": before, "after": after, "forced": False,
+            "deleted": False, "head_commit": {"id": after if commit_id is None else commit_id}, "sender":
+            {"login": "maintainer", "id": 7} if sender is None else sender
+        }
         CONTROL.write_json(root / "event.json", event)
         return root / "event.json"
 
     def environment(self, event_path, ref="refs/heads/" + CONTROL.DEBUG_BRANCH):
-        return {"GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "test-token-not-real",
-                "GITHUB_EVENT_PATH": str(event_path), "GITHUB_EVENT_NAME": "push",
-                "GITHUB_WORKFLOW_SHA": "b" * 40, "GITHUB_REF": ref, "GITHUB_ACTOR": "maintainer",
-                "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": "unused",
-                "MODEL_OP_IMAGE": self.IMAGE}
+        return {
+            "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "test-token-not-real", "GITHUB_EVENT_PATH": str(event_path),
+            "GITHUB_EVENT_NAME": "push", "GITHUB_WORKFLOW_SHA": "b" * 40, "GITHUB_REF": ref, "GITHUB_ACTOR":
+            "maintainer", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_OUTPUT": "unused",
+            "MODEL_OP_IMAGE": self.IMAGE
+        }
 
     def test_push_request_accepted_and_resolved_without_deployment_gates(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1155,10 +1228,11 @@ class PushDebugTests(unittest.TestCase):
             self.assertEqual(request["image"], self.IMAGE)
 
     def test_push_first_push_foreign_ref_and_head_mismatch_rejected(self):
-        cases = (("first_push", "push_base_unknown_second_push_required", {"before": "0" * 40}),
-                 ("foreign_ref", "push_debug_branch_only", {"ref": "refs/heads/main", "env_ref": True}),
-                 ("head_mismatch", "push_head_commit_changed", {"commit_id": "e" * 40}),
-                 ("push_head_unchanged", "push_head_unchanged", {"after": "a" * 40}),
+        cases = (("first_push", "push_base_unknown_second_push_required",
+                  {"before":
+                   "0" * 40}), ("foreign_ref", "push_debug_branch_only", {"ref": "refs/heads/main", "env_ref": True}),
+                 ("head_mismatch", "push_head_commit_changed",
+                  {"commit_id": "e" * 40}), ("push_head_unchanged", "push_head_unchanged", {"after": "a" * 40}),
                  ("sender_mismatch", "push_sender_protocol", {"sender": {"login": "someone-else", "id": 7}}))
         for name, code, overrides in cases:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
@@ -1214,10 +1288,8 @@ class PushDebugTests(unittest.TestCase):
         req["request_id"] = CONTROL.seal_request(req)
         root.mkdir(parents=True, exist_ok=True)
         bundle = report_fixture(root, req, succeeded=True)
-        args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle,
-                         compare_result="success")
-        env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo",
-               "GH_TOKEN": "t"}
+        args = mock.Mock(request=root / "approval.json", repository="unused", report=bundle, compare_result="success")
+        env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "owner/repo", "GH_TOKEN": "t"}
         calls = []
 
         def call(endpoint, method="GET", body=None):
@@ -1227,14 +1299,17 @@ class PushDebugTests(unittest.TestCase):
             if method == "POST":
                 return {"id": 900, "body": body["body"]}
             return []
+
         return args, env, calls, call
 
     def test_publish_push_result_comments_on_matching_debug_pull_request(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             req = request()
-            pulls = [{"number": 7, "id": 1, "head": {"ref": CONTROL.DEBUG_BRANCH, "sha": req["head_sha"]},
-                      "base": {"ref": "main"}}]
+            pulls = [{
+                "number": 7, "id": 1, "head": {"ref": CONTROL.DEBUG_BRANCH, "sha": req["head_sha"]}, "base":
+                {"ref": "main"}
+            }]
             args, env, calls, call = self.debug_publish(root, req, pulls)
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(CONTROL, "verify_local_control"), \
@@ -1260,8 +1335,9 @@ class PushDebugTests(unittest.TestCase):
             self.assertEqual([c[0] for c in calls], ["GET"])
             # PR head 已前移到其它 SHA：fail-closed，留给更新的 run 发布。
             stale = request()
-            pulls = [{"number": 7, "id": 1, "head": {"ref": CONTROL.DEBUG_BRANCH, "sha": "1" * 40},
-                      "base": {"ref": "main"}}]
+            pulls = [{
+                "number": 7, "id": 1, "head": {"ref": CONTROL.DEBUG_BRANCH, "sha": "1" * 40}, "base": {"ref": "main"}
+            }]
             args, env, calls, call = self.debug_publish(root / "b", stale, pulls)
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(CONTROL, "verify_local_control"), \
@@ -1270,12 +1346,66 @@ class PushDebugTests(unittest.TestCase):
                     CONTROL.publish(args)
             self.assertEqual([c[0] for c in calls], ["GET"])
 
+    def test_publish_push_rejected_comment_write_reports_underlying_code_without_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            req = request()
+            pulls = [{
+                "number": 7, "id": 1, "head": {"ref": CONTROL.DEBUG_BRANCH, "sha": req["head_sha"]}, "base":
+                {"ref": "main"}
+            }]
+            args, env, calls, call = self.debug_publish(root / "a", req, pulls)
+            original = call
+
+            def refused(endpoint, method="GET", body=None):
+                # 写评论被 HTTP 层拒绝；回读列表为空（评论未落地）。
+                if method == "POST":
+                    calls.append((method, endpoint, body))
+                    raise CONTROL.Rejected("github_api_http_403")
+                return original(endpoint, method, body)
+
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(CONTROL, "verify_local_control"), \
+                    mock.patch.object(CONTROL.GitHub, "call", side_effect=refused):
+                with self.assertRaisesRegex(CONTROL.Rejected, "comment_write_ambiguous_after_github_api_http_403"):
+                    CONTROL.publish(args)
+            # 失败后只回读，不重试写操作。
+            self.assertEqual([c[0] for c in calls].count("POST"), 1)
+
+            # 写入已落地但响应有歧义：回读唯一命中同一正文时视为成功，不再写。
+            args, env, calls, call = self.debug_publish(root / "b", req, pulls)
+            original = call
+
+            def ambiguous(endpoint, method="GET", body=None):
+                calls.append((method, endpoint, body))
+                if method == "POST":
+                    raise CONTROL.Rejected("github_api_failed")
+                if endpoint.startswith("/issues/7/comments?"):
+                    # 写入前的既有评论列表为空；写请求之后的回读才命中同一正文。
+                    written = [c[2]["body"] for c in calls if c[0] == "POST"]
+                    if not written:
+                        return []
+                    return [{"id": 901, "body": written[0], "user": {"login": "github-actions[bot]", "type": "Bot"}}]
+                return original(endpoint, method, body)
+
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(CONTROL, "verify_local_control"), \
+                    mock.patch.object(CONTROL.GitHub, "call", side_effect=ambiguous), \
+                    mock.patch.object(CONTROL, "comment_readback") as readback:
+                CONTROL.publish(args)
+            self.assertEqual([c[0] for c in calls].count("POST"), 1)
+            self.assertEqual(readback.call_args[0][1]["id"], 901)
+
 
 class VendorStaticTests(unittest.TestCase):
+
     def setUp(self):
         self.audit = CONTROL.load_json(SUITE_ROOT / "source_audit.json")
-        self.expected = {f"{instance}/{name}.py" for instance in EXPECTED_INVENTORY
-                         for name in ("bench", "source", "test")}
+        self.expected = {
+            f"{instance}/{name}.py"
+            for instance in EXPECTED_INVENTORY
+            for name in ("bench", "source", "test")
+        }
 
     def test_inventory_records_and_real_files_are_exactly_28_by_3(self):
         self.assertEqual(self.audit["schema_version"], 1)
@@ -1289,21 +1419,25 @@ class VendorStaticTests(unittest.TestCase):
         self.assertEqual(set(paths), self.expected)
         self.assertEqual(set(self.audit["target_file_sha256"]), self.expected)
         # 可信CPU helper导入可能生成字节码缓存；它不是收录实例，不计入库存。
-        self.assertEqual({path.name for path in SUITE_ROOT.iterdir()
+        self.assertEqual({path.name
+                          for path in SUITE_ROOT.iterdir()
                           if path.is_dir() and path.name != "__pycache__"},
                          set(EXPECTED_INVENTORY) | {"licenses"})
         for instance in EXPECTED_INVENTORY:
             directory = SUITE_ROOT / instance
             with self.subTest(instance=instance):
                 self.assertFalse(directory.is_symlink())
-                self.assertEqual({path.name for path in directory.iterdir() if path.name != "__pycache__"},
-                                 {"source.py", "bench.py", "test.py"})
+                self.assertEqual({path.name
+                                  for path in directory.iterdir()
+                                  if path.name != "__pycache__"}, {"source.py", "bench.py", "test.py"})
         for entry in self.audit["files"]:
             self.assertEqual(entry["source_path"], "tests/model_op/" + entry["path"])
-        self.assertEqual(self.audit["fixed_source"], {
-            "repository": "ppu_test_org/triton-perf", "commit": "a790a381535d6495b71433972f55d78ef5f2d33c",
-            "path_prefix": "tests/model_op/",
-        })
+        self.assertEqual(
+            self.audit["fixed_source"], {
+                "repository": "ppu_test_org/triton-perf",
+                "commit": "a790a381535d6495b71433972f55d78ef5f2d33c",
+                "path_prefix": "tests/model_op/",
+            })
         self.assertEqual(self.audit["acceptance"]["default_instances"], list(CONTROL.INSTANCES))
         self.assertEqual(len(self.expected) - 3 * len(CONTROL.INSTANCES), 0)
         self.assertIs(self.audit["internal_additions_publication_authorized"], True)
@@ -1327,6 +1461,7 @@ class VendorStaticTests(unittest.TestCase):
                 self.assertTrue(any(isinstance(node, (ast.FunctionDef, ast.ClassDef)) for node in tree.body))
 
     def test_license_notice_authors_and_instance_header_references_exist(self):
+
         def references(value):
             if isinstance(value, dict):
                 for key, item in value.items():
@@ -1363,9 +1498,12 @@ class VendorStaticTests(unittest.TestCase):
         self.assertFalse((SUITE_ROOT / "__init__.py").exists())
         self.assertIn("prune python/benchmark", (repository / "MANIFEST.in").read_text(encoding="utf-8").splitlines())
         setup = ast.parse((repository / "setup.py").read_bytes())
-        packages = next(node for node in setup.body if isinstance(node, ast.FunctionDef) and node.name == "get_packages")
-        calls = [node for node in ast.walk(packages) if isinstance(node, ast.Call)
-                 and isinstance(node.func, ast.Name) and node.func.id == "find_packages"]
+        packages = next(node for node in setup.body
+                        if isinstance(node, ast.FunctionDef) and node.name == "get_packages")
+        calls = [
+            node for node in ast.walk(packages)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "find_packages"
+        ]
         self.assertEqual(len(calls), 1)
         keywords = {item.arg: ast.literal_eval(item.value) for item in calls[0].keywords}
         self.assertEqual(keywords["where"], "python")
@@ -1373,6 +1511,7 @@ class VendorStaticTests(unittest.TestCase):
 
 
 class DefaultInterfaceTests(unittest.TestCase):
+
     def expression(self, node, expected):
         self.assertEqual(ast.dump(node, include_attributes=False),
                          ast.dump(ast.parse(expected, mode="eval").body, include_attributes=False))
@@ -1389,8 +1528,10 @@ class DefaultInterfaceTests(unittest.TestCase):
     def test_default_source_signatures_and_adapter_launch_expressions(self):
         gemm = ast.parse((SUITE_ROOT / CONTROL.INSTANCES[0] / "source.py").read_bytes())
         kernel = next(node for node in gemm.body if isinstance(node, ast.FunctionDef) and node.name == "matmul_kernel")
-        positional = ["a_ptr", "b_ptr", "c_ptr", "M", "N", "K", "stride_am", "stride_ak",
-                      "stride_bk", "stride_bn", "stride_cm", "stride_cn"]
+        positional = [
+            "a_ptr", "b_ptr", "c_ptr", "M", "N", "K", "stride_am", "stride_ak", "stride_bk", "stride_bn", "stride_cm",
+            "stride_cn"
+        ]
         constexpr = ["BLOCK_SIZE_M", "BLOCK_SIZE_N", "BLOCK_SIZE_K", "GROUP_SIZE_M", "ACTIVATION"]
         self.assertEqual([arg.arg for arg in kernel.args.args], positional + constexpr)
         self.assertIsNone(kernel.args.vararg)
@@ -1409,8 +1550,10 @@ class DefaultInterfaceTests(unittest.TestCase):
             return next(node for node in adapter.body if isinstance(node, ast.FunctionDef) and node.name == name)
 
         gemm_builder = builder("_build_matmul")
-        launches = [node for node in ast.walk(gemm_builder) if isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Subscript)]
+        launches = [
+            node for node in ast.walk(gemm_builder)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Subscript)
+        ]
         self.assertEqual(len(launches), 1)
         launch = launches[0]
         self.expression(launch.func.value, "source.matmul_kernel")
@@ -1426,8 +1569,10 @@ class DefaultInterfaceTests(unittest.TestCase):
         self.assertIsNone(launch.keywords[0].arg)
         self.expression(launch.keywords[0].value, "tiling")
         rms_builder = builder("_build_rms_norm")
-        calls = [node for node in ast.walk(rms_builder) if isinstance(node, ast.Call)
-                 and isinstance(node.func, ast.Attribute) and node.func.attr == "rms_norm"]
+        calls = [
+            node for node in ast.walk(rms_builder)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "rms_norm"
+        ]
         self.assertEqual(len(calls), 1)
         self.expression(calls[0].func, "source.rms_norm")
         self.assertEqual(len(calls[0].args), 2)
@@ -1435,8 +1580,9 @@ class DefaultInterfaceTests(unittest.TestCase):
         self.expression(calls[0].args[1], "weight")
         keywords = {item.arg: item.value for item in calls[0].keywords}
         self.assertEqual(set(keywords), {"eps", "num_warps", "block_size"})
-        for key, expression in {"eps": 'test["eps"]', "num_warps": 'tiling["num_warps"]',
-                                "block_size": 'tiling["BLOCK_SIZE"]'}.items():
+        for key, expression in {
+                "eps": 'test["eps"]', "num_warps": 'tiling["num_warps"]', "block_size": 'tiling["BLOCK_SIZE"]'
+        }.items():
             self.expression(keywords[key], expression)
 
     def test_nondefault_and_changed_case_rejected_before_source_loading(self):
@@ -1517,7 +1663,7 @@ class FrozenSuiteTests(unittest.TestCase):
                     self.assertRaisesRegex(CONTROL.Rejected, "suite_link_or_submodule"):
                 self.snapshot(mode=mode, kind=kind)
         with self.assertRaisesRegex(CONTROL.Rejected, "suite_must_not_be_package"):
-            self.snapshot(self.names + ("__init__.py",))
+            self.snapshot(self.names + ("__init__.py", ))
 
     def test_staged_valid_identity_then_metadata_body_or_manifest_tampering(self):
         for mutation in ("none", "metadata", "body", "manifest"):

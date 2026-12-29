@@ -17,6 +17,7 @@ from triton.tools.mxfp import MXFP4Tensor, MXScaleTensor
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import block_scale_fp4_matmul_reshape_aiu
 
@@ -26,13 +27,12 @@ DEVICE = triton.runtime.driver.active.get_active_torch_device()
 def fp8e8m0_to_float32(scale_tensor):
     """把 scale 字节解释为 2^(val-127)，保留原参考。"""
     raw = scale_tensor.view(torch.uint8).to(torch.int32)
-    return (2.0 ** (raw.float() - 127.0))
+    return (2.0**(raw.float() - 127.0))
 
 
 def flatten_scale(scale_5d):
     """5D scale 转 [dim,K//32]，对应 kernel 的 trans/reshape。"""
-    return scale_5d.permute(0, 3, 2, 1, 4).contiguous().view(
-        scale_5d.shape[0] * 4 * 32, scale_5d.shape[1] * 4)
+    return scale_5d.permute(0, 3, 2, 1, 4).contiguous().view(scale_5d.shape[0] * 4 * 32, scale_5d.shape[1] * 4)
 
 
 def matmul_mxfp4_aiu_reshape(a, b, M, N, K, a_scale, b_scale, VEC_SIZE, pack_along_k):
@@ -42,22 +42,38 @@ def matmul_mxfp4_aiu_reshape(a, b, M, N, K, a_scale, b_scale, VEC_SIZE, pack_alo
     BLOCK_K = 128
     GROUP_SIZE_M = 8
     c = torch.empty((M, N), device=a.device, dtype=torch.float32)
-    grid = (triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N),)
+    grid = (triton.cdiv(M, BLOCK_M) * triton.cdiv(N, BLOCK_N), )
     block_scale_fp4_matmul_reshape_aiu[grid](
-        a, b, c,
-        a_scale, b_scale,
-        M, N, K,
-        a_scale.stride(0), a_scale.stride(1), a_scale.stride(2), a_scale.stride(3),
-        a.stride(0), a.stride(1),
-        b.stride(0), b.stride(1),
-        c.stride(0), c.stride(1),
+        a,
+        b,
+        c,
+        a_scale,
+        b_scale,
+        M,
+        N,
+        K,
+        a_scale.stride(0),
+        a_scale.stride(1),
+        a_scale.stride(2),
+        a_scale.stride(3),
+        a.stride(0),
+        a.stride(1),
+        b.stride(0),
+        b.stride(1),
+        c.stride(0),
+        c.stride(1),
         VEC_SIZE=VEC_SIZE,
-        BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N, BLOCK_K=BLOCK_K,
+        BLOCK_M=BLOCK_M,
+        BLOCK_N=BLOCK_N,
+        BLOCK_K=BLOCK_K,
         GROUP_SIZE_M=GROUP_SIZE_M,
-        num_stages=3, PACK_ALONG_K=pack_along_k, USE_2D_SCALE_LOAD=False,
+        num_stages=3,
+        PACK_ALONG_K=pack_along_k,
+        USE_2D_SCALE_LOAD=False,
         num_warps=4,
     )
     return c
+
 
 CONFIGS_RESHAPE = [
     (512, 512, 512),
@@ -67,6 +83,7 @@ CONFIGS_RESHAPE = [
 
 
 class TestMatmulMXFP4AIUReshape:
+
     @pytest.mark.parametrize("M,N,K", CONFIGS_RESHAPE)
     def test_correctness(self, M, N, K):
         torch.manual_seed(42)

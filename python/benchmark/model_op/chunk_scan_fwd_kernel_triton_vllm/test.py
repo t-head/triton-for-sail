@@ -12,11 +12,11 @@ import torch
 # 本地 lint 兼容修改：拆分导入，保持导入及路径初始化顺序。
 import sys
 import os
+
 sys.path.insert(0, os.path.dirname(__file__))
 from source import chunk_scan_fwd
 
 TARGET_KERNEL = "_chunk_scan_fwd_kernel"
-
 
 
 def reference_chunk_scan(cb, x, dt, dA_cumsum, C, states, cu_chunk_seqlens, seq_idx, D=None, z=None):
@@ -62,6 +62,7 @@ def reference_chunk_scan(cb, x, dt, dA_cumsum, C, states, cu_chunk_seqlens, seq_
 
 
 class TestSSDChunkScan:
+
     @pytest.mark.parametrize("dtype,headdim,dstate", [
         (torch.float16, 32, 16),
         (torch.float16, 64, 64),
