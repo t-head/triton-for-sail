@@ -71,6 +71,11 @@ public:
                           SmallVector<Value> &acc, triton::ReduceOp op,
                           unsigned reduceLaneIdMask) const = 0;
 
+  virtual Value toUniform(PatternRewriter &rewriter, Location loc,
+                          Value val) const {
+    return val;
+  }
+
   virtual std::string getMulhiFuncName(Type resultElementTy) const = 0;
   // Emits LLVM code with |rewriter| to print a message following the given
   // format from the device. |formatStrStart| is the pointer to the start of

@@ -308,6 +308,50 @@ protected:
 
 // ——— Tests ———
 
+TEST_F(SwizzleTest, AdditiveStridesRejectsTransitiveOverlap) {
+  auto kRegister = S("register");
+  auto kLane = S("lane");
+  auto kWarp = S("warp");
+  auto kBlock = S("block");
+  auto kOffset = S("offset");
+  SmallVector<std::pair<StringAttr, int32_t>> outDims = {{kOffset, 2048}};
+
+  // 0x510 overlaps the lane address at 0x10, and 0x100 overlaps 0x510. Both
+  // must remain in the outer XOR to keep the inner ADD operands disjoint.
+  LinearLayout reps({{kRegister, {{1}, {2}, {4}, {0x100}, {0x510}}},
+                     {kLane, {{0x10}}},
+                     {kWarp, {}},
+                     {kBlock, {}}},
+                    outDims, /*requireSurjective=*/false);
+  LinearLayout addrLayout({{kLane, {{0x10}}}, {kWarp, {}}, {kBlock, {}}},
+                          outDims, /*requireSurjective=*/false);
+
+  auto result = actionAdditiveStrides(reps, addrLayout, /*maskSpanOffsets=*/0,
+                                      /*regsPerInst=*/8);
+  EXPECT_EQ(result.first, 8);
+}
+
+TEST_F(SwizzleTest, AdditiveStridesKeepsIndependentRegisterBases) {
+  auto kRegister = S("register");
+  auto kLane = S("lane");
+  auto kWarp = S("warp");
+  auto kBlock = S("block");
+  auto kOffset = S("offset");
+  SmallVector<std::pair<StringAttr, int32_t>> outDims = {{kOffset, 2048}};
+
+  LinearLayout reps({{kRegister, {{1}, {2}, {4}, {0x100}, {0x500}}},
+                     {kLane, {{0x10}}},
+                     {kWarp, {}},
+                     {kBlock, {}}},
+                    outDims, /*requireSurjective=*/false);
+  LinearLayout addrLayout({{kLane, {{0x10}}}, {kWarp, {}}, {kBlock, {}}},
+                          outDims, /*requireSurjective=*/false);
+
+  auto result = actionAdditiveStrides(reps, addrLayout, /*maskSpanOffsets=*/0,
+                                      /*regsPerInst=*/8);
+  EXPECT_EQ(result.first, 32);
+}
+
 TEST_F(SwizzleTest, Test128x128Float8Transpose) {
   // 128x128 float8 matrix transpose
   LinearLayout matrix(

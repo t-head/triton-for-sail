@@ -396,10 +396,16 @@ private:
     for (unsigned i = 0; i < op.getNumOperands(); ++i) {
       if (auto resultTy =
               dyn_cast<RankedTensorType>(op.getResult()[i].getType())) {
+        auto layout = triton::gpu::toLinearLayout(resultTy);
+        auto outDims = llvm::to_vector(layout.getOutDimNames());
+        if (layout.sublayoutIsZero({rewriter.getStringAttr("lane")}, outDims)) {
+          for (Value &val : accs[i])
+            val = targetInfo.toUniform(rewriter, loc, val);
+        }
         results[i] = packLLElements(loc, getTypeConverter(), accs[i], rewriter,
                                     resultTy);
       } else {
-        results[i] = accs[i].front();
+        results[i] = targetInfo.toUniform(rewriter, loc, accs[i].front());
       }
     }
     rewriter.replaceOp(op, results);
