@@ -79,7 +79,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         "ppu/aiu/test_aiu_load_padding.py",
         "ppu/aiu/test_aiu_block_ptr_load.py",
     ]
-    main_args = ["--tb=short", "-n", "2"]
+    main_args = ["--tb=short", "-n", "6"]
     for rel in main_ignored:
         main_args.append(f"--ignore={os.path.join(unit, rel)}")
     # CI 层函数级 deselect: 硬编码 SM90/参数缺失导致必然失败的用例
@@ -100,28 +100,28 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # 2) subprocess 测试会 spawn 子进程, 单独跑
         TestConfig(
             file_path=os.path.join(unit, "language", "test_subprocess.py"),
-            extra_args=["--tb=short", "-n", "2"],
+            extra_args=["--tb=short", "-n", "4"],
         ),
         # 3) test_debug — global --forked would fork the xdist worker after
         #    the module-scoped process_pool fixture has already initialised
         #    CUDA, causing "Cannot re-initialize CUDA in forked subprocess".
-        #    Without --forked, xdist (-n 2) is retained; most cases already
+        #    Run under xdist without --forked. Most cases already
         #    isolate via run_in_process (forkserver pool), while
         #    test_static_assert runs in-process (compile-only, no device use).
         TestConfig(
             file_path=os.path.join(unit, "test_debug.py"),
-            extra_args=["--tb=short", "-n", "2"],
+            extra_args=["--tb=short", "-n", "4"],
         ),
         # 4) line info 测试
         TestConfig(
             file_path=os.path.join(unit, "language", "test_line_info.py"),
-            extra_args=["--tb=short"],
+            extra_args=["--tb=short", "-n", "6"],
         ),
         # ------------------------ test-regression ----------------------
         # 5) regression 回归测试
         TestConfig(
             file_path=os.path.join(test_dir, "python", "test", "regression"),
-            extra_args=["--tb=short", "-n", "2"],
+            extra_args=["--tb=short", "-n", "6"],
         ),
         # ------------------------ test-gsan ----------------------
         # gsan 测试套件 (triton-for-sail 暂无 python/test/gsan 目录, 先注释)
@@ -138,7 +138,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # 8) gluon 前端测试套件
         TestConfig(
             file_path=os.path.join(test_dir, "python", "test", "gluon"),
-            extra_args=["--tb=short", "-n", "1"],
+            extra_args=["--tb=short", "-n", "6"],
         ),
         # ------------------------ test-triton-kernels ----------------------
         # 9) triton_kernels 套件 — 暂时跳过（PPU 上跳过 triton_kernels 测试）
