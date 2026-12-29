@@ -124,8 +124,8 @@ LogicalResult lowerLdStMatrix(
 LogicalResult lowerPPULdMatrix(
     Location loc, RankedTensorType tensorTy, MemDescType memDescType,
     bool transpose, Value &src, // Output for ldmatrix
-    Value smemBase, Type llvmElemTy, ConversionPatternRewriter &rewriter,
-    const ppu::TargetInfo &targetInfo, const LLVMTypeConverter *typeConverter,
+    SharedMemoryObject smemObj, Type llvmElemTy,
+    ConversionPatternRewriter &rewriter, const ppu::TargetInfo &targetInfo, const LLVMTypeConverter *typeConverter,
     std::pair<size_t, Type> *const llvmOpCount = nullptr) {
   // Lower load via ppu.ldmatrix
   if (!targetInfo.supportLdMatrix())
@@ -188,6 +188,7 @@ LogicalResult lowerPPULdMatrix(
 
   assert(llvmOpCount == nullptr && "NYI");
   auto b = TritonLLVMOpBuilder(loc, rewriter);
+  auto smemBase = smemObj.getBase();
   auto *ctx = tensorTy.getContext();
   auto regL = toLinearLayout(tensorTy.getShape(), tensorTy.getEncoding());
   auto memL = toLinearLayout(memDescType.getShape(), memDescType.getEncoding());
@@ -319,6 +320,9 @@ LogicalResult lowerPPULdMatrix(
                                      {kWarp, warpId},
                                      {kBlock, b.i32_val(0)}})[0]
                       .second;
+  Value shmemOffset = smemObj.getShmemOffset(loc, rewriter, memDescType);
+  Value shmemOffsetI8 = b.mul(shmemOffset, b.i32_val(bitwidth / 8));
+  regBase = b.xor_(regBase, shmemOffsetI8);
 
   // Elements per op
   auto nVecs = 1 << vec;
@@ -341,7 +345,7 @@ LogicalResult lowerPPULdMatrix(
   auto elemsPerVec = 32 / bitwidth;
   auto step = nVecs * elemsPerVec;
   auto [nAdditive, permStrides] = actionAdditiveStrides(
-      reps, dynamicAddrLayout, /*maskSpanOffsets=*/0, step);
+      reps, dynamicAddrLayout, smemObj.getMaskSpanOffsets(memDescType), step);
   reps = permStrides.apply(reps);
   for (int i = 0; i < cvt.getInDimSize(kReg); i += nAdditive) {
     auto regIdx = reps.apply({{kReg, i}, {kLane, 0}, {kWarp, 0}})[0].second;
@@ -466,7 +470,7 @@ public:
     Value val;
     for (bool transpose : {false, true}) {
       lowered = lowerPPULdMatrix(op.getLoc(), dstTy, memDescType, transpose,
-                                 val, smemBase, llvmElemTy, rewriter,
+                                 val, smemObj, llvmElemTy, rewriter,
                                  targetInfo, getTypeConverter())
                     .succeeded();
       if (lowered) {
