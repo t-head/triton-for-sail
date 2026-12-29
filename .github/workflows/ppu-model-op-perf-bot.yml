@@ -183,7 +183,9 @@ jobs:
     permissions:
       contents: read
       issues: write
-      pull-requests: read
+      # 在 PR 会话上创建/更新评论（issues 评论接口）需要同时具备 issues 与 pull-requests 写权限，
+      # 否则 GitHub 以 403 "Resource not accessible by integration" 拒绝。
+      pull-requests: write
       actions: read
     steps:
       - name: Checkout frozen trusted publisher
