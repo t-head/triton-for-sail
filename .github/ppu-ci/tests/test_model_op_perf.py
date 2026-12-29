@@ -1758,13 +1758,33 @@ class BuildEnvironmentTests(unittest.TestCase):
         self.assertEqual(env["PIP_NO_INDEX"], "1")
         self.assertTrue(CONTROL.DEPENDENCY_INDEX.startswith("https://"))
 
+    def test_dependency_environment_keeps_pod_proxy_settings_only(self):
+        # pod 访问 pip 源须经出口代理：依赖安装沿用 pod 的代理设置，构建与测量环境仍不继承。
+        isolated = {"PATH": "/usr/bin", "PIP_NO_INDEX": "1"}
+        with mock.patch.dict(
+                os.environ, {
+                    "https_proxy": "http://proxy.example:3128", "no_proxy": "localhost,.example", "https_proxy".upper():
+                    "http://upper.example:3128", "GH_TOKEN": "secret"
+                }):
+            opened = CONTROL.dependency_environment(isolated)
+            self.assertEqual(
+                opened, {
+                    "PATH": "/usr/bin", "https_proxy": "http://proxy.example:3128", "no_proxy": "localhost,.example",
+                    "HTTPS_PROXY": "http://upper.example:3128"
+                })
+            self.assertEqual(isolated, {"PATH": "/usr/bin", "PIP_NO_INDEX": "1"})
+            self.assertNotIn("GH_TOKEN", opened)
+        with mock.patch.dict(os.environ, {"https_proxy": ""}):
+            self.assertNotIn("https_proxy", CONTROL.dependency_environment(isolated))
+
     def test_isolated_environment_ignores_baked_pip_index_and_credentials(self):
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {
-                "PIP_INDEX_URL": "http://unreachable.internal/simple", "PIP_TRUSTED_HOST": "internal", "GH_TOKEN":
-                "secret"
-        }):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
+                os.environ, {
+                    "PIP_INDEX_URL": "http://unreachable.internal/simple", "PIP_TRUSTED_HOST": "internal", "GH_TOKEN":
+                    "secret", "https_proxy": "http://proxy.example:3128"
+                }):
             env = CONTROL.isolated_environment(Path(directory).resolve())
-        for key in ("PIP_INDEX_URL", "PIP_TRUSTED_HOST", "GH_TOKEN"):
+        for key in ("PIP_INDEX_URL", "PIP_TRUSTED_HOST", "GH_TOKEN", "https_proxy"):
             self.assertNotIn(key, env)
         self.assertEqual(env["PIP_NO_INDEX"], "1")
         self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
@@ -1788,6 +1808,17 @@ class BuildEnvironmentTests(unittest.TestCase):
             with contextlib.redirect_stderr(errors):
                 CONTROL.require_succeeded(0, root / "step.log", "unused")
             self.assertEqual(errors.getvalue(), "")
+
+    def test_timed_out_step_reports_reason_with_log_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            log = root / "slow.log"
+            errors = io.StringIO()
+            command = [sys.executable, "-c", "import time; print('started', flush=True); time.sleep(60)"]
+            with contextlib.redirect_stderr(errors), \
+                    self.assertRaisesRegex(CONTROL.Rejected, "^process_timeout$"):
+                CONTROL.run_process(command, root, {}, log, 2)
+            self.assertIn("model-op-perf: process_timeout; last lines of slow.log:\nstarted", errors.getvalue())
 
 
 if __name__ == "__main__":

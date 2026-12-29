@@ -72,6 +72,9 @@ MAX_JSON = 2 * 1024 * 1024
 MAX_LOG = 8 * 1024 * 1024
 # 镜像烘入的 PIP_INDEX_URL 不可达，pod 出口网络拒绝 pypi.org 及其包文件服务器；构建依赖均为公开包，
 # 与 integration-tests-ppu.yml 相同，按命令用 -i 指定公开镜像。
+# pod 访问 pip 源经由出口代理，代理设置只在依赖安装步骤沿用。
+PROXY_VARIABLES = ("http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+                   "ALL_PROXY")
 DEPENDENCY_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
 MAX_TOTAL = 160 * 1024 * 1024
 PERMISSIONS = {"write", "maintain", "admin"}
@@ -611,7 +614,10 @@ def run_process(command, cwd, env, log, timeout, deadline=None):
                                    stderr=subprocess.STDOUT, start_new_session=True)
         try:
             while process.poll() is None:
-                require(time.monotonic() - started < budget, "process_timeout")
+                if time.monotonic() - started >= budget:
+                    terminate_group(process)
+                    report_tail(log, "process_timeout")
+                    raise Rejected("process_timeout")
                 require(os.fstat(stream.fileno()).st_size <= MAX_LOG, "process_log_limit")
                 time.sleep(0.1)
             require(os.fstat(stream.fileno()).st_size <= MAX_LOG, "process_log_limit")
@@ -620,16 +626,21 @@ def run_process(command, cwd, env, log, timeout, deadline=None):
             terminate_group(process)
 
 
+def report_tail(log, reason, limit=40):
+    """把日志末尾若干行连同原因码写到 stderr；日志缺失或读失败时只保留原因码。"""
+    try:
+        tail = bounded_read(Path(log).parent, Path(log).name, MAX_LOG).decode("utf-8", "replace").splitlines()
+    except (Rejected, OSError):
+        tail = []
+    if tail:
+        print(f"model-op-perf: {reason}; last lines of {Path(log).name}:", file=sys.stderr)
+        print("\n".join(tail[-limit:]), file=sys.stderr)
+
+
 def require_succeeded(returncode, log, reason, limit=40):
     """步骤失败时先把日志末尾若干行写到 stderr，再按原因码失败；完整日志仍按原样交付。"""
     if returncode != 0:
-        try:
-            tail = bounded_read(Path(log).parent, Path(log).name, MAX_LOG).decode("utf-8", "replace").splitlines()
-        except (Rejected, OSError):
-            tail = []
-        if tail:
-            print(f"model-op-perf: {reason}; last lines of {Path(log).name}:", file=sys.stderr)
-            print("\n".join(tail[-limit:]), file=sys.stderr)
+        report_tail(log, reason, limit)
     require(returncode == 0, reason)
 
 
@@ -696,8 +707,12 @@ def isolated_environment(side_root):
 
 def dependency_environment(env):
     """仅构建依赖安装访问 pip 源：解除索引禁令，源地址由命令行的 -i 指定（与 integration-tests-ppu.yml 相同）；
-    其余变量不变，镜像自带的 pip 配置仍被屏蔽。"""
-    return {key: value for key, value in env.items() if key != "PIP_NO_INDEX"}
+    pod 访问 pip 源须经出口代理，故沿用 pod 的代理设置。其余变量不变，镜像自带的 pip 配置仍被屏蔽。"""
+    opened = {key: value for key, value in env.items() if key != "PIP_NO_INDEX"}
+    for key in PROXY_VARIABLES:
+        if os.environ.get(key):
+            opened[key] = os.environ[key]
+    return opened
 
 
 def seed_llvm(source, env, shared_archives):
