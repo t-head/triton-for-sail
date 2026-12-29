@@ -347,6 +347,57 @@ tt.func @cmp_all_contiguous() {
   tt.return
 }
 
+// Range bounds are signed i32. A range crossing zero wraps in unsigned order.
+tt.func @cmp_range_signed_bounds() {
+  // expected-remark @below {{contiguity = [128], divisibility = [128], constancy = [1], constant_value = <none>}}
+  %neg = tt.make_range {end = 0 : i32, start = -128 : i32} : tensor<128xi32>
+  // expected-remark @below {{contiguity = [128], divisibility = [1073741824], constancy = [1], constant_value = <none>}}
+  %pos = tt.make_range {end = 128 : i32, start = 0 : i32} : tensor<128xi32>
+  // expected-remark @below {{contiguity = [128], divisibility = [64], constancy = [1], constant_value = <none>}}
+  %cross = tt.make_range {end = 64 : i32, start = -64 : i32} : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [4611686018427387904], constancy = [128], constant_value = 0}}
+  %zero = arith.constant dense<0> : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 4294967295}}
+  %minus_one = arith.constant dense<-1> : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [64], constancy = [128], constant_value = 64}}
+  %limit = arith.constant dense<64> : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
+  %cmp0 = arith.cmpi slt, %neg, %zero : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 0}}
+  %cmp1 = arith.cmpi slt, %pos, %minus_one : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [64], constant_value = <none>}}
+  %cmp2 = arith.cmpi slt, %cross, %zero : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [64], constant_value = <none>}}
+  %cmp3 = arith.cmpi ult, %cross, %limit : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
+  %cmp4 = arith.cmpi eq, %neg, %minus_one : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
+  %cmp5 = arith.cmpi ne, %minus_one, %neg : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
+  %cmp6 = arith.cmpi ult, %pos, %minus_one : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 0}}
+  %cmp7 = arith.cmpi sgt, %minus_one, %pos : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 1}}
+  %cmp8 = arith.cmpi ugt, %neg, %limit : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
+  %cmp9 = arith.cmpi eq, %cross, %zero : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
+  %cmp10 = arith.cmpi ult, %cross, %minus_one : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 255}}
+  %small = arith.constant dense<-1> : tensor<128xi8>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 255}}
+  %extended = arith.extsi %small : tensor<128xi8> to tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
+  %cast_cmp = arith.cmpi slt, %pos, %extended : tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = 4294967295}}
+  %scalar = arith.constant -1 : i32
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 4294967295}}
+  %splat = tt.splat %scalar : i32 -> tensor<128xi32>
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 0}}
+  %splat_cmp = arith.cmpi slt, %pos, %splat : tensor<128xi32>
+  tt.return
+}
+
 // A range compared against a constant outside it is uniform; a constant inside
 // the range is hit by exactly one element, so eq/ne must stay non-constant.
 tt.func @cmp_range_uniform() {

@@ -1,6 +1,8 @@
 #include "triton/Analysis/AxisInfo.h"
 #include "mlir/Analysis/DataFlowFramework.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/IR/Matchers.h"
 #include "triton/Dialect/Gluon/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -724,7 +726,7 @@ public:
     AxisInfo::DimVectorT contiguity, divisibility, constancy;
     std::optional<int64_t> constantValue;
     if (auto known = compareKnownRange(getPredicate(op), op.getLhs(),
-                                       op.getRhs(), lhsInfo, rhsInfo, shape)) {
+                                       op.getRhs(), shape)) {
       return AxisInfo(/*contiguity=*/AxisInfo::DimVectorT(rank, 1),
                       /*divisibility=*/AxisInfo::DimVectorT(rank, 1),
                       /*constancy=*/AxisInfo::DimVectorT(shape.begin(),
@@ -793,11 +795,10 @@ private:
   // contiguity instead of dropping it to gcd(..., 1).
   std::optional<int64_t>
   compareKnownRange(arith::CmpIPredicate predicate, Value lhs, Value rhs,
-                    const AxisInfo &lhsInfo, const AxisInfo &rhsInfo,
                     ArrayRef<int64_t> shape) {
     if (shape.size() != 1)
       return {};
-    auto fromRange = [&](Value rangeVal, const AxisInfo &constInfo,
+    auto fromRange = [&](Value rangeVal, Value constant,
                          bool rangeIsLhs) -> std::optional<int64_t> {
       auto range = rangeVal.getDefiningOp<MakeRangeOp>();
       if (!range)
@@ -805,21 +806,25 @@ private:
       auto rangeTy = dyn_cast<RankedTensorType>(range.getType());
       if (!rangeTy || rangeTy.getShape() != shape)
         return {};
-      if (!constInfo.getConstantValue().has_value() ||
-          !AxisInfoVisitor::isConstantDim(constInfo, shape, 0))
+      // AxisInfo may carry a zero-extended value or a pre-cast constant.
+      // Match the actual splat and compare at the range's i32 width.
+      if (auto splat = constant.getDefiningOp<SplatOp>())
+        constant = splat.getSrc();
+      APInt other;
+      if (!matchPattern(constant, m_ConstantInt(&other)))
         return {};
-      int64_t start = range.getStart(), last = range.getEnd() - 1;
-      int64_t other = constInfo.getConstantValue().value();
-      auto at = [&](int64_t v) {
-        return rangeIsLhs ? compare(predicate, v, other)
-                          : compare(predicate, other, v);
+      APInt start = range.getStartAttr().getValue();
+      APInt last = range.getEndAttr().getValue() - 1;
+      auto at = [&](const APInt &v) {
+        return rangeIsLhs ? arith::applyCmpPredicate(predicate, v, other)
+                          : arith::applyCmpPredicate(predicate, other, v);
       };
       switch (predicate) {
       case arith::CmpIPredicate::eq:
       case arith::CmpIPredicate::ne:
         // eq/ne are not monotone: a constant inside the range is hit by exactly
         // one element, so the result is not uniform.
-        if (other >= start && other <= last)
+        if (other.sge(start) && other.sle(last))
           return {};
         return at(start) ? 1 : 0;
       case arith::CmpIPredicate::ult:
@@ -828,7 +833,7 @@ private:
       case arith::CmpIPredicate::uge:
         // Unsigned order only matches the range order when it does not wrap
         // around zero.
-        if (start < 0)
+        if (start.isNegative() && !last.isNegative())
           return {};
         break;
       default:
@@ -841,9 +846,9 @@ private:
         return {};
       return first ? 1 : 0;
     };
-    if (auto result = fromRange(lhs, rhsInfo, /*rangeIsLhs=*/true))
+    if (auto result = fromRange(lhs, rhs, /*rangeIsLhs=*/true))
       return result;
-    return fromRange(rhs, lhsInfo, /*rangeIsLhs=*/false);
+    return fromRange(rhs, lhs, /*rangeIsLhs=*/false);
   }
 
   static arith::CmpIPredicate getPredicate(arith::CmpIOp op) {
