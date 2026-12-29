@@ -89,12 +89,6 @@ jobs:
     # runner 会自动把宿主 /wl_nas 挂进容器，report 步骤可直接读 NAS 结果目录。
     container:
       image: ghcr.io/actions/actions-runner:latest
-    env:
-      # cluster-run 日志由 runner 侧写入，而 runner 容器对 /wl_nas 只读（只有 pod 能写 NAS），
-      # 所以私有日志目录只能落在 runner 本地临时目录：不进公开 Actions 输出，随容器销毁。
-      # 测量结果仍由 pod 写入 /wl_nas/devops/model-op-perf/<run>/<attempt>/ZW-M890P。
-      # 注：job 级 env 不能引用 runner 上下文，故用字面 /tmp 路径（容器内可写、workspace 之外）。
-      CLUSTER_LOG_DIR: /tmp/model-op-cluster-logs/${{ github.run_id }}/${{ github.run_attempt }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -127,11 +121,6 @@ jobs:
         run: >-
           python3 .github/ppu-ci/model_op_perf.py verify-request
           --repository "$GITHUB_WORKSPACE" --request frozen-request/request.json
-      - name: Require private cluster logging configuration
-        env:
-          PRIVATE_LOG_DIR: ${{ env.CLUSTER_LOG_DIR }}
-        run: |
-          python3 -c 'import os; p=os.environ["PRIVATE_LOG_DIR"]; w=os.environ["GITHUB_WORKSPACE"]; assert p and os.path.isabs(p) and not os.path.commonpath([p,w]) == w, "private_cluster_logging_required"'
       - name: Stage raw source archives and base-only suite
         run: >-
           python3 .github/ppu-ci/model_op_perf.py prepare
@@ -139,7 +128,7 @@ jobs:
           --request frozen-request/request.json --output frozen-staging
       - name: Single Pod single PPU serial comparison
         id: cluster
-        uses: t-head/ci-infra/cluster-run@497f428746aa63fa29d2035c2f2063a7c64aad6a
+        uses: t-head/ci-infra/cluster-run@main
         with:
           image: ${{ env.MODEL_OP_IMAGE }}
           launch_mode: each-node
@@ -151,42 +140,21 @@ jobs:
           source_dir: /workspace/source
           dmesg_policy: never
           cleanup_policy: always
-          # 仅明确授权的本 run/attempt hand-off 目录可写：ZW-M890P/ 是测量结果目录（controller 校验此路径），
-          # 同级 worker-output.log 用于留存本命令自身输出以便私有排障（不在结果目录内，不参与 report 对账）。
+          # 仅明确授权的本 run/attempt hand-off 目录可写：ZW-M890P/ 是测量结果目录（controller 校验此路径）。
           host_volumes: /wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}:/mnt/wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}:rw
           extra_env: BOARD_TYPE=ZW-M890P,MODEL_OP_IMAGE=${{ env.MODEL_OP_IMAGE }}
-          # 详细运行日志只落 runner 本地私有目录，不打印内部节点信息。
-          log_dir: ${{ env.CLUSTER_LOG_DIR }}
+          # 与 integration-tests-ppu.yml 一致：不指定 log_dir，pod 内输出直接进入 job 日志。
           command: |
             set -euo pipefail
+            cd /workspace/source
+            # 镜像内置的 pip index 与 git 内网重定向指向不可达的内部服务。
+            unset PIP_INDEX_URL
+            git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
             source /usr/local/PPU_SDK/envsetup.sh
-            # controller 自身输出同步留一份到私有 NAS（pipefail 保证失败退出码不变），
-            # 便于在不公开 Actions 日志的前提下定位 pod 内失败原因。
             python3 /workspace/source/.github/ppu-ci/model_op_perf.py execute \
               --repository /workspace/source \
               --staging /workspace/source/frozen-staging \
-              --results /mnt/wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/ZW-M890P 2>&1 \
-              | tee /mnt/wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/worker-output.log
-      - name: Surface sanitized cluster-run errors from private logs
-        if: ${{ always() && steps.cluster.outcome == 'failure' }}
-        run: |
-          # 仅提取 cluster-run 自身保证不含路径的 ::error:: 行，以及 controller 自身输出的固定格式
-          # 原因码行（`model-op-perf: <code>`）与异常类名；worker 其它原始输出（含节点信息）
-          # 仍只留在 runner 本地私有目录，不进公开输出。
-          errors=$(grep -rh --include='*.log' '^::error::' "$CLUSTER_LOG_DIR" 2>/dev/null | sed 's/^::error:://' | head -40)
-          if [ -z "$errors" ]; then errors="(no ::error:: lines found in private cluster logs)"; fi
-          codes=$({ grep -rhE --include='*.log' '^model-op-perf: ' "$CLUSTER_LOG_DIR" | sort -u
-                   grep -rhoE --include='*.log' '^[A-Za-z_.]+(Error|Exception)\b' "$CLUSTER_LOG_DIR" | sort | uniq -c | sort -rn; } 2>/dev/null | head -20)
-          surfaced=$(
-            echo "## cluster-run failure (path-free error lines from private logs, max 40)"
-            echo "$errors" | sed 's/^/- /'
-            if [ -n "$codes" ]; then
-              echo "### controller output (reason codes / exception class names)"
-              echo "$codes" | sed 's/^/- /'
-            fi
-          )
-          # 同一份不含路径的文本同时写入 job 日志（与 Step Summary 可见范围一致），便于经 API 读取。
-          printf '%s\n' "$surfaced" | tee -a "$GITHUB_STEP_SUMMARY"
+              --results /mnt/wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/ZW-M890P
       - name: Bounded trusted CPU report and partial collection
         if: ${{ always() && steps.request-verified.outcome == 'success' }}
         env:
