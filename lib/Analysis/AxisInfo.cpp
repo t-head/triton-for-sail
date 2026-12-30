@@ -10,6 +10,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <limits>
 #include <numeric>
 
 #define DEBUG_TYPE "axis-info"
@@ -78,6 +79,57 @@ public:
               ArrayRef<const dataflow::Lattice<AxisInfo> *> operands) = 0;
 };
 
+// AxisInfo keeps integer constants as bit patterns in an int64_t. Fold at
+// the IR width and let each operation determine how to interpret the sign.
+static std::optional<int64_t>
+foldIntegerBinary(Operation *op, const AxisInfo &lhs, const AxisInfo &rhs) {
+  auto l = lhs.getConstantValue();
+  auto r = rhs.getConstantValue();
+  if (!l || !r)
+    return std::nullopt;
+  auto ty = dyn_cast<IntegerType>(getElementTypeOrSelf(op->getResult(0)));
+  if (!ty || ty.getWidth() > 64)
+    return std::nullopt;
+  unsigned width = ty.getWidth();
+  APInt a(width, *l), b(width, *r);
+  if (isa<arith::AddIOp>(op))
+    return (a + b).getZExtValue();
+  if (isa<arith::SubIOp>(op))
+    return (a - b).getZExtValue();
+  if (isa<arith::MulIOp>(op))
+    return (a * b).getZExtValue();
+  if (isa<arith::MinSIOp>(op))
+    return (a.slt(b) ? a : b).getZExtValue();
+  if (isa<arith::MaxSIOp>(op))
+    return (a.sgt(b) ? a : b).getZExtValue();
+  if (isa<arith::MinUIOp>(op))
+    return (a.ult(b) ? a : b).getZExtValue();
+  if (isa<arith::MaxUIOp>(op))
+    return (a.ugt(b) ? a : b).getZExtValue();
+  if (isa<arith::ShLIOp, arith::ShRSIOp, arith::ShRUIOp>(op)) {
+    if (b.uge(width))
+      return std::nullopt;
+    unsigned shift = b.getZExtValue();
+    if (isa<arith::ShLIOp>(op))
+      return a.shl(shift).getZExtValue();
+    return (isa<arith::ShRSIOp>(op) ? a.ashr(shift) : a.lshr(shift))
+        .getZExtValue();
+  }
+  if (b.isZero())
+    return std::nullopt;
+  if (isa<arith::DivUIOp>(op))
+    return a.udiv(b).getZExtValue();
+  if (isa<arith::RemUIOp>(op))
+    return a.urem(b).getZExtValue();
+  if (a.isMinSignedValue() && b.isAllOnes())
+    return std::nullopt;
+  if (isa<arith::DivSIOp>(op))
+    return a.sdiv(b).getZExtValue();
+  if (isa<arith::RemSIOp>(op))
+    return a.srem(b).getZExtValue();
+  return std::nullopt;
+}
+
 // Binary operations
 template <typename OpTy>
 class BinaryOpVisitorImpl : public AxisInfoVisitorImpl<OpTy> {
@@ -131,7 +183,7 @@ protected:
   }
   virtual std::optional<int64_t> getConstantValue(OpTy op, const AxisInfo &lhs,
                                                   const AxisInfo &rhs) {
-    return {};
+    return foldIntegerBinary(op, lhs, rhs);
   }
 };
 
@@ -400,17 +452,13 @@ private:
                                           const AxisInfo &rhs) override {
     if (lhs.getConstantValue().has_value() &&
         rhs.getConstantValue().has_value()) {
-      if constexpr (std::is_same_v<OpTy, arith::AddIOp>) {
-        return {lhs.getConstantValue().value() +
-                rhs.getConstantValue().value()};
-      } else if constexpr (std::is_same_v<OpTy, arith::SubIOp>) {
-        return {lhs.getConstantValue().value() -
-                rhs.getConstantValue().value()};
-      } else if constexpr (std::is_same_v<OpTy, triton::AddPtrOp>) {
+      if constexpr (std::is_same_v<OpTy, triton::AddPtrOp>) {
         auto elemSize = std::max<int64_t>(
             1, triton::getPointeeBitWidth(op.getPtr().getType()) / 8);
         auto rhsValue = rhs.getConstantValue().value() * elemSize;
         return {lhs.getConstantValue().value() + rhsValue};
+      } else {
+        return foldIntegerBinary(op, lhs, rhs);
       }
     }
     return {};
@@ -461,7 +509,7 @@ private:
     auto lhsConst = lhs.getConstantValue();
     auto rhsConst = rhs.getConstantValue();
     if (lhsConst.has_value() && rhsConst.has_value())
-      return {lhsConst.value() * rhsConst.value()};
+      return foldIntegerBinary(op, lhs, rhs);
     if ((lhsConst.has_value() && lhsConst.value() == 0) ||
         (rhsConst.has_value() && rhsConst.value() == 0))
       return 0;
@@ -521,6 +569,7 @@ private:
       return lhs.getDivisibility(dim);
     // Case 3: lhs has contiguity of 1 in this dimension and rhs is a power of 2
     if (rhs.getConstantValue().has_value() &&
+        *rhs.getConstantValue() != std::numeric_limits<int64_t>::min() &&
         llvm::isPowerOf2_64(std::abs(rhs.getConstantValue().value())) &&
         lhs.getContiguity(dim) == 1) {
       int64_t absRhs = std::abs(rhs.getConstantValue().value());
@@ -528,14 +577,6 @@ private:
     }
     // otherwise: return 1
     return 1;
-  }
-
-  std::optional<int64_t> getConstantValue(OpTy op, const AxisInfo &lhs,
-                                          const AxisInfo &rhs) override {
-    if (lhs.getConstantValue().has_value() &&
-        rhs.getConstantValue().has_value())
-      return {lhs.getConstantValue().value() / rhs.getConstantValue().value()};
-    return {};
   }
 };
 
@@ -603,7 +644,7 @@ private:
                                           const AxisInfo &rhs) override {
     if (lhs.getConstantValue().has_value() &&
         rhs.getConstantValue().has_value())
-      return {lhs.getConstantValue().value() % rhs.getConstantValue().value()};
+      return foldIntegerBinary(op, lhs, rhs);
     else if (rhs.getConstantValue().has_value() &&
              rhs.getConstantValue().value() == 1)
       return {0};
@@ -1010,20 +1051,15 @@ private:
   int64_t getDivisibility(arith::ShLIOp op, const AxisInfo &lhs,
                           const AxisInfo &rhs, int dim) override {
     auto shift = rhs.getConstantValue().value_or(0);
+    if (shift < 0 || shift >= 63 ||
+        shift >= getElementTypeOrSelf(op.getType()).getIntOrFloatBitWidth())
+      return 1;
     auto lhsDivisibility = lhs.getDivisibility(dim);
     if (lhs.getContiguity(dim) > 1 && shift) {
       // Treat [2^n,2^n+1,...]'s divisibility as 1 instead of 2^n
       lhsDivisibility = 1;
     }
     return multiplyDivisor(lhsDivisibility, 1ll << shift);
-  }
-
-  std::optional<int64_t> getConstantValue(arith::ShLIOp op, const AxisInfo &lhs,
-                                          const AxisInfo &rhs) override {
-    if (lhs.getConstantValue().has_value() &&
-        rhs.getConstantValue().has_value())
-      return {lhs.getConstantValue().value() << rhs.getConstantValue().value()};
-    return {};
   }
 };
 
@@ -1047,20 +1083,15 @@ private:
     if (!rhs.getConstantValue().has_value())
       return 1;
     auto shift = rhs.getConstantValue().value();
+    if (shift < 0 || shift >= 63 ||
+        shift >= getElementTypeOrSelf(op.getType()).getIntOrFloatBitWidth())
+      return 1;
     auto lhsDivisibility = lhs.getDivisibility(dim);
     if (lhs.getContiguity(dim) > 1 && shift) {
       // Treat [2^n,2^n+1,...]'s divisibility as 1 instead of 2^n
       lhsDivisibility = 1;
     }
     return std::max<int64_t>(1, lhsDivisibility / (int64_t(1) << shift));
-  }
-
-  std::optional<int64_t> getConstantValue(OpTy op, const AxisInfo &lhs,
-                                          const AxisInfo &rhs) override {
-    if (lhs.getConstantValue().has_value() &&
-        rhs.getConstantValue().has_value())
-      return {lhs.getConstantValue().value() >> rhs.getConstantValue().value()};
-    return {};
   }
 };
 
@@ -1075,18 +1106,7 @@ public:
     auto lhsInfo = operands[0]->getValue();
     auto rhsInfo = operands[1]->getValue();
     auto rank = lhsInfo.getRank();
-    std::optional<int64_t> constantValue;
-    if (lhsInfo.getConstantValue().has_value() &&
-        rhsInfo.getConstantValue().has_value()) {
-      if constexpr (std::is_same_v<OpTy, arith::MaxSIOp> ||
-                    std::is_same_v<OpTy, arith::MaxUIOp>) {
-        constantValue = {std::max(lhsInfo.getConstantValue().value(),
-                                  rhsInfo.getConstantValue().value())};
-      } else if constexpr (std::is_same_v<OpTy, arith::MinSIOp> ||
-                           std::is_same_v<OpTy, arith::MinUIOp>) {
-        constantValue = {std::min(lhsInfo.getConstantValue().value(),
-                                  rhsInfo.getConstantValue().value())};
-      }
+    if (auto constantValue = foldIntegerBinary(op, lhsInfo, rhsInfo)) {
       auto resTy = dyn_cast<RankedTensorType>(op.getType());
       assert(resTy || rank == 1);
       AxisInfo::DimVectorT constancy =
