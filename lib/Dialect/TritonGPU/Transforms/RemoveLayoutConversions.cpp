@@ -1662,8 +1662,13 @@ void hoistConvert(ModuleOp module) {
 
 class ReduceStoreLayoutPlan {
 public:
-  explicit ReduceStoreLayoutPlan(triton::StoreOp store)
-      : store(store), loop(dyn_cast<scf::ForOp>(store->getParentOp())) {}
+  // Loop replacement moves the original body, so the block argument
+  // identifies the recurrence even when the scf.for operation changes.
+  using ShadowCache = DenseMap<std::pair<Value, Attribute>, BlockArgument>;
+
+  ReduceStoreLayoutPlan(triton::StoreOp store, ShadowCache &shadows)
+      : store(store), loop(dyn_cast<scf::ForOp>(store->getParentOp())),
+        shadows(shadows) {}
 
   LogicalResult plan(Attribute encoding) {
     // Rewriting the store and its dependencies can introduce new operations
@@ -1690,10 +1695,9 @@ public:
 
   void apply(Value reduced) {
     OpBuilder builder(store);
-    IRMapping shadow;
     if (!carried.empty()) {
       builder.setInsertionPoint(loop);
-      IRMapping init = materialize(initGraph, {}, builder);
+      IRMapping init = materialize(initGraph, builder);
       SmallVector<Value> initArgs;
       for (const auto &entry : carried)
         initArgs.push_back(init.lookupOrDefault(
@@ -1704,11 +1708,12 @@ public:
       // Keep the original recurrence for users that still need its layout.
       auto newLoop = replaceForOpWithNewSignature(builder, loop, initArgs);
       for (auto [entry, arg] : llvm::zip(
-               carried, newLoop.getRegionIterArgs().drop_front(originalArgs)))
-        shadow.map(entry.first, arg);
+               carried, newLoop.getRegionIterArgs().drop_front(originalArgs))) {
+        shadows.try_emplace(entry, arg);
+      }
       auto yield = cast<scf::YieldOp>(newLoop.getBody()->getTerminator());
       builder.setInsertionPoint(yield);
-      IRMapping next = materialize(yieldGraph, shadow, builder);
+      IRMapping next = materialize(yieldGraph, builder);
       auto operands = llvm::to_vector(yield.getOperands());
       for (const auto &entry : carried)
         operands.push_back(next.lookupOrDefault(
@@ -1718,7 +1723,7 @@ public:
       loop.erase();
     }
     builder.setInsertionPoint(store);
-    IRMapping values = materialize(storeGraph, shadow, builder);
+    IRMapping values = materialize(storeGraph, builder);
     store.getPtrMutable().assign(values.lookupOrDefault(store.getPtr()));
     if (store.getMask())
       store.getMaskMutable().assign(values.lookupOrDefault(store.getMask()));
@@ -1762,12 +1767,14 @@ private:
       if (!loop || arg.getOwner() != loop.getBody() ||
           arg.getArgNumber() < loop.getNumInductionVars())
         return failure();
+      graph.carriedArgs.push_back(arg);
+      if (shadows.count({arg, encoding}))
+        return success();
       auto [entry, added] = carriedEncodings.try_emplace(arg, encoding);
       if (!added && entry->second != encoding)
         return failure();
       if (added)
         carried.emplace_back(arg, encoding);
-      graph.carriedArgs.push_back(arg);
       return success();
     }
 
@@ -1808,11 +1815,10 @@ private:
     return success();
   }
 
-  static IRMapping materialize(const Graph &graph, const IRMapping &shadow,
-                               OpBuilder &builder) {
+  IRMapping materialize(const Graph &graph, OpBuilder &builder) const {
     IRMapping mapping;
     for (BlockArgument arg : graph.carriedArgs)
-      mapping.map(arg, shadow.lookup(arg));
+      mapping.map(arg, shadows.lookup({arg, graph.encodings.lookup(arg)}));
     for (Value value : graph.order) {
       Operation *op = value.getDefiningOp();
       auto newType = cast<RankedTensorType>(value.getType())
@@ -1836,6 +1842,7 @@ private:
   triton::StoreOp store;
   scf::ForOp loop;
   DominanceInfo dominance;
+  ShadowCache &shadows;
   Graph storeGraph, initGraph, yieldGraph;
   DenseMap<Value, Attribute> carriedEncodings;
   SmallVector<std::pair<BlockArgument, Attribute>> carried;
@@ -1866,6 +1873,7 @@ static bool derivesFromReduce(Value value) {
 // store lowering handles slice replication via its redundant-thread predicate.
 void mergeReduceStoreConversions(ModuleOp module) {
   module.walk([&](FuncOp funcOp) {
+    ReduceStoreLayoutPlan::ShadowCache shadows;
     SmallVector<triton::StoreOp> stores;
     funcOp.walk([&](triton::StoreOp s) { stores.push_back(s); });
     for (triton::StoreOp store : stores) {
@@ -1883,7 +1891,7 @@ void mergeReduceStoreConversions(ModuleOp module) {
         continue;
       if (!derivesFromReduce(cvt.getSrc()))
         continue;
-      ReduceStoreLayoutPlan rewrite(store);
+      ReduceStoreLayoutPlan rewrite(store, shadows);
       if (succeeded(rewrite.plan(sliceEnc)))
         rewrite.apply(cvt.getSrc());
     }
