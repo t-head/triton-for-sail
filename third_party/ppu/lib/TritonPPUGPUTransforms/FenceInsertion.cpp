@@ -86,19 +86,21 @@ bool isKnownNoGenericSharedWrite(Operation *op) {
 }
 
 bool mayWriteSharedMemory(Operation *op) {
-  return op->walk([](Operation *nested) {
-    if (nested->getNumRegions() == 0) {
-      if (!isKnownNoGenericSharedWrite(nested))
-        return WalkResult::interrupt();
-      return WalkResult::advance();
-    }
-    if (!nested->hasTrait<OpTrait::HasRecursiveMemoryEffects>() &&
-        !isMemoryEffectFree(nested) &&
-        !isa<ttg::WarpSpecializeOp, ttg::WarpSpecializePartitionsOp,
-             ttg::MaskOp>(nested))
-      return WalkResult::interrupt();
-    return WalkResult::advance();
-  }).wasInterrupted();
+  return op
+      ->walk([](Operation *nested) {
+        if (nested->getNumRegions() == 0) {
+          if (!isKnownNoGenericSharedWrite(nested))
+            return WalkResult::interrupt();
+          return WalkResult::advance();
+        }
+        if (!nested->hasTrait<OpTrait::HasRecursiveMemoryEffects>() &&
+            !isMemoryEffectFree(nested) &&
+            !isa<ttg::WarpSpecializeOp, ttg::WarpSpecializePartitionsOp,
+                 ttg::MaskOp>(nested))
+          return WalkResult::interrupt();
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
 }
 
 FenceAsyncSharedOp findCoveringFence(Operation *anchorOp,
@@ -256,9 +258,8 @@ public:
       // fence point out of those loops.
       Operation *anchorOp = dotOp;
       while (auto loopOp = anchorOp->getParentOfType<LoopLikeOpInterface>()) {
-        if (llvm::any_of(copyOps, [&](Operation *op) {
-              return loopOp->isAncestor(op);
-            }))
+        if (llvm::any_of(copyOps,
+                         [&](Operation *op) { return loopOp->isAncestor(op); }))
           break;
         if (hasOpaqueOrigin && mayWriteSharedMemory(loopOp))
           break;
@@ -396,9 +397,8 @@ private:
     // A CFG join can have different operands and more arguments.
     if (auto wsOp = dyn_cast<ttg::WarpSpecializePartitionsOp>(argOwner);
         wsOp && arg.getOwner()->isEntryBlock()) {
-      findCopyRegToSharedOps(wsOp.getExplicitCaptures()[argNum],
-                             visitedOrigins, visitedWrites, result,
-                             hasOpaqueOrigin);
+      findCopyRegToSharedOps(wsOp.getExplicitCaptures()[argNum], visitedOrigins,
+                             visitedWrites, result, hasOpaqueOrigin);
       collectMemDescWrites(operand, visitedWrites, result, hasOpaqueOrigin);
       return;
     }
