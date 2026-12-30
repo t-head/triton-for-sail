@@ -1666,6 +1666,13 @@ public:
       : store(store), loop(dyn_cast<scf::ForOp>(store->getParentOp())) {}
 
   LogicalResult plan(Attribute encoding) {
+    // Rewriting the store and its dependencies can introduce new operations
+    // and loop results without corresponding warp-specialization partitions.
+    if (loop && (loop->hasAttr(kPartitionAttrName) ||
+                 loop->hasAttr(kPartitionOutputsAttrName) ||
+                 loop->hasAttr(kPartitionStagesAttrName) ||
+                 loop->hasAttr(kWarpSpecializeTagAttrName)))
+      return failure();
     if (failed(planValue(store.getPtr(), encoding, store, storeGraph)) ||
         (store.getMask() &&
          failed(planValue(store.getMask(), encoding, store, storeGraph))))
