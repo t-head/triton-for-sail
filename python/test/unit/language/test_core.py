@@ -7597,8 +7597,8 @@ def maxnreg_noinline2(X):
 
 @pytest.mark.interpreter
 def test_maxnreg(device):
-    if not is_cuda():
-        pytest.skip('maxnreg only works on CUDA')
+    if not (is_cuda() or is_ppu()):
+        pytest.skip('maxnreg only works on CUDA or PPU')
 
     # triton kernel
     @triton.jit
@@ -7611,14 +7611,19 @@ def test_maxnreg(device):
     k = kernel[(1, )](X, maxnreg=42)
 
     if not is_interpreter():
-        # Ensure that .maxnreg is set on the kernel function (marked with .entry)
-        # and not on either of the noinline functions (marked with .func).
-        try:
-            assert re.search(r'\.visible \.entry [^{;]*\.maxnreg 42', k.asm["ptx"])
-            assert not re.search(r'\.visible \.func [^{;]*\.maxnreg', k.asm["ptx"])
-        except AssertionError:
-            print("Failing ptx:\n", k.asm["ptx"])
-            raise
+        if is_ppu():
+            assert re.search(r'!\d+ = !\{ptr @kernel, !"maxnreg", i32 42\}', k.asm["llir"])
+            assert k.asm["llir"].count('!"maxnreg"') == 1
+            assert k.asm["llir"].count('"ppu-maxnreg"="42"') == 1
+        else:
+            # Ensure that .maxnreg is set on the kernel function (marked with .entry)
+            # and not on either of the noinline functions (marked with .func).
+            try:
+                assert re.search(r'\.visible \.entry [^{;]*\.maxnreg 42', k.asm["ptx"])
+                assert not re.search(r'\.visible \.func [^{;]*\.maxnreg', k.asm["ptx"])
+            except AssertionError:
+                print("Failing ptx:\n", k.asm["ptx"])
+                raise
 
 
 @pytest.mark.interpreter

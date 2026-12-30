@@ -468,6 +468,9 @@ class PPUBackend(BaseBackend):
             if not k.is_declaration() and k.is_external_linkage():
                 ppu.set_reqntid(k)
                 ppu.set_smemsize(k, shared_size)
+                if options.maxnreg is not None:
+                    k.set_nvvm_maxnreg(options.maxnreg)
+                    k.add_fn_attr("ppu-maxnreg", str(options.maxnreg))
                 if options.ppu_hint == "fwd":
                     ppu.set_attn_fwd(k)
                 elif options.ppu_hint == "bwd":
