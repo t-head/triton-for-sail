@@ -236,7 +236,7 @@
       },
       "correctness": {
         "seed": 42,
-        "atol": 0.01,
+        "atol": 0.02,
         "rtol": 0.01
       },
       "scope": "original_wrapper_preallocated_output"

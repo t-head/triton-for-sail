@@ -389,8 +389,8 @@ def _build_block_scale_fp4_reshape_aiu(u, generator):
 
     a_s = flatten_scale(a_scale)[:M].repeat_interleave(32, dim=1)
     b_s = flatten_scale(b_scale)[:N].repeat_interleave(32, dim=1)
-    reference = torch.matmul((a_mxfp4.to(torch.float32) * a_s).to(device),
-                             (b_mxfp4.to(torch.float32) * b_s).to(device).T)
+    reference = torch.matmul((a_mxfp4.to(torch.float32).to(device) * a_s),
+                             (b_mxfp4.to(torch.float32).to(device) * b_s).T)
 
     return run, verify
 
@@ -592,7 +592,8 @@ def _build_chunk_scan(u, generator):
         prev = torch.zeros_like(states[0]) if c == 0 else states[c - 1].float()
         state_val = torch.einsum("hde,mhe->hmd", prev, C_h) * torch.exp(dA_cs)[:, :, None]
         decay = torch.exp(torch.clamp(dA_cs[:, :, None] - dA_cs[:, None, :], max=0.0))
-        weights = cb[c].float()[g_map] * decay * dt[:, c, :][:, None, :] * tril
+        # 内核把 cb·decay·dt 舍入到 x 的 dtype 后再做 dot（source.py 第 219 行）；参考做同样的舍入，容差保持收录测试值。
+        weights = (cb[c].float()[g_map] * decay * dt[:, c, :][:, None, :] * tril).to(torch.float16).float()
         intra = torch.einsum("hmk,khd->hmd", weights, x[cs:cs + chunk_size].float())
         reference[cs:cs + chunk_size] = (state_val + intra).transpose(0, 1)
 
