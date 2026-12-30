@@ -1148,6 +1148,8 @@ LogicalResult lowerPPUVectorized8BitStore(
   if (cvt.getNumOutDims() != 1 || *cvt.getOutDimNames().begin() != kOffset)
     return failure();
 
+  if (static_cast<int32_t>(inVals.size()) != cvt.getInDimSize(kReg))
+    return failure();
   SmallVector<Value> vals(inVals.begin(), inVals.end());
   if (auto rmBcast = actionRemoveBroadcastedRegs(cvt); !rmBcast.isIdentity()) {
     cvt = rmBcast.apply(cvt);

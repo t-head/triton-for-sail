@@ -12,20 +12,42 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   // CHECK-LABEL: llvm.func @ppu0017_mma_v4_local_alloc_64x16_f8e4m3_swizzle64
   // CHECK-NOT: llvm.store {{.*}} : i8, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : vector<1xi8>, !llvm.ptr<3>
-  // CHECK-DAG: %[[C4:.*]] = llvm.mlir.constant(4 : i32) : i32
-  // CHECK-DAG: %[[C8:.*]] = llvm.mlir.constant(8 : i32) : i32
-  // CHECK-DAG: %[[C31:.*]] = llvm.mlir.constant(31 : i32) : i32
-  // CHECK-DAG: %[[MASK:.*]] = llvm.mlir.constant(-1 : i32) : i32
-  // CHECK: ppu.prmt.b32
-  // CHECK: nvvm.shfl.sync bfly %[[MASK]], {{.*}}, %[[C4]], %[[C31]] : i32 -> i32
-  // CHECK: ppu.prmt.b32
-  // CHECK: ppu.prmt.b32
-  // CHECK: ppu.prmt.b32
-  // CHECK: nvvm.shfl.sync bfly %[[MASK]], {{.*}}, %[[C8]], %[[C31]] : i32 -> i32
-  // CHECK: ppu.prmt.b32
-  // CHECK: llvm.store {{.*}} {alignment = 4 : i64} : i32, !llvm.ptr<3>
-  // CHECK: ppu.prmt.b32
-  // CHECK: llvm.store {{.*}} {alignment = 4 : i64} : i32, !llvm.ptr<3>
+  // Lock down pA/pB predicates, all 11 ship-paired prmt selector constants,
+  // llvm.select polarity, and SSA wiring through shfl.sync.bfly -> i32 stores:
+  // CHECK-DAG: %[[S_UNPB1_T:.*]] = llvm.mlir.constant(12918 : i32) : i32
+  // CHECK-DAG: %[[S_UNPB1_F:.*]] = llvm.mlir.constant(30224 : i32) : i32
+  // CHECK-DAG: %[[S_UNPB0_T:.*]] = llvm.mlir.constant(12884 : i32) : i32
+  // CHECK-DAG: %[[S_SHIPB_T:.*]] = llvm.mlir.constant(21520 : i32) : i32
+  // CHECK-DAG: %[[S_SHIPB_F:.*]] = llvm.mlir.constant(30258 : i32) : i32
+  // CHECK-DAG: %[[S_UNPA1_T:.*]] = llvm.mlir.constant(14102 : i32) : i32
+  // CHECK-DAG: %[[S_UNPA1_F:.*]] = llvm.mlir.constant(29280 : i32) : i32
+  // CHECK-DAG: %[[S_UNPA0_T:.*]] = llvm.mlir.constant(13588 : i32) : i32
+  // CHECK-DAG: %[[S_UNPA0_F:.*]] = llvm.mlir.constant(21056 : i32) : i32
+  // CHECK-DAG: %[[S_SHIPA_T:.*]] = llvm.mlir.constant(25632 : i32) : i32
+  // CHECK-DAG: %[[S_SHIPA_F:.*]] = llvm.mlir.constant(30001 : i32) : i32
+  // CHECK-DAG: %[[MASKB:.*]] = llvm.mlir.constant(8 : i32) : i32
+  // CHECK-DAG: %[[MASKA:.*]] = llvm.mlir.constant(4 : i32) : i32
+  // CHECK-DAG: %[[ZERO:.*]] = llvm.mlir.constant(0 : i32) : i32
+  // CHECK: %[[ANDA:.*]] = llvm.and {{.*}}, %[[MASKA]] : i32
+  // CHECK: %[[PA:.*]] = llvm.icmp "ne" %[[ANDA]], %[[ZERO]] : i32
+  // CHECK: %[[ANDB:.*]] = llvm.and {{.*}}, %[[MASKB]] : i32
+  // CHECK: %[[PB:.*]] = llvm.icmp "ne" %[[ANDB]], %[[ZERO]] : i32
+  // CHECK: %[[SEL_SHIPA:.*]] = llvm.select %[[PA]], %[[S_SHIPA_T]], %[[S_SHIPA_F]] : i1, i32
+  // CHECK: %[[SEL_UNPA0:.*]] = llvm.select %[[PA]], %[[S_UNPA0_T]], %[[S_UNPA0_F]] : i1, i32
+  // CHECK: %[[SEL_UNPA1:.*]] = llvm.select %[[PA]], %[[S_UNPA1_T]], %[[S_UNPA1_F]] : i1, i32
+  // CHECK: %[[SEL_SHIPB:.*]] = llvm.select %[[PB]], %[[S_SHIPB_T]], %[[S_SHIPB_F]] : i1, i32
+  // CHECK: %[[SEL_UNPB0:.*]] = llvm.select %[[PB]], %[[S_UNPB0_T]], %[[S_SHIPB_T]] : i1, i32
+  // CHECK: %[[SEL_UNPB1:.*]] = llvm.select %[[PB]], %[[S_UNPB1_T]], %[[S_UNPB1_F]] : i1, i32
+  // CHECK: %[[SHIPA:.*]] = llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" {{.*}}, %[[SEL_SHIPA]]
+  // CHECK: %[[RECVA:.*]] = nvvm.shfl.sync  bfly {{.*}}, %[[SHIPA]], %[[MASKA]], {{.*}} : i32 -> i32
+  // CHECK: %[[W0:.*]] = llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" {{.*}}, %[[RECVA]], %[[SEL_UNPA0]]
+  // CHECK: %[[W1:.*]] = llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" {{.*}}, %[[RECVA]], %[[SEL_UNPA1]]
+  // CHECK: %[[SHIPB:.*]] = llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" %[[W0]], %[[W1]], %[[SEL_SHIPB]]
+  // CHECK: %[[RECVB:.*]] = nvvm.shfl.sync  bfly {{.*}}, %[[SHIPB]], %[[MASKB]], {{.*}} : i32 -> i32
+  // CHECK: %[[OUT0:.*]] = llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" %[[W0]], %[[RECVB]], %[[SEL_UNPB0]]
+  // CHECK: llvm.store %[[OUT0]], {{.*}} {alignment = 4 : i64} : i32, !llvm.ptr<3>
+  // CHECK: %[[OUT1:.*]] = llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" %[[W1]], %[[RECVB]], %[[SEL_UNPB1]]
+  // CHECK: llvm.store %[[OUT1]], {{.*}} {alignment = 4 : i64} : i32, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : i8, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : vector<1xi8>, !llvm.ptr<3>
   tt.func @ppu0017_mma_v4_local_alloc_64x16_f8e4m3_swizzle64(
@@ -151,6 +173,7 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   // CHECK-DAG: %[[C8:.*]] = llvm.mlir.constant(8 : i32) : i32
   // CHECK-DAG: %[[C64:.*]] = llvm.mlir.constant(64 : i32) : i32
   // CHECK: llvm.add {{.*}}, %[[C64]] : i32
+  // CHECK: llvm.xor {{.*}} : i32
   // CHECK: nvvm.shfl.sync bfly {{.*}}, %[[C4]],
   // CHECK: nvvm.shfl.sync bfly {{.*}}, %[[C8]],
   // CHECK: llvm.store {{.*}} {alignment = 4 : i64} : i32, !llvm.ptr<3>
@@ -179,13 +202,24 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   // CHECK-LABEL: llvm.func @ppu0017_mma_v3n8_local_alloc_64x8_single_quad
   // CHECK-NOT: llvm.store {{.*}} : i8, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : vector<1xi8>, !llvm.ptr<3>
-  // CHECK-DAG: %[[C4:.*]] = llvm.mlir.constant(4 : i32) : i32
-  // CHECK-DAG: %[[C8:.*]] = llvm.mlir.constant(8 : i32) : i32
-  // CHECK: nvvm.shfl.sync bfly {{.*}}, %[[C4]],
-  // CHECK: ppu.prmt.b32
-  // CHECK: nvvm.shfl.sync bfly {{.*}}, %[[C8]],
-  // CHECK: ppu.prmt.b32
-  // CHECK: llvm.store {{.*}} {alignment = 4 : i64} : i32, !llvm.ptr<3>
+  // CHECK-DAG: %[[SB_T:.*]] = llvm.mlir.constant(12918 : i32) : i32
+  // CHECK-DAG: %[[SB_F:.*]] = llvm.mlir.constant(21520 : i32) : i32
+  // CHECK-DAG: %[[SA_T:.*]] = llvm.mlir.constant(14101 : i32) : i32
+  // CHECK-DAG: %[[SA_F:.*]] = llvm.mlir.constant(25152 : i32) : i32
+  // CHECK-DAG: %[[MASKB:.*]] = llvm.mlir.constant(8 : i32) : i32
+  // CHECK-DAG: %[[MASKA:.*]] = llvm.mlir.constant(4 : i32) : i32
+  // CHECK-DAG: %[[ZERO:.*]] = llvm.mlir.constant(0 : i32) : i32
+  // CHECK: %[[ANDA:.*]] = llvm.and {{.*}}, %[[MASKA]] : i32
+  // CHECK: %[[PA:.*]] = llvm.icmp "ne" %[[ANDA]], %[[ZERO]] : i32
+  // CHECK: %[[ANDB:.*]] = llvm.and {{.*}}, %[[MASKB]] : i32
+  // CHECK: %[[PB:.*]] = llvm.icmp "ne" %[[ANDB]], %[[ZERO]] : i32
+  // CHECK: %[[SELA:.*]] = llvm.select %[[PA]], %[[SA_T]], %[[SA_F]] : i1, i32
+  // CHECK: %[[RA:.*]] = nvvm.shfl.sync  bfly {{.*}}, %[[MASKA]], {{.*}} : i32 -> i32
+  // CHECK: %[[W:.*]] = llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" {{.*}}, %[[RA]], %[[SELA]]
+  // CHECK: %[[SELB:.*]] = llvm.select %[[PB]], %[[SB_T]], %[[SB_F]] : i1, i32
+  // CHECK: %[[RB:.*]] = nvvm.shfl.sync  bfly {{.*}}, %[[W]], %[[MASKB]], {{.*}} : i32 -> i32
+  // CHECK: %[[OUT:.*]] = llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" %[[W]], %[[RB]], %[[SELB]]
+  // CHECK: llvm.store %[[OUT]], {{.*}} {alignment = 4 : i64} : i32, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : i32, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : i8, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : vector<1xi8>, !llvm.ptr<3>
@@ -210,13 +244,19 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   // CHECK-NOT: llvm.store {{.*}} : i8, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : vector<1xi8>, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : i32, !llvm.ptr<3>
-  // CHECK-DAG: %[[C4:.*]] = llvm.mlir.constant(4 : i32) : i32
-  // CHECK: nvvm.shfl.sync bfly {{.*}}, %[[C4]],
-  // CHECK: ppu.prmt.b32
+  // CHECK-DAG: %[[SA_T:.*]] = llvm.mlir.constant(14101 : i32) : i32
+  // CHECK-DAG: %[[SA_F:.*]] = llvm.mlir.constant(25152 : i32) : i32
+  // CHECK-DAG: %[[MASKA:.*]] = llvm.mlir.constant(4 : i32) : i32
+  // CHECK-DAG: %[[ZERO:.*]] = llvm.mlir.constant(0 : i32) : i32
+  // CHECK: %[[ANDA:.*]] = llvm.and {{.*}}, %[[MASKA]] : i32
+  // CHECK: %[[PA:.*]] = llvm.icmp "ne" %[[ANDA]], %[[ZERO]] : i32
+  // CHECK: %[[SELA:.*]] = llvm.select %[[PA]], %[[SA_T]], %[[SA_F]] : i1, i32
+  // CHECK: %[[R0:.*]] = nvvm.shfl.sync  bfly {{.*}}, %[[MASKA]], {{.*}} : i32 -> i32
+  // CHECK: llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" {{.*}}, %[[R0]], %[[SELA]]
   // CHECK: llvm.store {{.*}} {alignment = 2 : i64} : i16, !llvm.ptr<3>
   // CHECK: llvm.store {{.*}} {alignment = 2 : i64} : i16, !llvm.ptr<3>
-  // CHECK: nvvm.shfl.sync bfly {{.*}}, %[[C4]],
-  // CHECK: ppu.prmt.b32
+  // CHECK: %[[R1:.*]] = nvvm.shfl.sync  bfly {{.*}}, %[[MASKA]], {{.*}} : i32 -> i32
+  // CHECK: llvm.inline_asm {{.*}} "ppu.prmt.b32 {{.*}}" {{.*}}, %[[R1]], %[[SELA]]
   // CHECK: llvm.store {{.*}} {alignment = 2 : i64} : i16, !llvm.ptr<3>
   // CHECK: llvm.store {{.*}} {alignment = 2 : i64} : i16, !llvm.ptr<3>
   // CHECK-NOT: llvm.store {{.*}} : i8, !llvm.ptr<3>
