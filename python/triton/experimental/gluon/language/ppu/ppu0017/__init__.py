@@ -252,8 +252,9 @@ def warpgroup_mma_scaled(a, b, acc, a_scale, b_scale, a_type, b_type, *, use_acc
     b_scale = _unwrap_if_constexpr(b_scale)
     acc_ty = acc.type.tensor_type if isinstance(acc, warpgroup_mma_accumulator) else acc.type
     mma = acc_ty.layout
-    _check(isinstance(mma, PPUMMADistributedLayout) and mma.version == [4, 0],
-           lambda: f"warpgroup_mma_scaled requires acc with PPUMMADistributedLayout version [4, 0], got {mma}")
+    _check(
+        isinstance(mma, PPUMMADistributedLayout) and mma.version == [4, 0],
+        lambda: f"warpgroup_mma_scaled requires acc with PPUMMADistributedLayout version [4, 0], got {mma}")
     a_scale = _semantic.convert_layout(a_scale, _ops._wgmma_dot_scaled_scale_layout(mma, 0, list(a_scale.shape)))
     b_scale = _semantic.convert_layout(b_scale, _ops._wgmma_dot_scaled_scale_layout(mma, 1, list(b_scale.shape)))
 

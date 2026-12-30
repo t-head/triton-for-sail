@@ -2538,7 +2538,8 @@ def test_memdesc_subslice(M, N, M_tile_size, N_tile_size, shared_layout_cfg, dev
     torch.testing.assert_close(out, out_ref, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not (is_hopper_or_newer() or is_ppu_0017_or_newer()), reason="num_ctas > 1 requires NVIDIA SM90+ (Hopper)")
+@pytest.mark.skipif(not (is_hopper_or_newer() or is_ppu_0017_or_newer()),
+                    reason="num_ctas > 1 requires NVIDIA SM90+ (Hopper)")
 def test_memdesc_subslice_two_cta_broadcasted_cga(device):
     ALLOC = 512
     SLICE = 256

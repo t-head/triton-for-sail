@@ -7,14 +7,12 @@ __all__ = ["barrier"]
 
 def arrive(relaxed: bool = False):
     """Not supported on PPU: no lowering for cluster_arrive yet."""
-    raise NotImplementedError(
-        "cluster.arrive is not supported on PPU yet.")
+    raise NotImplementedError("cluster.arrive is not supported on PPU yet.")
 
 
 def wait():
     """Not supported on PPU: no lowering for cluster_wait yet."""
-    raise NotImplementedError(
-        "cluster.wait is not supported on PPU yet.")
+    raise NotImplementedError("cluster.wait is not supported on PPU yet.")
 
 
 @builtin

@@ -21,6 +21,7 @@ from triton._utils import is_ppu_device
 from triton.tools.triton_to_gluon_translator.common_helpers import *  # noqa: F401,F403
 from triton.tools.triton_to_gluon_translator.common_helpers import (
     default_blocked_layout,
+    get_num_threads_per_warp,
     tl_dot_decomposed_block_scales_impl,
 )
 from triton.tools.triton_to_gluon_translator.hopper_helpers import (

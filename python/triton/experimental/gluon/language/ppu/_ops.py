@@ -75,15 +75,18 @@ def _dot_scaled_scale_layout_v2(mma, operand_index, operand_shape, scale_shape, 
 
     return DistributedLinearLayout(reg_bases, lane_bases, warp_bases, [], scale_shape)
 
+
 def _dot_scaled_scale_layout_v3(mma, operand_index, scale_shape):
     """ Scale layout for PPU0017 MMA v3 """
     return get_ppu_v17_dot_scaled_scale_layout(operand_index, list(scale_shape), list(mma.warps_per_cta),
                                                [list(basis) for basis in mma.cga_layout])
 
+
 def _wgmma_dot_scaled_scale_layout(mma, operand_index, scale_shape):
     """ Scale layout for PPU0017 WGMMA (MMA v4) block-scaled dot """
     return get_ppu_v17_wgmma_dot_scaled_scale_layout(operand_index, list(scale_shape), list(mma.warps_per_cta),
                                                      [list(basis) for basis in mma.cga_layout], list(mma.instr_shape))
+
 
 def _mma_scaled(a, a_scale, a_type, b, b_scale, b_type, acc, semantic):
     """ Shared warp-level block-scaled MMA for PPU0015 (MMA v2) and PPU0017 (MMA v3) """
@@ -91,8 +94,9 @@ def _mma_scaled(a, a_scale, a_type, b, b_scale, b_type, acc, semantic):
     _check(acc.dtype == ttgl.float32, lambda: f"Expected fp32 acc, got {acc.dtype}")
 
     mma = acc.type.layout
-    _check(isinstance(mma, PPUMMADistributedLayout) and mma.version in ([2, 0], [3, 0]),
-           lambda: f"Expected acc layout to be a PPUMMADistributedLayout with version [2, 0] or [3, 0], got {mma}")
+    _check(
+        isinstance(mma, PPUMMADistributedLayout) and mma.version in ([2, 0], [3, 0]),
+        lambda: f"Expected acc layout to be a PPUMMADistributedLayout with version [2, 0] or [3, 0], got {mma}")
     _check(mma.instr_shape == [16, 16],
            lambda: f"PPU warp-level scaled MMA requires instr_shape [16, 16], got {mma.instr_shape}")
     version = mma.version[0]

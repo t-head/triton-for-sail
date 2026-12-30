@@ -1120,13 +1120,12 @@ void init_gluon_ir(py::module_ &m) {
            [](GluonOpBuilder &self, bool bCluster) {
              self.create<ttpg::FenceAsyncSharedOp>(bCluster);
            })
-      .def(
-          "create_ppu_async_tma_copy_global_to_local",
-          [](GluonOpBuilder &self, Value descPtr, std::vector<Value> &coord,
-             Value barrier, Value result, Value pred) {
-            self.create<ttpg::AsyncTMACopyGlobalToLocalOp>(
-                descPtr, coord, barrier, result, pred);
-          })
+      .def("create_ppu_async_tma_copy_global_to_local",
+           [](GluonOpBuilder &self, Value descPtr, std::vector<Value> &coord,
+              Value barrier, Value result, Value pred) {
+             self.create<ttpg::AsyncTMACopyGlobalToLocalOp>(
+                 descPtr, coord, barrier, result, pred);
+           })
       .def("create_ppu_async_tma_copy_local_to_global",
            [](GluonOpBuilder &self, Value descPtr, std::vector<Value> &coord,
               Value src) {
@@ -1142,13 +1141,12 @@ void init_gluon_ir(py::module_ &m) {
            [](GluonOpBuilder &self, int pendings, bool readOnly) {
              self.create<ttpg::TMAStoreWaitOp>(pendings, readOnly);
            })
-      .def(
-          "create_ppu_async_tma_gather",
-          [](GluonOpBuilder &self, Value descPtr, Value xOffsets, Value yOffset,
-             Value barrier, Value result, Value pred) {
-            self.create<ttpg::AsyncTMAGatherOp>(
-                descPtr, xOffsets, yOffset, barrier, result, pred);
-          })
+      .def("create_ppu_async_tma_gather",
+           [](GluonOpBuilder &self, Value descPtr, Value xOffsets,
+              Value yOffset, Value barrier, Value result, Value pred) {
+             self.create<ttpg::AsyncTMAGatherOp>(descPtr, xOffsets, yOffset,
+                                                 barrier, result, pred);
+           })
       .def("create_ppu_async_tma_scatter",
            [](GluonOpBuilder &self, Value descPtr, Value xOffsets,
               Value yOffset, Value src) {
@@ -1742,7 +1740,7 @@ void init_gluon_ir(py::module_ &m) {
           auto rank = shape.size();
           auto cgaLayout = buildCgaLayoutAttr(&ctx, cgaBases, rank);
           auto ll = ttg::getPPUv17DotScaledScaleLayout(&ctx, shape, opIdx,
-                                                      warpsPerCTA, cgaLayout);
+                                                       warpsPerCTA, cgaLayout);
           auto attr = ttg::LinearEncodingAttr::get(&ctx, std::move(ll));
           return layoutToGluon(attr);
         });

@@ -225,8 +225,8 @@ def async_gather(tensor_desc, x_offsets, y_offset, barrier, result, pred=True, _
 
     pred = _semantic.to_tensor(pred)
     y_offset = _semantic.to_tensor(y_offset)
-    _semantic.builder.create_ppu_async_tma_gather(tensor_desc.handle, x_offsets.handle, y_offset.handle,
-                                                  barrier.handle, result.handle, pred.handle)
+    _semantic.builder.create_ppu_async_tma_gather(tensor_desc.handle, x_offsets.handle, y_offset.handle, barrier.handle,
+                                                  result.handle, pred.handle)
 
 
 def _emit_scatter_nonnegative_check(x_offsets, y_offset, _semantic=None):
@@ -256,8 +256,7 @@ def async_scatter(tensor_desc, x_offsets, y_offset, src, _semantic=None):
         _emit_scatter_nonnegative_check(x_offsets, y_offset, _semantic=_semantic)
 
     y_offset = _semantic.to_tensor(y_offset)
-    _semantic.builder.create_ppu_async_tma_scatter(tensor_desc.handle, x_offsets.handle, y_offset.handle,
-                                                   src.handle)
+    _semantic.builder.create_ppu_async_tma_scatter(tensor_desc.handle, x_offsets.handle, y_offset.handle, src.handle)
 
 
 def _async_atomic_shared_to_global(kind, tensor_desc, coord, src, fn_name: str, _semantic=None):
