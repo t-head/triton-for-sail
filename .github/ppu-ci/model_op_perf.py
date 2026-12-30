@@ -877,6 +877,7 @@ def execute(args):
             identity_path = side_root / "identity.json"
             write_json(identity_path, identity)
             contexts[side] = (side_root, python, env, identity_path)
+        failed = []
         for round_index, sides in enumerate(ORDER, 1):
             for side in sides:
                 for instance in INSTANCES:
@@ -901,9 +902,16 @@ def execute(args):
                         ], side_root, env, log, 300, deadline)
                         require_succeeded(rc, log, "measurement_failed")
                         status = "succeeded"
+                    except Rejected:
+                        # push 调试路径跑完全部进程再失败，一次冒烟暴露所有实例的问题；正式路径首个失败即停。
+                        if request["event_name"] != "push":
+                            raise
+                        failed.append(stem)
                     finally:
                         finish_process(results, remote, completion, instance, side, round_index, status)
-                    require(status == "succeeded", "measurement_failed")
+        if failed:
+            print("model-op-perf: measurement_failed processes: " + ", ".join(failed), file=sys.stderr)
+            raise Rejected("measurement_failed")
         completion["status"] = "succeeded"
     except (Rejected, OSError, ValueError, KeyError, tarfile.TarError) as exc:
         completion["error"] = str(exc) if isinstance(exc, Rejected) else "execution_io_or_protocol_failed"
