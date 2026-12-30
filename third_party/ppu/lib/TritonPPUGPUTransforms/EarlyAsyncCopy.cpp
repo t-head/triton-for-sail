@@ -80,38 +80,74 @@ static void traceMemDescRoots(Value val, SmallPtrSetImpl<Value> &roots,
         enqueue(sel.getFalseValue());
       } else if (auto ifOp = dyn_cast<scf::IfOp>(def)) {
         unsigned idx = cast<OpResult>(cur).getResultNumber();
-        for (Block *blk : {ifOp.thenBlock(), ifOp.elseBlock()})
-          if (blk)
-            if (auto y = dyn_cast<scf::YieldOp>(blk->getTerminator());
-                y && idx < y.getNumOperands())
-              enqueue(y.getOperand(idx));
+        for (Block *blk : {ifOp.thenBlock(), ifOp.elseBlock()}) {
+          if (!blk) {
+            hasUnknown = true;
+            continue;
+          }
+          if (auto y = dyn_cast<scf::YieldOp>(blk->getTerminator());
+              y && idx < y.getNumOperands())
+            enqueue(y.getOperand(idx));
+          else
+            hasUnknown = true;
+        }
       } else {
         hasUnknown = true;
       }
       continue;
     }
     auto arg = cast<BlockArgument>(cur);
-    Operation *parent = arg.getOwner()->getParentOp();
+    Block *owner = arg.getOwner();
+    Operation *parent = owner->getParentOp();
     if (auto pFor = dyn_cast<scf::ForOp>(parent)) {
       unsigned numIVs = pFor.getNumInductionVars();
-      if (arg.getArgNumber() < numIVs) {
+      if (!owner->isEntryBlock() || arg.getArgNumber() < numIVs) {
         hasUnknown = true;
         continue;
       }
       unsigned idx = arg.getArgNumber() - numIVs;
       if (idx < pFor.getInitArgs().size())
         enqueue(pFor.getInitArgs()[idx]);
+      else
+        hasUnknown = true;
       if (auto y = dyn_cast<scf::YieldOp>(pFor.getBody()->getTerminator());
           y && idx < y.getNumOperands())
         enqueue(y.getOperand(idx));
+      else
+        hasUnknown = true;
+    } else if (auto pWhile = dyn_cast<scf::WhileOp>(parent)) {
+      unsigned idx = arg.getArgNumber();
+      if (owner == pWhile.getBeforeBody()) {
+        if (idx < pWhile.getInits().size())
+          enqueue(pWhile.getInits()[idx]);
+        else
+          hasUnknown = true;
+        if (auto y = dyn_cast<scf::YieldOp>(
+                pWhile.getAfterBody()->getTerminator());
+            y && idx < y.getNumOperands())
+          enqueue(y.getOperand(idx));
+        else
+          hasUnknown = true;
+      } else if (owner == pWhile.getAfterBody()) {
+        if (auto cond = dyn_cast<scf::ConditionOp>(
+                pWhile.getBeforeBody()->getTerminator());
+            cond && idx < cond.getArgs().size())
+          enqueue(cond.getArgs()[idx]);
+        else
+          hasUnknown = true;
+      } else {
+        hasUnknown = true;
+      }
     } else if (auto ws = dyn_cast<ttg::WarpSpecializePartitionsOp>(parent)) {
       auto caps = ws.getParentOp().getExplicitCaptures();
-      if (arg.getArgNumber() < caps.size())
+      if (owner->isEntryBlock() && arg.getArgNumber() < caps.size())
         enqueue(caps[arg.getArgNumber()]);
       else
         hasUnknown = true;
-    } else {
+    } else if (isa_and_nonnull<tt::FuncOp>(parent) && owner->isEntryBlock()) {
       roots.insert(cur);
+    } else {
+      hasUnknown = true;
     }
   }
 }
@@ -240,6 +276,57 @@ static Operation *findImmediateDotConsumer(ttg::LocalLoadOp load,
     if (!consumerDots.contains(cur) && isHeavyComputeOp(cur))
       return nullptr;
   return latestDot;
+}
+
+static bool mayHavePreLoopInFlightDot(scf::ForOp forOp, Value root) {
+  auto containsDotOrCall = [&](Operation *op) {
+    return op->walk([&](Operation *nested) {
+               if ((isAsyncDotOp(nested) &&
+                    singleOpAccessesRoot(nested, root)) ||
+                   isa<tt::CallOp>(nested))
+                 return WalkResult::interrupt();
+               return WalkResult::advance();
+             }).wasInterrupted();
+  };
+  Operation *cur = forOp;
+  while (cur) {
+    Block *blk = cur->getBlock();
+    bool drained = false;
+    for (Operation *prev = cur->getPrevNode(); prev;
+         prev = prev->getPrevNode()) {
+      if (auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(prev)) {
+        if (waitOp.getPendings() <= 0) {
+          drained = true;
+          break;
+        }
+        continue;
+      }
+      if (containsDotOrCall(prev))
+        return true;
+    }
+    if (drained)
+      return false;
+    Operation *parent = blk->getParentOp();
+    if (!parent)
+      return true;
+    if (isa<tt::FuncOp, ttg::WarpSpecializePartitionsOp>(parent))
+      return !blk->isEntryBlock();
+    if (isa<scf::IfOp>(parent)) {
+      cur = parent;
+      continue;
+    }
+    if (isa<scf::ForOp, scf::WhileOp>(parent)) {
+      for (Region &reg : parent->getRegions())
+        for (Block &b : reg)
+          for (Operation &op : b.without_terminator())
+            if (&op != cur && !op.isAncestor(cur) && containsDotOrCall(&op))
+              return true;
+      cur = parent;
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 static bool containsPartialAsyncWaitOrCall(Operation *op) {
@@ -478,53 +565,103 @@ static void runOnForOp(scf::ForOp forOp) {
       continue;
 
     Operation *lastAccess = nullptr, *lastHardBarrier = nullptr;
-    // Track in-flight async dots in FIFO emission order; each entry records
-    // whether that dot accesses `root`.
-    SmallVector<bool, 8> inFlightDots;
-    for (Operation &op : body->without_terminator()) {
-      if (&op == copyOp.getOperation())
+    // Simulate in-flight async dots across both pre-loop entry (iter 0) and
+    // loop backedges (iter 1..N) until the loop-header state stabilizes.
+    // `inFlightDots` tracks unconditional top-level async dots in FIFO order;
+    // `unknownDepthDot` conservatively tracks any root-reading async dot whose
+    // FIFO depth cannot be proved (pre-loop, nested region, or opaque call)
+    // and can only be cleared by a top-level `warp_group_dot_wait {pendings = 0}`.
+    struct DotState {
+      SmallVector<bool, 8> inFlight;
+      bool unknownDepth = false;
+      bool operator==(const DotState &o) const {
+        return unknownDepth == o.unknownDepth && inFlight == o.inFlight;
+      }
+    };
+    DotState state{{}, mayHavePreLoopInFlightDot(forOp, root)};
+    SmallVector<DotState, 8> seenHeaderStates;
+    bool stillInFlightAtCopy = false;
+    constexpr unsigned kMaxSimIters = 8;
+    constexpr size_t kMaxTrackedQueue = 16;
+
+    for (unsigned simIter = 0; simIter < kMaxSimIters; ++simIter) {
+      if (llvm::is_contained(seenHeaderStates, state))
         break;
-      if (isHardBarrierOp(&op))
-        lastHardBarrier = &op;
-      // Only unconditional top-level waits may retire in-flight async dots,
-      // retiring strictly from the front of the FIFO queue until <= pendings
-      // remain.
-      if (auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(&op)) {
-        if (singleOpAccessesRoot(waitOp, root))
-          lastAccess = &op;
-        size_t pendings =
-            static_cast<size_t>(std::max<int64_t>(0, waitOp.getPendings()));
-        if (inFlightDots.size() > pendings) {
-          size_t retireCount = inFlightDots.size() - pendings;
-          if (llvm::any_of(ArrayRef<bool>(inFlightDots).take_front(retireCount),
+      seenHeaderStates.push_back(state);
+      bool beforeCopy = true;
+      for (Operation &op : body->without_terminator()) {
+        if (&op == copyOp.getOperation()) {
+          if (state.unknownDepth ||
+              llvm::any_of(state.inFlight,
                            [](bool accessesRoot) { return accessesRoot; }))
-            lastAccess = &op;
-          inFlightDots.erase(inFlightDots.begin(),
-                             inFlightDots.begin() + retireCount);
+            stillInFlightAtCopy = true;
+          beforeCopy = false;
+          continue;
         }
-        continue;
-      }
-      if (isAsyncDotOp(&op)) {
-        bool accessesRoot = singleOpAccessesRoot(&op, root);
-        if (accessesRoot)
-          lastAccess = &op;
-        inFlightDots.push_back(accessesRoot);
-        continue;
-      }
-      bool nestedAsyncDotAccessesRoot = false;
-      op.walk<WalkOrder::PreOrder>([&](Operation *nested) {
-        if (isAsyncDotOp(nested) && singleOpAccessesRoot(nested, root)) {
-          lastAccess = &op;
-          nestedAsyncDotAccessesRoot = true;
-        } else if (singleOpAccessesRoot(nested, root)) {
-          lastAccess = &op;
+        if (beforeCopy && simIter == 0 && isHardBarrierOp(&op))
+          lastHardBarrier = &op;
+        // Only unconditional top-level waits may retire in-flight async dots,
+        // retiring strictly from the front of the FIFO queue until <= pendings
+        // remain.
+        if (auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(&op)) {
+          bool retiredRoot = singleOpAccessesRoot(waitOp, root);
+          size_t pendings =
+              static_cast<size_t>(std::max<int64_t>(0, waitOp.getPendings()));
+          if (pendings == 0) {
+            if (state.unknownDepth ||
+                llvm::any_of(state.inFlight,
+                             [](bool accessesRoot) { return accessesRoot; }))
+              retiredRoot = true;
+            state.inFlight.clear();
+            state.unknownDepth = false;
+          } else if (state.inFlight.size() > pendings) {
+            size_t retireCount = state.inFlight.size() - pendings;
+            if (llvm::any_of(
+                    ArrayRef<bool>(state.inFlight).take_front(retireCount),
+                    [](bool accessesRoot) { return accessesRoot; }))
+              retiredRoot = true;
+            state.inFlight.erase(state.inFlight.begin(),
+                                 state.inFlight.begin() + retireCount);
+          }
+          if (beforeCopy && retiredRoot)
+            lastAccess = laterInBlock(lastAccess, &op);
+          continue;
         }
-      });
-      if (nestedAsyncDotAccessesRoot)
-        inFlightDots.push_back(true);
+        if (isAsyncDotOp(&op)) {
+          bool accessesRoot = singleOpAccessesRoot(&op, root);
+          if (beforeCopy && accessesRoot)
+            lastAccess = laterInBlock(lastAccess, &op);
+          state.inFlight.push_back(accessesRoot);
+          if (state.inFlight.size() > kMaxTrackedQueue) {
+            if (state.inFlight.front())
+              state.unknownDepth = true;
+            state.inFlight.erase(state.inFlight.begin());
+          }
+          continue;
+        }
+        bool nestedAsyncDotOrCall = false;
+        op.walk<WalkOrder::PreOrder>([&](Operation *nested) {
+          if ((isAsyncDotOp(nested) && singleOpAccessesRoot(nested, root)) ||
+              isa<tt::CallOp>(nested)) {
+            if (beforeCopy)
+              lastAccess = laterInBlock(lastAccess, &op);
+            nestedAsyncDotOrCall = true;
+          } else if (beforeCopy && singleOpAccessesRoot(nested, root)) {
+            lastAccess = laterInBlock(lastAccess, &op);
+          }
+        });
+        if (nestedAsyncDotOrCall)
+          state.unknownDepth = true;
+      }
+      if (stillInFlightAtCopy)
+        break;
     }
-    if (llvm::any_of(inFlightDots,
-                     [](bool accessesRoot) { return accessesRoot; }))
+    if (!stillInFlightAtCopy && !llvm::is_contained(seenHeaderStates, state) &&
+        (state.unknownDepth ||
+         llvm::any_of(state.inFlight,
+                      [](bool accessesRoot) { return accessesRoot; })))
+      stillInFlightAtCopy = true;
+    if (stillInFlightAtCopy)
       continue;
 
     if (auto load = dyn_cast_or_null<ttg::LocalLoadOp>(lastAccess))

@@ -538,4 +538,90 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     }
     tt.return %res#0 : tensor<64x16xf32, #mma>
   }
+
+  // 13. Async WGMMA launched after refill and carried over the loop backedge
+  // must keep the refill after the next iteration's accumulator-only drain.
+  // CHECK-LABEL: tt.func @backedge_wgmma
+  // CHECK: scf.for
+  // CHECK-NOT: ttg.async_copy_global_to_local
+  // CHECK: ttpg.warp_group_dot_wait
+  // CHECK: ttg.async_copy_global_to_local
+  tt.func @backedge_wgmma(
+      %init: tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv>,
+      %refill: tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv>,
+      %b: !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>,
+      %input: tensor<64xf32, #blocked_sc>) -> (tensor<64x16xf32, #mma>, f32) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %c2 = arith.constant 2 : i32
+    %zero = arith.constant dense<0.0> : tensor<64x16xf32, #mma>
+    %scalar_zero = arith.constant 0.0 : f32
+    %buffer = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %slot = ttg.memdesc_index %buffer[%c0] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %copy0 = ttg.async_copy_global_to_local %init, %slot : tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %commit0 = ttg.async_commit_group tokens %copy0
+    %ready0 = ttg.async_wait %commit0 {num = 0 : i32}
+    %initial = ttpg.warp_group_dot %slot, %b, %zero {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+    %loop:2 = scf.for %i = %c0 to %c2 step %c1 iter_args(%outstanding = %initial, %sum = %scalar_zero) -> (tensor<64x16xf32, #mma>, f32) : i32 {
+      %entry = ttg.async_wait {num = 0 : i32}
+      %r = "tt.reduce"(%input) <{axis = 0 : i32}> ({
+      ^bb0(%x: f32, %y: f32):
+        %s = arith.addf %x, %y : f32
+        tt.reduce.return %s : f32
+      }) : (tensor<64xf32, #blocked_sc>) -> f32
+      %completed = ttpg.warp_group_dot_wait %outstanding {pendings = 0 : i32} : tensor<64x16xf32, #mma>
+      %copy = ttg.async_copy_global_to_local %refill, %slot : tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %commit = ttg.async_commit_group tokens %copy
+      %ready = ttg.async_wait %commit {num = 0 : i32}
+      %launch = ttpg.warp_group_dot %slot, %b, %completed {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %next_sum = arith.addf %sum, %r : f32
+      scf.yield %launch, %next_sum : tensor<64x16xf32, #mma>, f32
+    }
+    %final = ttpg.warp_group_dot_wait %loop#0 {pendings = 0 : i32} : tensor<64x16xf32, #mma>
+    tt.return %final, %loop#1 : tensor<64x16xf32, #mma>, f32
+  }
+
+  // 14. Memdesc forwarded through scf.while must trace back to the same
+  // local_alloc root so the refill copy cannot hoist ahead of local_load.
+  // CHECK-LABEL: tt.func @while_memdesc_alias
+  // CHECK: scf.for
+  // CHECK-NOT: ttg.async_copy_global_to_local
+  // CHECK: ttg.local_load
+  // CHECK: ttg.async_copy_global_to_local
+  tt.func @while_memdesc_alias(
+      %init: tensor<64x!tt.ptr<f32>, #blocked_sc>,
+      %refill: tensor<64x!tt.ptr<f32>, #blocked_sc>) -> f32 {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %c2 = arith.constant 2 : i32
+    %true = arith.constant true
+    %false = arith.constant false
+    %zero = arith.constant 0.0 : f32
+    %buffer = ttg.local_alloc : () -> !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable>
+    %write_slot = ttg.memdesc_index %buffer[%c0] : !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable> -> !ttg.memdesc<64xf32, #shared_sc, #smem, mutable>
+    %copy0 = ttg.async_copy_global_to_local %init, %write_slot : tensor<64x!tt.ptr<f32>, #blocked_sc> -> <64xf32, #shared_sc, #smem, mutable>
+    %commit0 = ttg.async_commit_group tokens %copy0
+    %result:3 = scf.while (%run = %true, %desc = %buffer, %old = %zero) : (i1, !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable>, f32) -> (i1, !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable>, f32) {
+      scf.condition(%run) %run, %desc, %old : i1, !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable>, f32
+    } do {
+    ^bb0(%enabled: i1, %alias: !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable>, %old: f32):
+      %read_slot = ttg.memdesc_index %alias[%c0] : !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable> -> !ttg.memdesc<64xf32, #shared_sc, #smem, mutable>
+      %total = scf.for %i = %c0 to %c2 step %c1 iter_args(%sum = %old) -> (f32) : i32 {
+        %ready = ttg.async_wait {num = 0 : i32}
+        %value = ttg.local_load %read_slot token %ready : !ttg.memdesc<64xf32, #shared_sc, #smem, mutable> -> tensor<64xf32, #blocked_sc>
+        %r = "tt.reduce"(%value) <{axis = 0 : i32}> ({
+        ^bb0(%x: f32, %y: f32):
+          %s = arith.addf %x, %y : f32
+          tt.reduce.return %s : f32
+        }) : (tensor<64xf32, #blocked_sc>) -> f32
+        %copy = ttg.async_copy_global_to_local %refill, %write_slot : tensor<64x!tt.ptr<f32>, #blocked_sc> -> <64xf32, #shared_sc, #smem, mutable>
+        %commit = ttg.async_commit_group tokens %copy
+        %next_sum = arith.addf %sum, %r : f32
+        scf.yield %next_sum : f32
+      }
+      %drain = ttg.async_wait {num = 0 : i32}
+      scf.yield %false, %alias, %total : i1, !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable>, f32
+    }
+    tt.return %result#2 : f32
+  }
 }
