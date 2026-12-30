@@ -30,6 +30,7 @@ from triton.experimental.gluon.language.extra import libdevice
 from triton._filecheck import filecheck_test, run_filecheck_test, run_parser
 from triton.runtime.jit import MockTensor
 import triton.language as tl
+from triton.compiler import make_backend
 from triton.compiler.errors import CompilationError, CompileTimeAssertionFailure
 from triton._internal_testing import is_ppu
 
@@ -2749,14 +2750,16 @@ def cluster_barrier_multi_cta_kernel():
 
 def test_cluster_barrier_multi_cta():
     mod = run_parser(cluster_barrier_multi_cta_kernel, *make_args(num_ctas=2), target=BLACKWELL_TARGET)
+    backend_name = make_backend(BLACKWELL_TARGET).parse_options({}).backend_name
+    dialect = "ttpg" if backend_name == "ppu" else "ttng"
     expecttest.assert_expected_inline(
-        anonymize_ir(mod.str_nodebug()), """\
-module attributes {"ttg.num-ctas" = 2 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "...", "ttg.threads-per-warp" = 32 : i32} {
-  tt.func public @cluster_barrier_multi_cta_kernel() attributes {noinline = false} {
-    ttng.cluster_barrier
+        anonymize_ir(mod.str_nodebug()), f"""\
+module attributes {{"ttg.num-ctas" = 2 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "...", "ttg.threads-per-warp" = 32 : i32}} {{
+  tt.func public @cluster_barrier_multi_cta_kernel() attributes {{noinline = false}} {{
+    {dialect}.cluster_barrier
     tt.return
-  }
-}
+  }}
+}}
 """)
 
 
@@ -6010,14 +6013,14 @@ def test_tma_cache_policy_frontend_invalid(kind, policy, message):
 
 @gluon.jit
 def ppu_mma_layout_kernel():
-    ttgl.full([64, 64], 0, ttgl.float32,
-              layout=PPUMMADistributedLayout(version=[1, 0], warps_per_cta=[4, 1], instr_shape=[16, 16]))
-    ttgl.full([64, 64], 0, ttgl.float32,
-              layout=PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[4, 1], instr_shape=[16, 16]))
-    ttgl.full([64, 64], 0, ttgl.float32,
-              layout=PPUMMADistributedLayout(version=[3, 0], warps_per_cta=[4, 1], instr_shape=[16, 16]))
-    ttgl.full([64, 64], 0, ttgl.float32,
-              layout=PPUMMADistributedLayout(version=[4, 0], warps_per_cta=[4, 1], instr_shape=[16, 64, 16]))
+    ttgl.full([64, 64], 0, ttgl.float32, layout=PPUMMADistributedLayout(version=[1, 0], warps_per_cta=[4, 1],
+                                                                        instr_shape=[16, 16]))
+    ttgl.full([64, 64], 0, ttgl.float32, layout=PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[4, 1],
+                                                                        instr_shape=[16, 16]))
+    ttgl.full([64, 64], 0, ttgl.float32, layout=PPUMMADistributedLayout(version=[3, 0], warps_per_cta=[4, 1],
+                                                                        instr_shape=[16, 16]))
+    ttgl.full([64, 64], 0, ttgl.float32, layout=PPUMMADistributedLayout(version=[4, 0], warps_per_cta=[4, 1],
+                                                                        instr_shape=[16, 64, 16]))
 
 
 @pytest.mark.skipif(not is_ppu(), reason="PPU frontend IR requires the PPU backend")

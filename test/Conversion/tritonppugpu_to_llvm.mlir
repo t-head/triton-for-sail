@@ -106,8 +106,13 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 
 module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
   // CHECK-LABEL: llvm.func @experimental_lock_release
-  // CHECK-NOT: atom.global.release.gpu.exch.b32
-  // CHECK: llvm.atomicrmw xchg
+  // CHECK: llvm.cond_br %arg1, [[RELEASE:\^bb[0-9]+]], [[SKIP:\^bb[0-9]+]]
+  // CHECK-NEXT: [[RELEASE]]:
+  // CHECK-NEXT: nvvm.barrier
+  // CHECK: [[ELECT:%[0-9]+]] = nvvm.elect.sync -> i1
+  // CHECK-NEXT: [[LEADER:%[0-9]+]] = llvm.and {{%[0-9]+}}, [[ELECT]] : i1
+  // CHECK-NEXT: {{.*}}llvm.inline_asm has_side_effects {{.*}}@$3 atom.global.release.gpu.exch.b32{{.*}}"=r,l,r,b" %arg0, {{%[0-9]+}}, [[LEADER]]
+  // CHECK-NEXT: llvm.br [[SKIP]]
   tt.func @experimental_lock_release(%lock: !tt.ptr<i32>, %pred: i1) {
     tti.experimental_lock_release %lock, %pred : !tt.ptr<i32>
     tt.return
@@ -134,6 +139,21 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     // CHECK: ppug.ppu_ldmatrix
     %0 = ttg.local_load %src : !ttg.memdesc<64x128xf16, #shared, #smem> -> tensor<64x128xf16, #dot_a>
     ttg.local_store %0, %dst : tensor<64x128xf16, #dot_a> -> !ttg.memdesc<64x128xf16, #shared, #smem, mutable>
+    tt.return
+  }
+}
+
+// -----
+
+#replicated = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [32], warpsPerCTA = [4], order = [0], CGALayout = [[0]]}>
+#split = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [4], order = [0], CGALayout = [[1]]}>
+module attributes {"ttg.num-ctas" = 2 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: llvm.func @convert_from_cta_local_replica
+  // CHECK-NOT: nvvm.mapa
+  // CHECK: llvm.return
+  tt.func @convert_from_cta_local_replica(%arg0: tensor<256xi32, #replicated>, %ptrs: tensor<256x!tt.ptr<i32>, #split>) {
+    %0 = ttg.convert_layout %arg0 {allocation.offset = 0 : i32} : tensor<256xi32, #replicated> -> tensor<256xi32, #split>
+    tt.store %ptrs, %0 : tensor<256x!tt.ptr<i32>, #split>
     tt.return
   }
 }

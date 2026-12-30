@@ -210,7 +210,8 @@ struct ConvertTritonGPUToLLVMPPU
                             int32_t bulkReaderPlan,
                             bool enableConcurrencySanitizer)
       : ConvertTritonGPUToLLVMPPUBase({computeCapability, isFpSanInstrumented,
-                                      bulkReaderPlan, enableConcurrencySanitizer}) {}
+                                       bulkReaderPlan,
+                                       enableConcurrencySanitizer}) {}
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
@@ -437,11 +438,9 @@ namespace triton {
 std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass() {
   return std::make_unique<ConvertTritonGPUToLLVMPPU>();
 }
-std::unique_ptr<OperationPass<ModuleOp>>
-createConvertTritonGPUToLLVMPPUPass(int32_t computeCapability,
-                                    bool isFpSanInstrumented,
-                                    int32_t bulkReaderPlan,
-                                    bool enableConcurrencySanitizer) {
+std::unique_ptr<OperationPass<ModuleOp>> createConvertTritonGPUToLLVMPPUPass(
+    int32_t computeCapability, bool isFpSanInstrumented, int32_t bulkReaderPlan,
+    bool enableConcurrencySanitizer) {
   return std::make_unique<ConvertTritonGPUToLLVMPPU>(
       computeCapability, isFpSanInstrumented, bulkReaderPlan,
       enableConcurrencySanitizer);

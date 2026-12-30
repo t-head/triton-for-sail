@@ -28,4 +28,4 @@ Host-Side Descriptors
     nvidia.hopper.TensorDescriptorIm2Col
     nvidia.blackwell.TensorDescriptor
     amd.cdna5.TensorDescriptor
-    ppu.ppu0010.TensorDescriptor
+    ppu.ppu0017.TensorDescriptor

@@ -66,12 +66,14 @@ def aiu_async_load_kernel():
         ppu0017.aiu.async_load(desc, [0, 0], bar, smem)
         if not FAILURE:
             ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
-        ppu0017.mbarrier.invalidate(bar)
         out_lay: ttgl.constexpr = default_blocked_layout([M, N], ttgl.num_warps())
         val = smem.load(out_lay)
         offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, out_lay))[:, None]
         offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
         ttgl.store(out_ptr + offs_m * N + offs_n, val)
+        if FAILURE:
+            ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
+        ppu0017.mbarrier.invalidate(bar)
 
     a = torch.randn((64, 64), device="cuda", dtype=torch.float16)
     out = torch.empty_like(a)
@@ -765,12 +767,14 @@ def aiu_async_load_2bufs_1bar_kernel():
         ppu0017.aiu.async_load(desc, [0, 0], bar, smem.index(1))
         if not FAILURE:
             ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
-        ppu0017.mbarrier.invalidate(bar)
         out_lay: ttgl.constexpr = default_blocked_layout([M, N], ttgl.num_warps())
         val = smem.index(0).load(out_lay)
         offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, out_lay))[:, None]
         offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
         ttgl.store(out_ptr + offs_m * N + offs_n, val)
+        if FAILURE:
+            ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
+        ppu0017.mbarrier.invalidate(bar)
 
     a = torch.randn((64, 64), device="cuda", dtype=torch.float16)
     out = torch.empty_like(a)
@@ -801,12 +805,14 @@ def aiu_async_gather_kernel():
         ppu0017.aiu.async_gather(desc, x_offsets, 0, bar, smem)
         if not FAILURE:
             ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
-        ppu0017.mbarrier.invalidate(bar)
         out_lay: ttgl.constexpr = default_blocked_layout([NROWS, N], num_warps)
         val = smem.load(out_lay)
         offs_m = ttgl.arange(0, NROWS, layout=ttgl.SliceLayout(1, out_lay))[:, None]
         offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
         ttgl.store(out_ptr + offs_m * N + offs_n, val)
+        if FAILURE:
+            ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
+        ppu0017.mbarrier.invalidate(bar)
 
     a = torch.randn((64, 64), device="cuda", dtype=torch.float16)
     out = torch.empty((16, 64), device="cuda", dtype=torch.float16)
@@ -967,20 +973,17 @@ def aiu_wait_does_not_publish_overwritten_row_kernel():
         ppu0017.mbarrier.init(bar.index(1), count=1)
         ppu0017.mbarrier.expect(bar.index(0), desc.block_type.nbytes)
         ppu0017.aiu.async_load(desc, [0, 0], bar.index(0), smem)
+        ppu0017.mbarrier.wait(bar.index(0), phase=0, deps=[smem])
         ppu0017.mbarrier.expect(bar.index(1), desc.block_type.nbytes)
         ppu0017.aiu.async_load(desc, [0, 0], bar.index(1), smem)
         if WAIT_LATEST:
-            ppu0017.mbarrier.wait(bar.index(1), phase=0)
-        else:
-            ppu0017.mbarrier.wait(bar.index(0), phase=0)
+            ppu0017.mbarrier.wait(bar.index(1), phase=0, deps=[smem])
         out_lay: ttgl.constexpr = default_blocked_layout([M, N], ttgl.num_warps())
         offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, out_lay))[:, None]
         offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
         ttgl.store(out_ptr + offs_m * N + offs_n, smem.load(out_lay))
-        if WAIT_LATEST:
-            ppu0017.mbarrier.wait(bar.index(0), phase=0)
-        else:
-            ppu0017.mbarrier.wait(bar.index(1), phase=0)
+        if not WAIT_LATEST:
+            ppu0017.mbarrier.wait(bar.index(1), phase=0, deps=[smem])
         ppu0017.mbarrier.invalidate(bar.index(0))
         ppu0017.mbarrier.invalidate(bar.index(1))
 
@@ -1027,3 +1030,4 @@ if __name__ == "__main__":
         "aiu_wait_does_not_publish_overwritten_row_kernel": aiu_wait_does_not_publish_overwritten_row_kernel,
     }
     tests[sys.argv[1]]()
+    torch.cuda.synchronize()

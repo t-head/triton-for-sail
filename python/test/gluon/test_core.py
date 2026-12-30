@@ -1281,7 +1281,7 @@ def test_async_copy_mbarrier(copy_vec, cache_policy):
     assert ("L2::cache_hint" in ptx) == expect_policy
 
 
-@pytest.mark.skipif(not is_hopper_or_newer(), reason="Requires Hopper or newer")
+@pytest.mark.skipif(not (is_hopper_or_newer() or is_ppu_0017()), reason="Requires Hopper or newer or PPU0017")
 def test_warp_specialize_noinline_ids():
 
     @gluon.jit
@@ -2711,8 +2711,8 @@ def _ppu_run_mma_scaled_v3(M, N, K, fmt, group, scale_dtype):
     b_lay = ttgl.BlockedLayout([16, 1], [2, 16], [1, 4], [0, 1])
     s_lay = ttgl.BlockedLayout([1, 1], [16, 2], [4, 1], [1, 0])
     out_lay = default_blocked_layout([M, N], 4)
-    _ppu_mma_scaled_kernel[(1, )](a, b, a_scale, b_scale, out, M, N, K, group, kpack, fmt, fmt, a_lay, b_lay,
-                                       s_lay, out_lay, 3, num_warps=4)
+    _ppu_mma_scaled_kernel[(1, )](a, b, a_scale, b_scale, out, M, N, K, group, kpack, fmt, fmt, a_lay, b_lay, s_lay,
+                                  out_lay, 3, num_warps=4)
     torch.cuda.synchronize()
     ref = _ppu_scaled_ref(a_dec, b_dec, a_scale, b_scale, group, scale_dtype)
     torch.testing.assert_close(out, ref, rtol=1e-2, atol=1e-2)
@@ -2742,7 +2742,7 @@ def _ppu_run_mma_scaled(M, N, K, group, version):
 
 @pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
 @pytest.mark.parametrize("fmt, group, scale_dtype", [("e2m1", 32, "e8m0"), ("e2m1", 16, "e4m3"), ("e4m3", 32, "e8m0"),
-                                                   ("e5m2", 32, "e8m0")])
+                                                     ("e5m2", 32, "e8m0")])
 def test_ppu_mma_scaled_v3(fmt, group, scale_dtype):
     _ppu_run_mma_scaled_v3(64, 64, 64, fmt, group, scale_dtype)
 
@@ -2755,8 +2755,8 @@ def test_ppu_mma_scaled_v2(M, N, K):
 
 @gluon.jit
 def _ppu_warpgroup_mma_kernel(a_ptr, b_ptr, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr, K: ttgl.constexpr,
-                      a_lay: ttgl.constexpr, b_lay: ttgl.constexpr, out_lay: ttgl.constexpr,
-                      PRECISION: ttgl.constexpr):
+                              a_lay: ttgl.constexpr, b_lay: ttgl.constexpr, out_lay: ttgl.constexpr,
+                              PRECISION: ttgl.constexpr):
     num_warps: ttgl.constexpr = ttgl.num_warps()
     offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, a_lay))[:, None]
     offs_k = ttgl.arange(0, K, layout=ttgl.SliceLayout(0, a_lay))[None, :]
@@ -2813,9 +2813,9 @@ def test_ppu_warpgroup_mma_sync_fp8(dtype):
 
 @gluon.jit
 def _ppu_warpgroup_mma_scaled_kernel(a_ptr, b_ptr, as_ptr, bs_ptr, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr,
-                             K: ttgl.constexpr, GROUP: ttgl.constexpr, KPACK: ttgl.constexpr,
-                             a_type: ttgl.constexpr, b_type: ttgl.constexpr, a_lay: ttgl.constexpr,
-                             b_lay: ttgl.constexpr, s_lay: ttgl.constexpr, out_lay: ttgl.constexpr):
+                                     K: ttgl.constexpr, GROUP: ttgl.constexpr, KPACK: ttgl.constexpr,
+                                     a_type: ttgl.constexpr, b_type: ttgl.constexpr, a_lay: ttgl.constexpr,
+                                     b_lay: ttgl.constexpr, s_lay: ttgl.constexpr, out_lay: ttgl.constexpr):
     num_warps: ttgl.constexpr = ttgl.num_warps()
     offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, a_lay))[:, None]
     offs_kp = ttgl.arange(0, KPACK, layout=ttgl.SliceLayout(0, a_lay))[None, :]
@@ -2844,7 +2844,7 @@ def _ppu_warpgroup_mma_scaled_kernel(a_ptr, b_ptr, as_ptr, bs_ptr, out_ptr, M: t
 
 @pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
 @pytest.mark.parametrize("fmt, group, scale_dtype", [("e2m1", 32, "e8m0"), ("e2m1", 16, "e4m3"), ("e4m3", 32, "e8m0"),
-                                                   ("e5m2", 32, "e8m0")])
+                                                     ("e5m2", 32, "e8m0")])
 def test_ppu_warpgroup_mma_scaled_sync(fmt, group, scale_dtype):
     M, N, K = 64, 64, 64
     torch.manual_seed(0)
@@ -2872,8 +2872,8 @@ def test_ppu_warpgroup_mma_scaled_sync(fmt, group, scale_dtype):
     b_lay = ttgl.BlockedLayout([16, 1], [2, 16], [1, 4], [0, 1])
     s_lay = ttgl.BlockedLayout([1, 1], [16, 2], [4, 1], [1, 0])
     out_lay = default_blocked_layout([M, N], 4)
-    _ppu_warpgroup_mma_scaled_kernel[(1, )](a, b, a_scale, b_scale, out, M, N, K, group, kpack, fmt, fmt, a_lay, b_lay, s_lay,
-                                    out_lay, num_warps=4)
+    _ppu_warpgroup_mma_scaled_kernel[(1, )](a, b, a_scale, b_scale, out, M, N, K, group, kpack, fmt, fmt, a_lay, b_lay,
+                                            s_lay, out_lay, num_warps=4)
     torch.cuda.synchronize()
     ref = _ppu_scaled_ref(a_dec, b_dec, a_scale, b_scale, group, scale_dtype)
     torch.testing.assert_close(out, ref, rtol=1e-2, atol=1e-2)
@@ -3254,6 +3254,8 @@ def test_ppu_shared_linear_slice_transpose(linear, staged, origin):
 
     kernel[(1, )](source, output, 2, shared, staged, origin, num_warps=1)
     torch.testing.assert_close(output, source[:, origin:origin + 16].T, atol=0, rtol=0)
+
+
 # --------------------------------------------------------------------------- #
 # PPU AIU tensor descriptors (ppu0017.aiu): async_load / async_store.
 # --------------------------------------------------------------------------- #
@@ -3592,6 +3594,8 @@ def test_ppu_aiu_mma_pipelined_compile(version, target, BK, fresh_triton_cache):
     source = gluon.GluonASTSource(_ppu_gemm_pipelined_kernel, signature, constexprs)
     compiled = triton.compile(source, target=target, options={"num_warps": num_warps})
     assert compiled.asm["cubin"]
+
+
 # cluster.barrier compiles and runs on PPU0017, but the backend lowers it to a
 # CTA-local barrier (ClusterOpsToLLVM.cpp), not a true cluster-wide sync. This
 # exercises the API in a multi-CTA kernel without relying on cross-CTA ordering.

@@ -10,23 +10,17 @@ pytestmark = pytest.mark.skipif(not is_ppu_0017(), reason="ConSan currently only
 
 
 def _run_consan_subprocess(test_name, *args, timeout=120):
-    """Run a ConSan test kernel in a subprocess and return captured stderr.
-
-    The subprocess pipe captures all stderr output including messages
-    flushed during process exit.
-    """
     helper_script = os.path.join(os.path.dirname(__file__), "ppu_consan_helper.py")
-    proc = subprocess.Popen(
-        [sys.executable, helper_script, test_name] + [str(a) for a in args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    command = [sys.executable, helper_script, test_name, *map(str, args)]
     try:
-        _, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        _, stderr = proc.communicate()
-    return stderr.decode(errors="replace")
+        result = subprocess.run(command, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        stderr = (exc.stderr or b"").decode(errors="replace")
+        pytest.fail(f"{test_name}{args} timed out after {timeout}s:\n{stderr}")
+    stderr = result.stderr.decode(errors="replace")
+    expected_exit = 1 if "device-side assert" in stderr else 0
+    assert result.returncode == expected_exit, f"{test_name}{args} exited with {result.returncode}:\n{stderr}"
+    return stderr
 
 
 @pytest.mark.skipif(not is_ppu_0010_or_newer(), reason="Requires PPU0010 or newer")
@@ -168,11 +162,7 @@ def test_consan_aiu_wait_tracks_only_waited_barrier(FAILURE):
 @pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017")
 @pytest.mark.parametrize("WAIT_LATEST", [True, False])
 def test_consan_aiu_wait_does_not_publish_overwritten_row(WAIT_LATEST):
-    """
-    Two loads overwrite the same buffer via separate barriers. Waiting on the
-    latest barrier (WAIT_LATEST=True) is clean; waiting on the stale bar[0] while
-    bar[1]'s write is outstanding triggers a violation.
-    """
+    """Completing the first load does not publish a subsequent overwrite."""
     stderr_str = _run_consan_subprocess("aiu_wait_does_not_publish_overwritten_row_kernel", WAIT_LATEST)
 
     if not WAIT_LATEST:
