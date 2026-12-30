@@ -2112,6 +2112,32 @@ def test_dot_explicit_and_implicit_upcasts_match(device, src_type, mid_type, m, 
     _assert_payload_equal(explicit, explicit_expected)
 
 
+@pytest.mark.skipif(not is_ppu() or torch.cuda.get_device_capability() != (9, 0), reason="Requires PPU0017")
+@pytest.mark.parametrize(("num_ctas", "n"), [(1, 128), (2, 128), (2, 64)], ids=["single", "split-n", "split-m"])
+def test_ppu_dot_cta_planning(device, num_ctas, n, fresh_knobs):
+    _require_cuda_backend(device)
+    fresh_knobs.compilation.instrumentation_mode = "fpsan"
+
+    @triton.jit
+    def dot(a, b, out, N: tl.constexpr):
+        rows = tl.arange(0, 128)[:, None]
+        cols = tl.arange(0, N)[None, :]
+        k = tl.arange(0, 32)
+        av = tl.load(a + rows * 32 + k[None, :])
+        bv = tl.load(b + k[:, None] * N + cols)
+        tl.store(out + rows * N + cols, tl.dot(av, bv))
+
+    rs = np.random.RandomState(37)
+    a_bits = _random_float_bits(rs, (128, 32), "f16")
+    b_bits = _random_float_bits(rs, (32, n), "f16")
+    _, aw = _as_float_bits_tensor(a_bits, "f16")
+    _, bw = _as_float_bits_tensor(b_bits, "f16")
+    out, outw = _as_float_bits_tensor(np.empty((128, n), dtype=np.int32), "f32")
+    compiled = dot[(1, )](aw, bw, outw, N=n, num_warps=4, num_ctas=num_ctas)
+    assert compiled.metadata.num_ctas == num_ctas
+    _assert_payload_equal(out, _mm_payload_bits(a_bits, b_bits, None, "f16", "f16", "f32"))
+
+
 @pytest.mark.skipif(not (is_cuda() or is_ppu()), reason="Requires NVIDIA or PPU dot acceleration")
 @pytest.mark.parametrize("homomorphic_casts", [
     pytest.param(False, id="non-homomorphic"),
