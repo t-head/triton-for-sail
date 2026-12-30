@@ -1,5 +1,6 @@
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
@@ -502,8 +503,155 @@ void createTMABarrierAndWait(
   }
 }
 
+// Returns false when `asyncLaunchDotsPPU` is guaranteed to synchronize `dot`
+// in the current iteration (`pendings = 0`) rather than pipelining it across
+// the loop backedge. In that case its shared-memory operand does not stay live
+// into the next iteration and does not need an extra multi-buffer stage.
+bool canPPUWgmmaBeCrossIterAsync(Operation *dot, scf::ForOp forOp) {
+  auto dotIface = dyn_cast<DotOpInterface>(dot);
+  if (!dotIface)
+    return true;
+  // `asyncLaunchDotsPPU` only processes top-level dots in `forOp`, so a
+  // nested dot (e.g. inside `scf.if`) has no guaranteed `wait 0` inserted.
+  if (dot->getParentOp() != forOp)
+    return true;
+  if (!cast<RankedTensorType>(dotIface.getD().getType())
+           .getElementType()
+           .isF32())
+    return false;
+
+  auto canSmemOperandBeMultiBuffered = [&](Value operand) {
+    if (isa<RankedTensorType>(operand.getType()))
+      return true;
+    Value cur = operand;
+    SmallPtrSet<Value, 8> seenVals;
+    while (seenVals.insert(cur).second) {
+      if (auto blockArg = dyn_cast<BlockArgument>(cur)) {
+        if (blockArg.getOwner() != forOp.getBody() ||
+            blockArg.getArgNumber() == 0)
+          break;
+        cur = forOp.getYieldedValues()[blockArg.getArgNumber() - 1];
+        continue;
+      }
+      Operation *def = cur.getDefiningOp();
+      if (!def || !((def->hasTrait<OpTrait::MemDescViewTrait>() &&
+                     !isa<ttg::MemDescIndexOp>(def)) ||
+                    isa<ttg::ConvertLayoutOp>(def)))
+        break;
+      cur = def->getOperand(0);
+    }
+    if (auto alloc = cur.getDefiningOp<ttg::LocalAllocOp>()) {
+      if (!alloc.getSrc() || forOp.isDefinedOutsideOfLoop(cur))
+        return true;
+      Value src = alloc.getSrc();
+      while (auto cvt = src.getDefiningOp<ttg::ConvertLayoutOp>())
+        src = cvt.getSrc();
+      return forOp.isDefinedOutsideOfLoop(src) ||
+             isa_and_nonnull<tt::LoadOp, tt::DescriptorLoadOp,
+                             tt::DescriptorGatherOp, tt::AIULoadOp>(
+                 src.getDefiningOp());
+    }
+    return true;
+  };
+  if (!canSmemOperandBeMultiBuffered(dotIface.getA()) ||
+      !canSmemOperandBeMultiBuffered(dotIface.getB()))
+    return false;
+
+  // Peel ops that `dotCanBeProperlyAsync` treats as noops or that
+  // `expandLoops -> resolveMaskOp` (arith canonicalization + folding) can
+  // fold away before `asyncLaunchDotsPPU` inspects the loop (e.g.
+  // `arith.select %cond, %dot, %dot` or a foldable condition).
+  auto isPeelableConsumer = [](OpOperand *use) {
+    Operation *user = use->getOwner();
+    if (mlir::isView(user) ||
+        isa<ttg::ConvertLayoutOp, arith::BitcastOp>(user))
+      return true;
+    if (isa<arith::SelectOp>(user) && use->getOperandNumber() != 0)
+      return true;
+    return false;
+  };
+
+  SmallVector<OpOperand *> queue;
+  for (OpOperand &use : dot->getUses())
+    queue.push_back(&use);
+  SmallPtrSet<OpOperand *, 16> visited;
+  bool reachesLoopYield = false;
+  while (!queue.empty()) {
+    OpOperand *use = queue.pop_back_val();
+    if (!visited.insert(use).second)
+      continue;
+    Operation *user = use->getOwner();
+    if (user->getParentOp() == forOp) {
+      if (isPeelableConsumer(use)) {
+        for (OpOperand &nextUse : user->getUses())
+          queue.push_back(&nextUse);
+        continue;
+      }
+      if (user->use_empty() && mlir::wouldOpBeTriviallyDead(user))
+        continue;
+      if (isa<scf::YieldOp>(user)) {
+        reachesLoopYield = true;
+        continue;
+      }
+      return false;
+    }
+    if (auto ifOp = dyn_cast<scf::IfOp>(user->getParentOp())) {
+      if (forOp->isProperAncestor(ifOp)) {
+        if (isa<scf::YieldOp>(user)) {
+          for (OpOperand &nextUse :
+               ifOp.getResult(use->getOperandNumber()).getUses())
+            queue.push_back(&nextUse);
+        } else if (isa<arith::SelectOp>(user) &&
+                   use->getOperandNumber() != 0 &&
+                   llvm::any_of(user->getUsers(), [](Operation *u) {
+                     return isa<scf::YieldOp>(u);
+                   })) {
+          // A branch-local `arith.select` that feeds `scf.if`'s yield may fold
+          // away before `asyncLaunchDotsPPU`; conservatively retain the extra
+          // buffer without tracing non-yield branch ops that `asyncLaunchDotsPPU`
+          // syncs locally inside the branch.
+          return true;
+        }
+        continue;
+      }
+    }
+    if (forOp->isProperAncestor(user))
+      return true;
+    return false;
+  }
+  return reachesLoopYield;
+}
+
+// For a load whose single user is a `ttg.local_alloc` replaced directly by a
+// multi-buffered SMEM view (no register `local_load` at `firstUse`), size the
+// buffer through the latest consumer of that allocation (including transitive
+// descriptor views and cluster ordering).
+int getDirectSmemMaxStageDiff(Operation *loadOp, scf::ForOp forOp,
+                              CoarseSchedule &schedule) {
+  if (mustLoadToRegisters(loadOp))
+    return 0;
+  assert(loadOp->hasOneUse());
+  auto alloc = dyn_cast<ttg::LocalAllocOp>(*loadOp->getUsers().begin());
+  if (!alloc)
+    return 0;
+  int defStage = schedule[loadOp].first;
+  CoarseSchedule::Cluster defCluster = schedule[loadOp].second;
+  int maxStageDiff = 0;
+  for (Operation *topLevelUser : triton::getTopLevelUsersInLoop(alloc, forOp)) {
+    if (!topLevelUser || !schedule.count(topLevelUser))
+      continue;
+    int useStage = schedule[topLevelUser].first;
+    CoarseSchedule::Cluster useCluster = schedule[topLevelUser].second;
+    if (*useCluster > *defCluster ||
+        (useCluster == defCluster && loadOp->isBeforeInBlock(topLevelUser)))
+      useStage++;
+    maxStageDiff = std::max(maxStageDiff, useStage - defStage);
+  }
+  return maxStageDiff;
+}
+
 // Check if load requires additional buffer for a mma pipelining
-bool loadRequiresAdditionalBuffer(Operation *loadOp) {
+bool loadRequiresAdditionalBuffer(Operation *loadOp, scf::ForOp forOp) {
   std::function<void(Operation *, SmallVector<Operation *> & out)>
       collectNonViewUsers = [&](Operation *op, SmallVector<Operation *> &out) {
         for (Operation *user : op->getUsers()) {
@@ -522,8 +670,14 @@ bool loadRequiresAdditionalBuffer(Operation *loadOp) {
       SmallVector<Operation *> nonViewUsers;
       collectNonViewUsers(alloc, nonViewUsers);
       return llvm::any_of(nonViewUsers, [&](Operation *op) {
-        return isa<ttng::WarpGroupDotOp, ttpg::WarpGroupDotOp,
-                   ttpg::WarpGroupDotScaledOp>(op);
+        if (isa<ttng::WarpGroupDotOp>(op))
+          return true;
+        if (isa<ttpg::WarpGroupDotOp, ttpg::WarpGroupDotScaledOp>(op)) {
+          if (!isa<tt::LoadOp>(loadOp))
+            return true;
+          return canPPUWgmmaBeCrossIterAsync(op, forOp);
+        }
+        return false;
       });
     }
   }
@@ -589,7 +743,9 @@ lowerLoads(scf::ForOp forOp, CoarseSchedule &schedule,
       }
 
       if (canUseAsyncCp || isTMALoad(&op) || isAIULoad(&op)) {
-        if (loadRequiresAdditionalBuffer(&op)) {
+        stageDiff = std::max(stageDiff,
+                             getDirectSmemMaxStageDiff(&op, forOp, schedule));
+        if (loadRequiresAdditionalBuffer(&op, forOp)) {
           // Allocate additional buffer required by the wgmma pipelining.
           stageDiff += 1;
         }

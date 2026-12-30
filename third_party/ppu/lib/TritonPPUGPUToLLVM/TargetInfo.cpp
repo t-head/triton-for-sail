@@ -154,7 +154,7 @@ bool TargetInfo::supportMaximumMinimum() const {
 
 Value TargetInfo::getClusterCTAId(RewriterBase &rewriter, Location loc) const {
   return triton::ppugpu::ClusterCTAIdOp::create(rewriter, loc,
-                                               rewriter.getI32Type());
+                                                rewriter.getI32Type());
 }
 
 Value TargetInfo::ballot(RewriterBase &rewriter, Location loc, Type type,
@@ -526,6 +526,31 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
     }
   }
   return false;
+}
+
+Value TargetInfo::toUniform(PatternRewriter &rewriter, Location loc,
+                            Value val) const {
+  Type type = val.getType();
+  if (!type.isIntOrFloat())
+    return val;
+  unsigned bitwidth = type.getIntOrFloatBitWidth();
+  if (bitwidth > 64)
+    return val;
+
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  Type intType = int_ty(bitwidth);
+  unsigned uniformBitwidth = bitwidth <= 32 ? 32 : 64;
+  if (!type.isInteger())
+    val = b.bitcast(val, intType);
+  if (bitwidth < uniformBitwidth)
+    val = b.zext(int_ty(uniformBitwidth), val);
+  val = uniformBitwidth == 32 ? LLVM::PPU::toUniformB32(loc, rewriter, val)
+                              : LLVM::PPU::toUniformB64(loc, rewriter, val);
+  if (bitwidth < uniformBitwidth)
+    val = b.trunc(intType, val);
+  if (!type.isInteger())
+    val = b.bitcast(val, type);
+  return val;
 }
 
 std::string TargetInfo::getMulhiFuncName(Type resultElementTy) const {
