@@ -379,7 +379,7 @@ def _build_block_scale_fp4_reshape_aiu(u, generator):
     def verify(out):
         _close(torch, out, reference, corr["atol"], corr["rtol"])
 
-    # e8m0 解码 2^(raw-127)；按内核 trans(0,3,2,1,4) 布局展开为 (rows, K/32)。
+    # e8m0 解码 2^(raw-127)：从已编码的 uint8 scale（收录测试路径）解码，按内核 trans(0,3,2,1,4) 布局展开为 (rows, K/32)。
     def decode(raw):
         return torch.pow(2.0, raw.to(torch.float32) - 127.0)
 
@@ -387,8 +387,8 @@ def _build_block_scale_fp4_reshape_aiu(u, generator):
         s0, s1 = raw.shape[0], raw.shape[1]
         return decode(raw).permute(0, 3, 2, 1, 4).contiguous().view(s0 * 4 * 32, s1 * 4)
 
-    a_s = flatten_scale(a_scale_cpu)[:M].repeat_interleave(32, dim=1)
-    b_s = flatten_scale(b_scale_cpu)[:N].repeat_interleave(32, dim=1)
+    a_s = flatten_scale(a_scale)[:M].repeat_interleave(32, dim=1)
+    b_s = flatten_scale(b_scale)[:N].repeat_interleave(32, dim=1)
     reference = torch.matmul((a_mxfp4.to(torch.float32) * a_s).to(device),
                              (b_mxfp4.to(torch.float32) * b_s).to(device).T)
 
@@ -591,8 +591,8 @@ def _build_chunk_scan(u, generator):
         C_h = C[cs:cs + chunk_size].float()[:, g_map]
         prev = torch.zeros_like(states[0]) if c == 0 else states[c - 1].float()
         state_val = torch.einsum("hde,mhe->hmd", prev, C_h) * torch.exp(dA_cs)[:, :, None]
-        decay = torch.exp(torch.clamp(dA_cs[:, None, :] - dA_cs[None, :, :], max=0.0))
-        weights = cb[c].float()[:, g_map] * decay * dt[:, c, :][:, None, :] * tril
+        decay = torch.exp(torch.clamp(dA_cs[:, :, None] - dA_cs[:, None, :], max=0.0))
+        weights = cb[c].float()[g_map] * decay * dt[:, c, :][:, None, :] * tril
         intra = torch.einsum("hmk,khd->hmd", weights, x[cs:cs + chunk_size].float())
         reference[cs:cs + chunk_size] = (state_val + intra).transpose(0, 1)
 
@@ -693,13 +693,13 @@ def _build_fused_moe(u, generator):
     def verify(result):
         _close(torch, result, reference, corr["atol"], corr["rtol"])
 
-    # 参考：逐 slot 选专家 x @ W[e].T 并乘路由权重（收录测试参考，不沿 top_k 求和）。
+    # 参考：逐 slot 选专家 x @ W[e].T 并乘路由权重（收录测试参考，不沿 top_k 求和）；slot 按 top_k 展平到 token。
     flat_ids = topk_ids.view(-1)
     flat_weights = topk_weights.view(-1)
     reference = torch.zeros((num_valid_tokens, N), dtype=torch.float16, device=device)
     for slot in range(num_valid_tokens):
         expert = int(flat_ids[slot])
-        row = torch.matmul(hidden_states[slot], expert_weights[expert].t())
+        row = torch.matmul(hidden_states[slot // top_k], expert_weights[expert].t())
         reference[slot] = row * flat_weights[slot]
 
     return run, verify
@@ -789,7 +789,8 @@ def _build_extend_attention(u, generator):
     # 参考：pref=0 时逐 batch 因果自注意（收录测试无前缀参考），FP32，按 GQA 映射 KV 头。
     reference = torch.zeros((total_ext, HQ, D), dtype=torch.float32, device=device)
     kv_map = torch.arange(HQ, device=device) // kv_group_num
-    causal = torch.triu(torch.ones((ext, ext), dtype=torch.bool, device=device), diagonal=1)
+    # causal 在 head 维广播：logits 为 (ext, HQ, ext)。
+    causal = torch.triu(torch.ones((ext, ext), dtype=torch.bool, device=device), diagonal=1).unsqueeze(1)
     for b in range(B):
         start, stop = b * ext, (b + 1) * ext
         q_b = q_e[start:stop].float()
@@ -1057,8 +1058,9 @@ def _build_parallel_nsa(u, generator):
     # 避免 T=8192 下整行 score 的显存开销；本适配器只接受 B=H=1（首 case 固定值）。
     if B != 1 or H != 1:
         raise ValueError("parallel_nsa_reference_only_covers_single_batch_head")
-    o_ref = torch.empty((T, HQ, V), dtype=torch.float32, device=device)
-    lse_ref = torch.empty((T, HQ), dtype=torch.float32, device=device)
+    # 输出带 batch 维（B=1），参考与内核输出 o/lse 同形。
+    o_ref = torch.empty((1, T, HQ, V), dtype=torch.float32, device=device)
+    lse_ref = torch.empty((1, T, HQ), dtype=torch.float32, device=device)
     kf = k[0, :, 0].float()
     vf = v[0, :, 0].float()
     qf = q[0].float()
@@ -1067,15 +1069,15 @@ def _build_parallel_nsa(u, generator):
         stop = min(start + BS, T)
         logits = torch.einsum("thd,sd->ths", qf[start:stop], kf[:stop]) * scale
         block_of_key = torch.arange(stop, device=device) // BS
-        selected = (block_of_key.view(1, 1, -1) == bi[start:stop].unsqueeze(-1)).any(dim=-1)
+        selected = (block_of_key.view(1, 1, -1) == bi[start:stop].unsqueeze(-1)).any(dim=1, keepdim=True)
         causal = (torch.arange(stop, device=device).view(1, 1, -1) <= torch.arange(start, stop,
                                                                                    device=device).view(-1, 1, 1))
         logits = logits.masked_fill(~(selected & causal), float("-inf"))
         m = logits.amax(-1, keepdim=True)
         ex = torch.exp(logits - m)
         den = ex.sum(-1, keepdim=True)
-        o_ref[start:stop] = torch.einsum("ths,sv->thv", ex / den, vf[:stop])
-        lse_ref[start:stop] = m.squeeze(-1) + torch.log(den.squeeze(-1))
+        o_ref[0, start:stop] = torch.einsum("ths,sv->thv", ex / den, vf[:stop])
+        lse_ref[0, start:stop] = m.squeeze(-1) + torch.log(den.squeeze(-1))
 
     return run, verify
 
