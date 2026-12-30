@@ -69,6 +69,49 @@ def test_tuning_plans():
     assert list(aiu_planner.tuning_plans([((64, 16), 16, (1, 0))], 4)) == [""]
 
 
+@pytest.mark.parametrize("tile", [(64, 128, 256), (128, 64, 256)])
+@pytest.mark.parametrize("blocks,k,stages,enabled", [
+    (14, 2048, 3, False),
+    (16, 512, 3, True),
+    (16, 2048, 4, False),
+    (32, 1024, 4, True),
+    (64, 512, 4, False),
+    (80, 2048, 2, False),
+    (80, 2048, 3, True),
+    (96, 3072, 4, True),
+    (96, 1536, 3, True),
+    (98, 2048, 3, False),
+    (116, 2048, 4, False),
+    (64, 1280, 4, False),
+    (64, 4096, 3, False),
+])
+def test_fixed_mxfp4_writer(tile, blocks, k, stages, enabled):
+    result = aiu_planner.mxfp4_fixed_options((128, 64 * blocks, k), tile, num_warps=4, num_stages=stages,
+                                             reordered=False, device="ZW-M890P2", sms=39)
+    assert result == ({"aiu_plans": "128x1x2,128x1x2"} if enabled else {"aiu_layout_policy": "static"})
+
+
+def test_fixed_mxfp4_scope():
+
+    def options(shape, tile=(128, 128, 256), **kwargs):
+        args = dict(num_warps=4, num_stages=3, reordered=True, device="ZW-M890P2", sms=39)
+        args.update(kwargs)
+        return aiu_planner.mxfp4_fixed_options(shape, tile, **args)
+
+    static = {"aiu_layout_policy": "static"}
+    assert options((128, 39 * 128, 2048)) == {}
+    assert options((128, 40 * 128, 2048)) == static
+    assert options((128, 4096, 2048), num_stages=1) == static
+    assert options((128, 4096, 2048), reordered=False) == static
+    assert options((128, 4096, 2048), (64, 128, 256)) == {}
+    assert options((128, 4096, 2048), (64, 128, 256), reordered=False, num_warps=8) == {}
+    assert options((128, 4096, 2048), reordered=False, device="unknown") == {}
+    assert options((128, 4096, 2048), reordered=False, sms=40) == {}
+    for shape in [(0, 128, 512), (128, 128, 384), (64, 128, 2048)]:
+        with pytest.raises(ValueError):
+            options(shape)
+
+
 def test_options(monkeypatch):
     monkeypatch.setattr(compiler, "is_ppu_device", lambda: True)
     monkeypatch.setattr(compiler.knobs.runtime, "override_arch", None)
