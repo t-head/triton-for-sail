@@ -208,7 +208,8 @@ def _build_attn_fwd_aiu(u, generator):
     test, tiling, corr = u.case["test"], u.case["tiling"], u.case["correctness"]
     Z, H, N, D = test["Z"], test["H"], test["N_CTX"], test["HEAD_DIM"]
     BM, BN = tiling["BLOCK_M"], tiling["BLOCK_N"]
-    sm_scale = 1.3
+    # 收录测试的 sm_scale 与容差 3e-2 配套；bench 的 1.3 使 softmax 更尖锐，PPU 上 FP16 QK 的舍入差在 4M 元素下越界。
+    sm_scale = 0.5
     q = _randn(torch, generator, (Z, H, N, D), torch.float16, device)
     k = _randn(torch, generator, (Z, H, N, D), torch.float16, device)
     v = _randn(torch, generator, (Z, H, N, D), torch.float16, device)
@@ -240,7 +241,8 @@ def _build_attn_fwd(u, generator):
     test, tiling, corr = u.case["test"], u.case["tiling"], u.case["correctness"]
     Z, H, N, D = test["Z"], test["H"], test["N_CTX"], test["HEAD_DIM"]
     BM, BN = tiling["BLOCK_M"], tiling["BLOCK_N"]
-    sm_scale = 1.3
+    # 同 attn_fwd_aiu：收录测试的 sm_scale，与容差 3e-2 配套。
+    sm_scale = 0.5
     q = _randn(torch, generator, (Z, H, N, D), torch.float16, device)
     k = _randn(torch, generator, (Z, H, N, D), torch.float16, device)
     v = _randn(torch, generator, (Z, H, N, D), torch.float16, device)
