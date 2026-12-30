@@ -119,8 +119,44 @@ SmallVector<unsigned> ReduceOpHelper::getScratchRepShape() {
   return smemShape;
 }
 
-unsigned ReduceOpHelper::getScratchSizeInBytes() {
+bool ReduceOpHelper::shouldPadScratch() {
+  unsigned sizeInterWarps = getInterWarpSizeWithUniqueData();
+  if (sizeInterWarps <= 1 || !llvm::isPowerOf2_32(sizeInterWarps))
+    return false;
   auto smemShape = getScratchRepShape();
+  if (product<unsigned>(smemShape) < 256)
+    return false;
+
+  // Count distinct non-axis elements held simultaneously by active lanes in a
+  // warp (multiDimLaneId[axis] == 0). With unpadded stride `sizeInterWarps`,
+  // accesses across 32 x 4-byte shared-memory banks conflict iff
+  // `nonAxisLanes * sizeInterWarps * elemBytes > 128`. Leave already
+  // conflict-free layouts (such as `nonAxisLanes == 1`) unpadded.
+  auto threadsPerWarp = getThreadsPerWarp(srcEncoding, srcShape);
+  unsigned nonAxisLanes = 1;
+  for (unsigned d = 0; d < threadsPerWarp.size(); ++d) {
+    if (d != axis)
+      nonAxisLanes *= threadsPerWarp[d];
+  }
+  if (nonAxisLanes <= 1)
+    return false;
+  unsigned maxElemBytes = 0;
+  for (const auto &ty : srcElementTypes)
+    maxElemBytes =
+        std::max(maxElemBytes, ceil<unsigned>(ty.getIntOrFloatBitWidth(), 8));
+  return static_cast<uint64_t>(nonAxisLanes) * sizeInterWarps * maxElemBytes >
+         128;
+}
+
+SmallVector<unsigned> ReduceOpHelper::getPaddedScratchRepShape() {
+  auto smemShape = getScratchRepShape();
+  if (shouldPadScratch())
+    smemShape[axis] = getInterWarpSizeWithUniqueData() + 1;
+  return smemShape;
+}
+
+unsigned ReduceOpHelper::getScratchSizeInBytes() {
+  auto smemShape = getPaddedScratchRepShape();
   auto elems = product<unsigned>(smemShape);
 
   unsigned bytesPerElem = 0;

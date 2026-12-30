@@ -59,6 +59,10 @@ public:
   // The shape of the shared memory space needed for the reduction.
   SmallVector<unsigned> getScratchRepShape();
 
+  bool shouldPadScratch();
+
+  SmallVector<unsigned> getPaddedScratchRepShape();
+
   SmallVector<unsigned> getOrderWithAxisAtBeginning();
 
   unsigned getScratchSizeInBytes();
