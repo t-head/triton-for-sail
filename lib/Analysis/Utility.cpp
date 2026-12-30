@@ -1,6 +1,7 @@
 #include "triton/Analysis/Utility.h"
 
 #include <deque>
+#include <numeric>
 
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
@@ -123,29 +124,47 @@ bool ReduceOpHelper::shouldPadScratch() {
   unsigned sizeInterWarps = getInterWarpSizeWithUniqueData();
   if (sizeInterWarps <= 1 || !llvm::isPowerOf2_32(sizeInterWarps))
     return false;
-  auto smemShape = getScratchRepShape();
-  if (product<unsigned>(smemShape) < 256)
+
+  // +1 element padding only breaks 4B SMEM bank conflicts when every operand
+  // is >= 4 bytes; sub-4B types would lose vectorized 1-barrier loads.
+  if (llvm::any_of(srcElementTypes, [](Type ty) {
+        return ceil<unsigned>(ty.getIntOrFloatBitWidth(), 8) < 4;
+      }))
     return false;
 
-  // Count distinct non-axis elements held simultaneously by active lanes in a
-  // warp (multiDimLaneId[axis] == 0). With unpadded stride `sizeInterWarps`,
-  // accesses across 32 x 4-byte shared-memory banks conflict iff
-  // `nonAxisLanes * sizeInterWarps * elemBytes > 128`. Leave already
-  // conflict-free layouts (such as `nonAxisLanes == 1`) unpadded.
+  // Across 32 x 4-byte shared-memory banks (128B cycle), active writer lanes
+  // (multiDimLaneId[axis] == 0) step by `baseBytes * W` (unpadded) vs
+  // `baseBytes * (W + 1)` (padded) along each non-axis dim. Pad only when `+1`
+  // strictly increases the distinct bank count (avoiding futile padding when
+  // `baseBytes % 128 == 0`, which hurts 1-barrier vectorized loads).
+  auto smemShape = getScratchRepShape();
+  auto smemOrder = getOrderWithAxisAtBeginning();
   auto threadsPerWarp = getThreadsPerWarp(srcEncoding, srcShape);
-  unsigned nonAxisLanes = 1;
-  for (unsigned d = 0; d < threadsPerWarp.size(); ++d) {
-    if (d != axis)
-      nonAxisLanes *= threadsPerWarp[d];
+  auto contigPerThread = getContigPerThread(srcTy);
+  constexpr uint64_t kBankCycleBytes = 128;
+  uint64_t prefixMod = 1;
+  for (size_t i = 1; i < smemOrder.size(); ++i) {
+    unsigned d = smemOrder[i];
+    uint64_t lanes = threadsPerWarp[d];
+    if (lanes > 1) {
+      uint64_t contigMod =
+          std::max<uint64_t>(1, contigPerThread[d]) % kBankCycleBytes;
+      for (Type ty : srcElementTypes) {
+        uint64_t elemBytes = ceil<unsigned>(ty.getIntOrFloatBitWidth(), 8);
+        uint64_t baseMod =
+            (contigMod * prefixMod * elemBytes) % kBankCycleBytes;
+        auto distinctBanks = [&](uint64_t stride) {
+          return std::min(lanes,
+                          kBankCycleBytes /
+                              std::gcd(baseMod * stride, kBankCycleBytes));
+        };
+        if (distinctBanks(sizeInterWarps + 1) > distinctBanks(sizeInterWarps))
+          return true;
+      }
+    }
+    prefixMod = (prefixMod * (smemShape[d] % kBankCycleBytes)) % kBankCycleBytes;
   }
-  if (nonAxisLanes <= 1)
-    return false;
-  unsigned maxElemBytes = 0;
-  for (const auto &ty : srcElementTypes)
-    maxElemBytes =
-        std::max(maxElemBytes, ceil<unsigned>(ty.getIntOrFloatBitWidth(), 8));
-  return static_cast<uint64_t>(nonAxisLanes) * sizeInterWarps * maxElemBytes >
-         128;
+  return false;
 }
 
 SmallVector<unsigned> ReduceOpHelper::getPaddedScratchRepShape() {
