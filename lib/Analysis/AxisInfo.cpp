@@ -180,7 +180,29 @@ public:
   AxisInfo
   getAxisInfo(OpTy op,
               ArrayRef<const dataflow::Lattice<AxisInfo> *> operands) override {
-    return operands[0]->getValue();
+    const auto &info = operands[0]->getValue();
+    if constexpr (std::is_same_v<OpTy, arith::TruncIOp> ||
+                  std::is_same_v<OpTy, arith::ExtSIOp> ||
+                  std::is_same_v<OpTy, arith::ExtUIOp>) {
+      if (auto value = info.getConstantValue()) {
+        unsigned srcWidth =
+            getElementTypeOrSelf(op.getIn()).getIntOrFloatBitWidth();
+        unsigned dstWidth =
+            getElementTypeOrSelf(op.getType()).getIntOrFloatBitWidth();
+        std::optional<int64_t> result;
+        if (srcWidth <= 64 && dstWidth <= 64) {
+          APInt bits(srcWidth, *value);
+          // AxisInfo stores the bit pattern, like ConstantOpAxisInfoVisitor.
+          if constexpr (std::is_same_v<OpTy, arith::ExtSIOp>)
+            result = bits.sext(dstWidth).getZExtValue();
+          else
+            result = bits.zextOrTrunc(dstWidth).getZExtValue();
+        }
+        return AxisInfo(info.getContiguity(), info.getDivisibility(),
+                        info.getConstancy(), result);
+      }
+    }
+    return info;
   }
 };
 
@@ -727,22 +749,26 @@ public:
     std::optional<int64_t> constantValue;
     if (auto known = compareKnownRange(getPredicate(op), op.getLhs(),
                                        op.getRhs(), shape)) {
-      return AxisInfo(/*contiguity=*/AxisInfo::DimVectorT(rank, 1),
-                      /*divisibility=*/AxisInfo::DimVectorT(rank, 1),
-                      /*constancy=*/AxisInfo::DimVectorT(shape.begin(),
-                                                         shape.end()),
-                      known);
+      return AxisInfo(
+          /*contiguity=*/AxisInfo::DimVectorT(rank, 1),
+          /*divisibility=*/AxisInfo::DimVectorT(rank, 1),
+          /*constancy=*/AxisInfo::DimVectorT(shape.begin(), shape.end()),
+          known);
     }
     for (short d = 0; d < rank; ++d) {
       int64_t constHint;
       if (lhsInfo.getConstantValue().has_value() &&
           rhsInfo.getConstantValue().has_value()) {
         constHint = shape[d];
-        constantValue =
-            compare(getPredicate(op), lhsInfo.getConstantValue().value(),
-                    rhsInfo.getConstantValue().value())
-                ? 1
-                : 0;
+        // Interpret both bit patterns at the operand width, including for
+        // signed predicates on zero-extended splat constants.
+        auto ty = dyn_cast<IntegerType>(getElementTypeOrSelf(op.getLhs()));
+        if (ty && ty.getWidth() <= 64) {
+          unsigned width = ty.getWidth();
+          constantValue = arith::applyCmpPredicate(
+              getPredicate(op), APInt(width, *lhsInfo.getConstantValue()),
+              APInt(width, *rhsInfo.getConstantValue()));
+        }
       } else {
         // Case 1: lhs and rhs are both partial constants
         constHint = gcd(lhsInfo.getConstancy(d), rhsInfo.getConstancy(d));
@@ -793,9 +819,9 @@ private:
   // constant is uniform whenever the predicate cannot change truth value inside
   // the range. Reporting it as a constant lets SelectOp keep the operand's
   // contiguity instead of dropping it to gcd(..., 1).
-  std::optional<int64_t>
-  compareKnownRange(arith::CmpIPredicate predicate, Value lhs, Value rhs,
-                    ArrayRef<int64_t> shape) {
+  std::optional<int64_t> compareKnownRange(arith::CmpIPredicate predicate,
+                                           Value lhs, Value rhs,
+                                           ArrayRef<int64_t> shape) {
     if (shape.size() != 1)
       return {};
     auto fromRange = [&](Value rangeVal, Value constant,
@@ -873,35 +899,6 @@ private:
   static bool lePredicate(arith::CmpIPredicate predicate) {
     return predicate == arith::CmpIPredicate::sle ||
            predicate == arith::CmpIPredicate::ule;
-  }
-
-  static bool compare(arith::CmpIPredicate predicate, int64_t lhs,
-                      int64_t rhs) {
-    switch (predicate) {
-    case arith::CmpIPredicate::eq:
-      return lhs == rhs;
-    case arith::CmpIPredicate::ne:
-      return lhs != rhs;
-    case arith::CmpIPredicate::slt:
-      return lhs < rhs;
-    case arith::CmpIPredicate::sle:
-      return lhs <= rhs;
-    case arith::CmpIPredicate::sgt:
-      return lhs > rhs;
-    case arith::CmpIPredicate::sge:
-      return lhs >= rhs;
-    case arith::CmpIPredicate::ult:
-      return (uint64_t)lhs < (uint64_t)rhs;
-    case arith::CmpIPredicate::ule:
-      return (uint64_t)lhs <= (uint64_t)rhs;
-    case arith::CmpIPredicate::ugt:
-      return (uint64_t)lhs > (uint64_t)rhs;
-    case arith::CmpIPredicate::uge:
-      return (uint64_t)lhs >= (uint64_t)rhs;
-    default:
-      break;
-    }
-    llvm_unreachable("unknown comparison predicate");
   }
 };
 

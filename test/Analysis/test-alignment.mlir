@@ -385,7 +385,7 @@ tt.func @cmp_range_signed_bounds() {
   %cmp10 = arith.cmpi ult, %cross, %minus_one : tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 255}}
   %small = arith.constant dense<-1> : tensor<128xi8>
-  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 255}}
+  // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [128], constant_value = 4294967295}}
   %extended = arith.extsi %small : tensor<128xi8> to tensor<128xi32>
   // expected-remark @below {{contiguity = [1], divisibility = [1], constancy = [1], constant_value = <none>}}
   %cast_cmp = arith.cmpi slt, %pos, %extended : tensor<128xi32>
