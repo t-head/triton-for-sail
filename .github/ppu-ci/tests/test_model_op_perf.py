@@ -1838,6 +1838,55 @@ class BuildEnvironmentTests(unittest.TestCase):
                 CONTROL.run_process(command, root, {}, log, 2)
             self.assertIn("model-op-perf: process_timeout; last lines of slow.log:\nstarted", errors.getvalue())
 
+    def test_dependency_install_switches_mirror_after_timeout_or_failure(self):
+        # 首选镜像超时或失败后换备用镜像重试，输出追加到同一份日志；最后一次仍超时则原样抛出 process_timeout。
+        self.assertEqual(len(CONTROL.DEPENDENCY_INDEXES), len(CONTROL.DEPENDENCY_TIMEOUTS))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            log = root / "dependencies.log"
+            calls = []
+
+            def slow_then_ok(command, cwd, env, path, timeout, deadline=None, append=False):
+                calls.append((command[command.index("-i") + 1], timeout, append))
+                if len(calls) == 1:
+                    raise CONTROL.Rejected("process_timeout")
+                path.write_text("retry\n", encoding="utf-8")
+                return 0
+
+            with mock.patch.object(CONTROL, "run_process", slow_then_ok):
+                self.assertEqual(CONTROL.install_dependencies("python", "requirements.txt", root, {}, log, None), 0)
+            self.assertEqual(calls, [(CONTROL.DEPENDENCY_INDEX, 1800, False),
+                                     (CONTROL.FALLBACK_DEPENDENCY_INDEX, 900, True)])
+            self.assertEqual(log.read_text(encoding="utf-8"), "retry\n")
+            calls.clear()
+
+            def failing(command, cwd, env, path, timeout, deadline=None, append=False):
+                calls.append(append)
+                return 1
+
+            errors = io.StringIO()
+            with mock.patch.object(CONTROL, "run_process", failing), contextlib.redirect_stderr(errors):
+                self.assertEqual(CONTROL.install_dependencies("python", "requirements.txt", root, {}, log, None), 1)
+            self.assertEqual(calls, [False, True])
+            self.assertEqual(errors.getvalue().count("model-op-perf: build_dependencies_install_failed;"), 2)
+            calls.clear()
+
+            def always_slow(command, cwd, env, path, timeout, deadline=None, append=False):
+                calls.append(append)
+                raise CONTROL.Rejected("process_timeout")
+
+            with mock.patch.object(CONTROL, "run_process", always_slow), \
+                    self.assertRaisesRegex(CONTROL.Rejected, "^process_timeout$"):
+                CONTROL.install_dependencies("python", "requirements.txt", root, {}, log, None)
+            self.assertEqual(calls, [False, True])
+            # 真实子进程：追加模式把第二次输出接到同一份日志，默认模式拒绝覆盖已有日志。
+            for index, append in enumerate((False, True)):
+                CONTROL.run_process([sys.executable, "-c", f"print('attempt {index}')"], root, {}, root / "append.log",
+                                    30, append=append)
+            self.assertEqual((root / "append.log").read_text(encoding="utf-8").splitlines(), ["attempt 0", "attempt 1"])
+            with self.assertRaises(FileExistsError):
+                CONTROL.run_process([sys.executable, "-c", "print('third')"], root, {}, root / "append.log", 30)
+
     def test_every_build_step_log_is_an_expected_result_log(self):
         # execute 为两侧各交付四份构建步骤日志；报告与NAS元数据按同一份清单核对，缺一项即判为意外文件。
         logs = CONTROL.expected_logs()

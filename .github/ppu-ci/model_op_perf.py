@@ -76,6 +76,11 @@ MAX_LOG = 8 * 1024 * 1024
 PROXY_VARIABLES = ("http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
                    "ALL_PROXY")
 DEPENDENCY_INDEX = "https://mirrors.aliyun.com/pypi/simple/"
+# 镜像下载偶发龟速（27.8 MB 的 cmake wheel 曾在 900 秒内下不完）：首选镜像放宽到 30 分钟，仍失败再换备用公开
+# 镜像重试一次；pip 的 --timeout 只约束连接与单次读，对持续滴流的下载无效，只能靠总预算与换源。
+FALLBACK_DEPENDENCY_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple/"
+DEPENDENCY_INDEXES = (DEPENDENCY_INDEX, FALLBACK_DEPENDENCY_INDEX)
+DEPENDENCY_TIMEOUTS = (1800, 900)
 MAX_TOTAL = 160 * 1024 * 1024
 PERMISSIONS = {"write", "maintain", "admin"}
 
@@ -603,13 +608,13 @@ def terminate_group(process):
     require(process.poll() is not None, "process_cleanup_timeout")
 
 
-def run_process(command, cwd, env, log, timeout, deadline=None):
+def run_process(command, cwd, env, log, timeout, deadline=None, append=False):
     budget = min(timeout, max(0, deadline - time.monotonic())) if deadline else timeout
     require(budget > 0, "cluster_budget_exhausted")
     log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    with open(log, "xb") as stream:
+    with open(log, "ab" if append else "xb") as stream:
         process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stream,
                                    stderr=subprocess.STDOUT, start_new_session=True)
         try:
@@ -642,6 +647,29 @@ def require_succeeded(returncode, log, reason, limit=40):
     if returncode != 0:
         report_tail(log, reason, limit)
     require(returncode == 0, reason)
+
+
+def install_dependencies(python, requirements, side_root, env, log, deadline):
+    """按 DEPENDENCY_INDEXES 依次尝试；上一次失败或超时就换下一个镜像，输出追加到同一份日志。
+    返回最后一次尝试的退出码，由调用方判定；最后一次尝试仍超时则原样抛出 process_timeout。"""
+    command = [
+        str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--retries", "5", "--timeout", "60",
+        "-r",
+        str(requirements)
+    ]
+    rc = None
+    last = len(DEPENDENCY_INDEXES) - 1
+    for attempt, (index, limit) in enumerate(zip(DEPENDENCY_INDEXES, DEPENDENCY_TIMEOUTS)):
+        try:
+            rc = run_process(command + ["-i", index], side_root, env, log, limit, deadline, append=attempt > 0)
+        except Rejected as error:
+            if str(error) != "process_timeout" or attempt == last:
+                raise
+            continue
+        if rc == 0:
+            return 0
+        report_tail(log, "build_dependencies_install_failed")
+    return rc
 
 
 def extract_source(archive, target):
@@ -838,11 +866,8 @@ def execute(args):
             # 校验），再做不启用隔离的构建；只有这一步访问 pip 源。
             dependency_log = side + ".dependencies.log"
             try:
-                rc = run_process([
-                    str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--retries", "5",
-                    "--timeout", "60", "-r",
-                    str(source / "python" / "requirements.txt"), "-i", DEPENDENCY_INDEX
-                ], side_root, dependency_environment(env), results / dependency_log, 900, deadline)
+                rc = install_dependencies(python, source / "python" / "requirements.txt", side_root,
+                                          dependency_environment(env), results / dependency_log, deadline)
             finally:
                 transfer_available(results, remote, [dependency_log])
             require_succeeded(rc, results / dependency_log, "build_dependencies_install_failed")
