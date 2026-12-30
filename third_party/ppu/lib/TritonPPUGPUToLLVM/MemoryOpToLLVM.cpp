@@ -411,6 +411,8 @@ LogicalResult lowerPPULdMatrix(
     }
   }
   srcVals = permStrides.inverse().apply(srcVals);
+  if (maybePermutation)
+    srcVals = maybePermutation->inverse().apply(srcVals);
 
   auto structTy = LLVM::LLVMStructType::getLiteral(
       ctx, SmallVector<Type>(srcVals.size(), llvmElemTy));
