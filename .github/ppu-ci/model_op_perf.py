@@ -172,7 +172,9 @@ def atomic_bytes(path, data):
     directory = open_directory(path.parent)
     temporary = f".{path.name}.{os.getpid()}.{time.monotonic_ns()}"
     try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        # 交付到 NAS 的文件由 pod 内的 root 写入，而 runner 容器是非 root：必须全局可读，否则对账步骤全部 EACCES。
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=directory)
+        os.fchmod(fd, 0o644)
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
@@ -614,7 +616,11 @@ def run_process(command, cwd, env, log, timeout, deadline=None, append=False):
     log = Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    with open(log, "ab" if append else "xb") as stream:
+    # 日志同样交读到 NAS 供非 root 的 runner 读取：显式 0644，不依赖 pod 的 umask。
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_EXCL), 0o644)
+    os.fchmod(fd, 0o644)
+    stream = os.fdopen(fd, "ab" if append else "wb")
+    with stream:
         process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stream,
                                    stderr=subprocess.STDOUT, start_new_session=True)
         try:
@@ -815,6 +821,8 @@ def execute(args):
             "pod_must_not_receive_credentials")
     root = Path(os.path.abspath(args.local_root))
     require(str(root) == "/workspace/model-op-perf", "build_must_be_fixed_pod_local")
+    # pod 内以 root 运行、runner 容器以非 root 读取 NAS 交接目录：新建目录与文件必须全局可读，不受镜像 umask 影响。
+    os.umask(0o022)
     require(not root.exists(), "local_run_already_exists")
     root.mkdir(parents=True)
     results = root / "results"
@@ -1403,11 +1411,12 @@ def wait_for_results(results, cluster_status, limit=RESULT_VISIBILITY_TIMEOUT, p
         try:
             bounded_read(results, "completion.json")
             return waited
-        except OSError:
-            pass
+        except OSError as exc:
+            reason = type(exc).__name__
         if waited >= budget:
+            print(f"results still unreadable after {waited}s: {reason}", file=sys.stderr, flush=True)
             return waited
-        print(f"results not visible yet; waited {waited}s of {budget}s", file=sys.stderr, flush=True)
+        print(f"results not visible yet ({reason}); waited {waited}s of {budget}s", file=sys.stderr, flush=True)
         time.sleep(pause)
         waited += pause
 

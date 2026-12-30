@@ -10,6 +10,7 @@ import importlib.util
 import io
 import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1886,6 +1887,15 @@ class BuildEnvironmentTests(unittest.TestCase):
             self.assertEqual((root / "append.log").read_text(encoding="utf-8").splitlines(), ["attempt 0", "attempt 1"])
             with self.assertRaises(FileExistsError):
                 CONTROL.run_process([sys.executable, "-c", "print('third')"], root, {}, root / "append.log", 30)
+            # pod 以 root 写入、非 root 的 runner 读取：交付文件与日志必须全局可读，即使 pod 的 umask 是 077。
+            previous = os.umask(0o077)
+            try:
+                CONTROL.atomic_bytes(root / "delivered.json", b"{}\n")
+                CONTROL.run_process([sys.executable, "-c", "print('log')"], root, {}, root / "delivered.log", 30)
+            finally:
+                os.umask(previous)
+            for name in ("delivered.json", "delivered.log"):
+                self.assertEqual(stat.S_IMODE(os.stat(root / name).st_mode), 0o644, name)
 
     def test_report_waits_boundedly_for_results_to_become_visible(self):
         # 对账前有界等待 completion.json 可读：成功后最多等 RESULT_VISIBILITY_TIMEOUT，cluster 未成功只等两个周期；
@@ -1903,17 +1913,19 @@ class BuildEnvironmentTests(unittest.TestCase):
             with mock.patch.object(CONTROL.time, "sleep", appearing), contextlib.redirect_stderr(errors):
                 waited = CONTROL.wait_for_results(root, "succeeded", limit=300, pause=15)
             self.assertEqual((waited, sleeps), (45, [15, 15, 15]))
-            self.assertEqual(errors.getvalue().count("results not visible yet; waited "), 3)
-            self.assertIn("waited 30s of 300s", errors.getvalue())
+            self.assertEqual(errors.getvalue().count("results not visible yet ("), 3)
+            self.assertIn("results not visible yet (FileNotFoundError); waited 30s of 300s", errors.getvalue())
             (root / "completion.json").unlink()
             sleeps.clear()
 
             def never(seconds):
                 sleeps.append(seconds)
 
-            with mock.patch.object(CONTROL.time, "sleep", never):
+            errors = io.StringIO()
+            with mock.patch.object(CONTROL.time, "sleep", never), contextlib.redirect_stderr(errors):
                 self.assertEqual(CONTROL.wait_for_results(root, "failed", limit=300, pause=15), 30)
             self.assertEqual(sleeps, [15, 15])
+            self.assertTrue(errors.getvalue().endswith("results still unreadable after 30s: FileNotFoundError\n"))
             self.assertEqual(CONTROL.wait_for_results(root / "missing", "succeeded", limit=0, pause=15), 0)
             req = request()
             with mock.patch.object(CONTROL, "wait_for_results") as waiting:
