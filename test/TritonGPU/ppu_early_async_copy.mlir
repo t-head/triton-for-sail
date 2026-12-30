@@ -13,7 +13,8 @@
 
 module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
   // 1. Multi-buffer loop: async_copy(sc) hoists before pv0, async_copy(kv0)
-  // hoists after pv0 and before pv1, async_copy(kv1) stays after pv1, and
+  // hoists after pv0's warp_group_dot_wait (so no async WGMMA is in flight at
+  // the hoist point) and before pv1, async_copy(kv1) stays after pv1, and
   // async_wait {num = 3} + per-copy async_commit_group are preserved.
   // CHECK-LABEL: tt.func @multi_buffer_hoist_sc_and_kv0_before_pv1
   // CHECK: %[[SC_ALLOC:.*]] = ttg.local_alloc : () -> !ttg.memdesc<2x64xf32,
@@ -26,10 +27,10 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   // CHECK:   %[[CP_SC:.*]] = ttg.async_copy_global_to_local {{.*}}, %[[SC_NEXT]]
   // CHECK:   ttg.async_commit_group tokens %[[CP_SC]]
   // CHECK:   %[[PV0:.*]] = ttpg.warp_group_dot {{.*}} {inputPrecision = 0 : i32, isAsync = true
+  // CHECK:   ttpg.warp_group_dot_wait %[[PV0]]
   // CHECK:   %[[KV0_NEXT:.*]] = ttg.memdesc_index %[[KV0_ALLOC]][
   // CHECK:   %[[CP_KV0:.*]] = ttg.async_copy_global_to_local {{.*}}, %[[KV0_NEXT]]
   // CHECK:   ttg.async_commit_group tokens %[[CP_KV0]]
-  // CHECK:   ttpg.warp_group_dot_wait %[[PV0]]
   // CHECK:   %[[PV1:.*]] = ttpg.warp_group_dot {{.*}} {inputPrecision = 0 : i32, isAsync = true
   // CHECK:   ttpg.warp_group_dot_wait %[[PV1]]
   // CHECK:   %[[KV1_NEXT:.*]] = ttg.memdesc_index %[[KV1_ALLOC]][
@@ -97,6 +98,7 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   // CHECK:   ttg.async_copy_global_to_local
   // CHECK:   ttg.async_commit_group
   // CHECK:   ttpg.warp_group_dot
+  // CHECK-NOT: tt.load
   // CHECK:   scf.yield
   tt.func @hoist_indirect_index_load(
       %idx_ptr: tensor<64x!tt.ptr<i32>, #blocked_sc>, %sc_ptr: tensor<64x!tt.ptr<f32>, #blocked_sc>,
@@ -204,8 +206,9 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return %res#0 : tensor<64x16xf32, #mma>
   }
 
-  // 5. Respects sunk warp_group_dot_wait: async_copy(kv0) stays after w0 and
-  // hoists before d2; async_copy(kv1) stays after w1/w2.
+  // 5. Partial warp_group_dot_wait {pendings = 1} leaves d1 in flight, so
+  // async_copy(kv0) must NOT hoist into the in-flight window (which would
+  // cause MembarAnalysis to clear d1's SMEM read interval prematurely).
   // CHECK-LABEL: tt.func @respects_sunk_warp_group_dot_wait
   // CHECK: %[[KV0_ALLOC:.*]] = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN,
   // CHECK: %[[KV1_ALLOC:.*]] = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN,
@@ -214,12 +217,13 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   // CHECK:   %[[D0:.*]] = ttpg.warp_group_dot
   // CHECK:   %[[D1:.*]] = ttpg.warp_group_dot
   // CHECK:   ttpg.warp_group_dot_wait %[[D0]], {{.*}} {pendings = 1 : i32}
-  // CHECK:   %[[KV0_NEXT:.*]] = ttg.memdesc_index %[[KV0_ALLOC]][
-  // CHECK:   %[[CP_KV0:.*]] = ttg.async_copy_global_to_local {{.*}}, %[[KV0_NEXT]]
-  // CHECK:   ttg.async_commit_group tokens %[[CP_KV0]]
+  // CHECK-NOT: ttg.async_copy_global_to_local
   // CHECK:   %[[D2:.*]] = ttpg.warp_group_dot
   // CHECK:   ttpg.warp_group_dot_wait %[[D1]], {{.*}} {pendings = 1 : i32}
   // CHECK:   ttpg.warp_group_dot_wait %[[D2]], {{.*}} {pendings = 0 : i32}
+  // CHECK:   %[[KV0_NEXT:.*]] = ttg.memdesc_index %[[KV0_ALLOC]][
+  // CHECK:   %[[CP_KV0:.*]] = ttg.async_copy_global_to_local {{.*}}, %[[KV0_NEXT]]
+  // CHECK:   ttg.async_commit_group tokens %[[CP_KV0]]
   // CHECK:   %[[KV1_NEXT:.*]] = ttg.memdesc_index %[[KV1_ALLOC]][
   // CHECK:   %[[CP_KV1:.*]] = ttg.async_copy_global_to_local {{.*}}, %[[KV1_NEXT]]
   // CHECK:   ttg.async_commit_group tokens %[[CP_KV1]]
@@ -623,5 +627,147 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
       scf.yield %false, %alias, %total : i1, !ttg.memdesc<2x64xf32, #shared_sc, #smem, mutable>, f32
     }
     tt.return %result#2 : f32
+  }
+
+  // 15. Inner scf.for nested inside scf.if inside an outer scf.for: an async
+  // WGMMA reading %slot launched in the scf.if (after the inner loop or in the
+  // else branch) and carried over the outer loop backedge must prevent
+  // hoisting the inner refill copy ahead of warp_group_dot_wait.
+  // CHECK-LABEL: tt.func @nested_if_outer_loop_backedge_wgmma
+  // CHECK: scf.if
+  // CHECK:   scf.for
+  // CHECK-NOT: ttg.async_copy_global_to_local
+  // CHECK:     ttpg.warp_group_dot_wait
+  // CHECK:     ttg.async_copy_global_to_local
+  tt.func @nested_if_outer_loop_backedge_wgmma(
+      %refill: tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv>,
+      %b: !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>,
+      %input: tensor<64xf32, #blocked_sc>, %cond: i1)
+      -> tensor<64x16xf32, #mma> {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %c2 = arith.constant 2 : i32
+    %zero = arith.constant dense<0.0> : tensor<64x16xf32, #mma>
+    %scalar_zero = arith.constant 0.0 : f32
+    %buffer = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %slot = ttg.memdesc_index %buffer[%c0] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %outer = scf.for %o = %c0 to %c2 step %c1 iter_args(%outstanding = %zero) -> (tensor<64x16xf32, #mma>) : i32 {
+      %next = scf.if %cond -> (tensor<64x16xf32, #mma>) {
+        %inner:2 = scf.for %i = %c0 to %c1 step %c1 iter_args(%acc = %outstanding, %sum = %scalar_zero) -> (tensor<64x16xf32, #mma>, f32) : i32 {
+          %entry = ttg.async_wait {num = 0 : i32}
+          %r = "tt.reduce"(%input) <{axis = 0 : i32}> ({
+          ^bb0(%x: f32, %y: f32):
+            %s = arith.addf %x, %y : f32
+            tt.reduce.return %s : f32
+          }) : (tensor<64xf32, #blocked_sc>) -> f32
+          %completed = ttpg.warp_group_dot_wait %acc {pendings = 0 : i32} : tensor<64x16xf32, #mma>
+          %copy = ttg.async_copy_global_to_local %refill, %slot : tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x64xf8E4M3FN, #shared_a, #smem, mutable>
+          %commit = ttg.async_commit_group tokens %copy
+          %next_sum = arith.addf %sum, %r : f32
+          scf.yield %completed, %next_sum : tensor<64x16xf32, #mma>, f32
+        }
+        %ready = ttg.async_wait {num = 0 : i32}
+        %launch = ttpg.warp_group_dot %slot, %b, %inner#0 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+        scf.yield %launch : tensor<64x16xf32, #mma>
+      } else {
+        %launch_else = ttpg.warp_group_dot %slot, %b, %outstanding {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+        scf.yield %launch_else : tensor<64x16xf32, #mma>
+      }
+      scf.yield %next : tensor<64x16xf32, #mma>
+    }
+    %final = ttpg.warp_group_dot_wait %outer {pendings = 0 : i32} : tensor<64x16xf32, #mma>
+    tt.return %final : tensor<64x16xf32, #mma>
+  }
+
+  // 16. Async TMA local-to-global store launched after refill and carried over
+  // the loop backedge: a partial async_tma_store_wait {pendings = 1} only
+  // retires the older store (%other), leaving %slot's TMA store in flight, so
+  // the refill copy must NOT hoist ahead of reduce.
+  // CHECK-LABEL: tt.func @backedge_tma_store_partial_wait
+  // CHECK: scf.for
+  // CHECK:   ttpg.async_tma_store_wait {pendings = 1 : i32}
+  // CHECK-NOT: ttg.async_copy_global_to_local
+  // CHECK:   "tt.reduce"
+  // CHECK:   ttg.async_copy_global_to_local
+  tt.func @backedge_tma_store_partial_wait(
+      %refill: tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv>,
+      %desc0: !tt.tensordesc<tensor<64x64xf8E4M3FN, #shared_a>>,
+      %desc1: !tt.tensordesc<tensor<64x64xf8E4M3FN, #shared_a>>,
+      %other: !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>,
+      %input: tensor<64xf32, #blocked_sc>) -> f32 {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %c2 = arith.constant 2 : i32
+    %scalar_zero = arith.constant 0.0 : f32
+    %buffer = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %slot = ttg.memdesc_index %buffer[%c0] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %sum = scf.for %i = %c0 to %c2 step %c1 iter_args(%acc = %scalar_zero) -> (f32) : i32 {
+      ttpg.async_tma_store_wait {pendings = 1 : i32}
+      %r = "tt.reduce"(%input) <{axis = 0 : i32}> ({
+      ^bb0(%x: f32, %y: f32):
+        %s = arith.addf %x, %y : f32
+        tt.reduce.return %s : f32
+      }) : (tensor<64xf32, #blocked_sc>) -> f32
+      %copy = ttg.async_copy_global_to_local %refill, %slot : tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %commit = ttg.async_commit_group tokens %copy
+      %ready = ttg.async_wait %commit {num = 0 : i32}
+      ttpg.async_tma_copy_local_to_global %desc0[%c0, %c0] %other : !tt.tensordesc<tensor<64x64xf8E4M3FN, #shared_a>>, !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      ttpg.async_tma_copy_local_to_global %desc1[%c0, %c0] %slot : !tt.tensordesc<tensor<64x64xf8E4M3FN, #shared_a>>, !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %next = arith.addf %acc, %r : f32
+      scf.yield %next : f32
+    }
+    ttpg.async_tma_store_wait {pendings = 0 : i32}
+    tt.return %sum : f32
+  }
+
+  // 17. When overlapped async dots (d0, d1) are fully drained by a
+  // warp_group_dot_wait {pendings = 0} before d2, both refills hoist after the
+  // draining wait and before d2.
+  // CHECK-LABEL: tt.func @hoist_after_drained_overlapped_dots
+  // CHECK: %[[KV0_ALLOC:.*]] = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN,
+  // CHECK: %[[KV1_ALLOC:.*]] = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN,
+  // CHECK: scf.for
+  // CHECK:   %[[D0:.*]] = ttpg.warp_group_dot
+  // CHECK:   %[[D1:.*]] = ttpg.warp_group_dot
+  // CHECK:   ttpg.warp_group_dot_wait %[[D0]], %[[D1]], {{.*}} {pendings = 0 : i32}
+  // CHECK:   %[[KV0_NEXT:.*]] = ttg.memdesc_index %[[KV0_ALLOC]][
+  // CHECK:   %[[CP_KV0:.*]] = ttg.async_copy_global_to_local {{.*}}, %[[KV0_NEXT]]
+  // CHECK:   ttg.async_commit_group tokens %[[CP_KV0]]
+  // CHECK:   %[[KV1_NEXT:.*]] = ttg.memdesc_index %[[KV1_ALLOC]][
+  // CHECK:   %[[CP_KV1:.*]] = ttg.async_copy_global_to_local {{.*}}, %[[KV1_NEXT]]
+  // CHECK:   ttg.async_commit_group tokens %[[CP_KV1]]
+  // CHECK:   %[[D2:.*]] = ttpg.warp_group_dot
+  // CHECK:   ttpg.warp_group_dot_wait %[[D2]], {{.*}} {pendings = 0 : i32}
+  // CHECK:   scf.yield
+  tt.func @hoist_after_drained_overlapped_dots(
+      %kv0_ptr: tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv>, %kv1_ptr: tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv>,
+      %kv2_smem: !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>, %b: !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>,
+      %init_tok: !ttg.async.token, %n: i32) -> (tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %z = arith.constant dense<0.0> : tensor<64x16xf32, #mma>
+    %kv0_alloc = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %kv1_alloc = ttg.local_alloc : () -> !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable>
+    %res:8 = scf.for %iv = %c0 to %n step %c1 iter_args(
+        %acc0 = %z, %acc1 = %z, %acc2 = %z, %idx = %c0, %t0_0 = %init_tok, %t0_1 = %init_tok, %t1_0 = %init_tok, %t1_1 = %init_tok)
+        -> (tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, i32, !ttg.async.token, !ttg.async.token, !ttg.async.token, !ttg.async.token) : i32 {
+      %w = ttg.async_wait %t0_0, %t1_0 {num = 2 : i32}
+      %kv0_v = ttg.memdesc_index %kv0_alloc[%idx] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %kv1_v = ttg.memdesc_index %kv1_alloc[%idx] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %d0 = ttpg.warp_group_dot %kv0_v, %b, %acc0 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %d1 = ttpg.warp_group_dot %kv1_v, %b, %acc1 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %w01:5 = ttpg.warp_group_dot_wait %d0, %d1, %kv0_v, %kv1_v, %b {pendings = 0 : i32} : tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>, !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>, !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>
+      %d2 = ttpg.warp_group_dot %kv2_smem, %b, %acc2 {inputPrecision = 0 : i32, isAsync = true, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable> * !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable> -> tensor<64x16xf32, #mma>
+      %w2:3 = ttpg.warp_group_dot_wait %d2, %kv2_smem, %b {pendings = 0 : i32} : tensor<64x16xf32, #mma>, !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>, !ttg.memdesc<64x16xf8E4M3FN, #shared_t, #smem, mutable>
+      %nidx = arith.xori %idx, %c1 : i32
+      %kv0_i = ttg.memdesc_index %kv0_alloc[%nidx] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %cp_kv0 = ttg.async_copy_global_to_local %kv0_ptr, %kv0_i : tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %g_kv0 = ttg.async_commit_group tokens %cp_kv0
+      %kv1_i = ttg.memdesc_index %kv1_alloc[%nidx] : !ttg.memdesc<2x64x64xf8E4M3FN, #shared_a, #smem, mutable> -> !ttg.memdesc<64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %cp_kv1 = ttg.async_copy_global_to_local %kv1_ptr, %kv1_i : tensor<64x64x!tt.ptr<f8E4M3FN>, #blocked_kv> -> <64x64xf8E4M3FN, #shared_a, #smem, mutable>
+      %g_kv1 = ttg.async_commit_group tokens %cp_kv1
+      scf.yield %w01#0, %w01#1, %w2#0, %nidx, %t0_1, %g_kv0, %t1_1, %g_kv1 : tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, i32, !ttg.async.token, !ttg.async.token, !ttg.async.token, !ttg.async.token
+    }
+    tt.return %res#0, %res#1, %res#2 : tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>, tensor<64x16xf32, #mma>
   }
 }

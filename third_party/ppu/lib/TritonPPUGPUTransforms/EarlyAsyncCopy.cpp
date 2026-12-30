@@ -35,6 +35,7 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
+#include <optional>
 
 namespace mlir {
 #define GEN_PASS_DEF_TRITONPPUGPUEARLYASYNCCOPYPASS
@@ -182,6 +183,11 @@ static bool isAsyncDotOp(Operation *op) {
   return false;
 }
 
+static bool isAsyncTMAStoreOp(Operation *op) {
+  return isa<ttpg::AsyncTMACopyLocalToGlobalOp, ttpg::AsyncTMAReduceOp,
+             ttpg::AsyncTMAScatterOp>(op);
+}
+
 static bool isHeavyComputeOp(Operation *op) {
   return op->walk([](Operation *n) {
              return isa<tt::DotOpInterface, tt::ReduceOp>(n)
@@ -278,14 +284,32 @@ static Operation *findImmediateDotConsumer(ttg::LocalLoadOp load,
   return latestDot;
 }
 
-static bool mayHavePreLoopInFlightDot(scf::ForOp forOp, Value root) {
-  auto containsDotOrCall = [&](Operation *op) {
+enum class AsyncKind { Dot, TMAStore };
+
+static bool isAsyncOp(Operation *op, AsyncKind kind) {
+  return kind == AsyncKind::Dot ? isAsyncDotOp(op) : isAsyncTMAStoreOp(op);
+}
+
+static bool isDrainWait(Operation *op, AsyncKind kind) {
+  if (kind == AsyncKind::Dot) {
+    auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(op);
+    return waitOp && waitOp.getPendings() <= 0;
+  }
+  auto waitOp = dyn_cast<ttpg::TMAStoreWaitOp>(op);
+  return waitOp && waitOp.getPendings() <= 0;
+}
+
+static bool mayHavePreLoopInFlight(scf::ForOp forOp, Value root,
+                                   AsyncKind kind) {
+  auto matchesOp = [&](Operation *nested) {
+    return (isAsyncOp(nested, kind) &&
+            (!root || singleOpAccessesRoot(nested, root))) ||
+           isa<tt::CallOp>(nested);
+  };
+  auto containsAsyncOrCall = [&](Operation *op) {
     return op->walk([&](Operation *nested) {
-               if ((isAsyncDotOp(nested) &&
-                    singleOpAccessesRoot(nested, root)) ||
-                   isa<tt::CallOp>(nested))
-                 return WalkResult::interrupt();
-               return WalkResult::advance();
+               return matchesOp(nested) ? WalkResult::interrupt()
+                                        : WalkResult::advance();
              }).wasInterrupted();
   };
   Operation *cur = forOp;
@@ -294,14 +318,11 @@ static bool mayHavePreLoopInFlightDot(scf::ForOp forOp, Value root) {
     bool drained = false;
     for (Operation *prev = cur->getPrevNode(); prev;
          prev = prev->getPrevNode()) {
-      if (auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(prev)) {
-        if (waitOp.getPendings() <= 0) {
-          drained = true;
-          break;
-        }
-        continue;
+      if (isDrainWait(prev, kind)) {
+        drained = true;
+        break;
       }
-      if (containsDotOrCall(prev))
+      if (containsAsyncOrCall(prev))
         return true;
     }
     if (drained)
@@ -316,17 +337,145 @@ static bool mayHavePreLoopInFlightDot(scf::ForOp forOp, Value root) {
       continue;
     }
     if (isa<scf::ForOp, scf::WhileOp>(parent)) {
-      for (Region &reg : parent->getRegions())
-        for (Block &b : reg)
-          for (Operation &op : b.without_terminator())
-            if (&op != cur && !op.isAncestor(cur) && containsDotOrCall(&op))
-              return true;
+      // Check every operation inside the enclosing loop outside `forOp` itself,
+      // including ops in sibling branches or after `forOp` inside an enclosing
+      // `scf.if` that can execute across the outer loop backedge.
+      bool found = parent->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+                     if (nested == forOp.getOperation())
+                       return WalkResult::skip();
+                     return matchesOp(nested) ? WalkResult::interrupt()
+                                              : WalkResult::advance();
+                   }).wasInterrupted();
+      if (found)
+        return true;
       cur = parent;
       continue;
     }
     return true;
   }
   return false;
+}
+
+struct AsyncQueueState {
+  SmallVector<bool, 8> inFlight;
+  bool unknownDepth = false;
+  bool operator==(const AsyncQueueState &o) const {
+    return unknownDepth == o.unknownDepth && inFlight == o.inFlight;
+  }
+  bool hasAnyTrue() const {
+    return unknownDepth ||
+           llvm::any_of(inFlight, [](bool tagged) { return tagged; });
+  }
+  bool retire(int64_t rawPendings) {
+    size_t pendings = static_cast<size_t>(std::max<int64_t>(0, rawPendings));
+    if (pendings == 0) {
+      bool retiredTagged = hasAnyTrue();
+      inFlight.clear();
+      unknownDepth = false;
+      return retiredTagged;
+    }
+    if (inFlight.size() <= pendings)
+      return false;
+    size_t retireCount = inFlight.size() - pendings;
+    bool retiredTagged =
+        llvm::any_of(ArrayRef<bool>(inFlight).take_front(retireCount),
+                     [](bool tagged) { return tagged; });
+    inFlight.erase(inFlight.begin(), inFlight.begin() + retireCount);
+    return retiredTagged;
+  }
+  void push(bool tagged) {
+    constexpr size_t kMaxTrackedQueue = 16;
+    inFlight.push_back(tagged);
+    if (inFlight.size() > kMaxTrackedQueue) {
+      if (inFlight.front())
+        unknownDepth = true;
+      inFlight.erase(inFlight.begin());
+    }
+  }
+};
+
+/// Joint FIFO tracker for in-flight async WGMMAs and async TMA local-to-global
+/// stores. When `root` is null, tracks ALL async ops; when non-null, tags only
+/// ops that may access `root`.
+struct AsyncInFlightState {
+  static constexpr unsigned kMaxSimIters = 8;
+  AsyncQueueState dots;
+  AsyncQueueState tmas;
+
+  static AsyncInFlightState atLoopEntry(scf::ForOp forOp, Value root) {
+    return {{{}, mayHavePreLoopInFlight(forOp, root, AsyncKind::Dot)},
+            {{}, mayHavePreLoopInFlight(forOp, root, AsyncKind::TMAStore)}};
+  }
+  bool operator==(const AsyncInFlightState &o) const {
+    return dots == o.dots && tmas == o.tmas;
+  }
+  bool hasInFlight() const { return dots.hasAnyTrue() || tmas.hasAnyTrue(); }
+
+  /// Advance both FIFO queues across one top-level op. Returns true iff `op`
+  /// directly accessed `root` or retired a queued `root`-accessing async op.
+  bool step(Operation &op, Value root = Value()) {
+    auto matches = [&](Operation *n) {
+      return !root || singleOpAccessesRoot(n, root);
+    };
+    if (auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(&op)) {
+      bool retired = dots.retire(waitOp.getPendings());
+      return retired || (root && singleOpAccessesRoot(waitOp, root));
+    }
+    if (auto tmaWait = dyn_cast<ttpg::TMAStoreWaitOp>(&op))
+      return tmas.retire(tmaWait.getPendings());
+    if (isAsyncDotOp(&op)) {
+      bool tag = matches(&op);
+      dots.push(tag);
+      return tag;
+    }
+    if (isAsyncTMAStoreOp(&op)) {
+      bool tag = matches(&op);
+      tmas.push(tag);
+      return tag;
+    }
+    bool touched = false;
+    op.walk<WalkOrder::PreOrder>([&](Operation *nested) {
+      bool isCall = isa<tt::CallOp>(nested);
+      if ((isAsyncDotOp(nested) && matches(nested)) || isCall) {
+        dots.unknownDepth = true;
+        touched = true;
+      }
+      if ((isAsyncTMAStoreOp(nested) && matches(nested)) || isCall) {
+        tmas.unknownDepth = true;
+        touched = true;
+      }
+      if (root && singleOpAccessesRoot(nested, root))
+        touched = true;
+    });
+    return touched;
+  }
+};
+
+/// Compute top-level ops after which ANY async WGMMA or TMA store may be in
+/// flight across any iteration. Hoisting `async_copy` (or a scratch-using slice
+/// op) there can cause `MembarAnalysis` to emit a CTA barrier and clear
+/// `syncReadIntervals` while the in-flight async op is still reading SMEM.
+static SmallPtrSet<Operation *, 32>
+computeOpsWithAnyAsyncInFlightAfter(scf::ForOp forOp) {
+  Block *body = forOp.getBody();
+  SmallPtrSet<Operation *, 32> inFlightAfter;
+  AsyncInFlightState state = AsyncInFlightState::atLoopEntry(forOp, Value());
+  SmallVector<AsyncInFlightState, 8> seenHeaderStates;
+  for (unsigned iter = 0; iter < AsyncInFlightState::kMaxSimIters; ++iter) {
+    if (llvm::is_contained(seenHeaderStates, state))
+      break;
+    seenHeaderStates.push_back(state);
+    for (Operation &op : body->without_terminator()) {
+      state.step(op);
+      if (state.hasInFlight())
+        inFlightAfter.insert(&op);
+    }
+  }
+  if (!llvm::is_contained(seenHeaderStates, state) && state.hasInFlight()) {
+    for (Operation &op : body->without_terminator())
+      inFlightAfter.insert(&op);
+  }
+  return inFlightAfter;
 }
 
 static bool containsPartialAsyncWaitOrCall(Operation *op) {
@@ -479,6 +628,101 @@ struct HoistCandidate {
   SmallPtrSet<Operation *, 32> sliceOps;
 };
 
+static Operation *
+collectHoistableSlice(scf::ForOp forOp, Operation *copyOp,
+                      SmallPtrSetImpl<Operation *> &sliceOps) {
+  Block *body = forOp.getBody();
+  Operation *depFloor = nullptr;
+  SmallVector<Value, 16> worklist(copyOp->getOperands().begin(),
+                                  copyOp->getOperands().end());
+  SmallPtrSet<Value, 32> visitedVals;
+  while (!worklist.empty()) {
+    Value v = worklist.pop_back_val();
+    if (!visitedVals.insert(v).second || forOp.isDefinedOutsideOfLoop(v) ||
+        isa<BlockArgument>(v))
+      continue;
+    Operation *def = v.getDefiningOp();
+    Operation *top = def ? body->findAncestorOpInBlock(*def) : nullptr;
+    if (!top)
+      continue;
+    if (top == def && isHoistableSliceOp(def)) {
+      if (sliceOps.insert(def).second)
+        llvm::append_range(worklist, def->getOperands());
+    } else {
+      depFloor = laterInBlock(depFloor, top);
+    }
+  }
+  return depFloor;
+}
+
+static std::optional<HoistCandidate> analyzeCopyCandidate(
+    scf::ForOp forOp, ttg::AsyncCopyGlobalToLocalOp copyOp, Value root,
+    const SmallPtrSetImpl<Operation *> &openCopyAfter,
+    const SmallPtrSetImpl<Operation *> &anyAsyncInFlightAfter) {
+  Block *body = forOp.getBody();
+  auto commitOp =
+      dyn_cast<ttg::AsyncCommitGroupOp>(*copyOp.getToken().getUsers().begin());
+  if (!commitOp || commitOp->getBlock() != body ||
+      commitOp.getInputTokens().size() != 1 ||
+      commitOp.getInputTokens()[0] != copyOp.getToken())
+    return std::nullopt;
+  for (Operation *c = copyOp->getNextNode(); c && c != commitOp;
+       c = c->getNextNode())
+    if (c->getNumRegions() > 0 || isSyncOrBarrierOp(c) ||
+        isa<ttg::AsyncCopyGlobalToLocalOp, ttpg::AsyncAIUCopyGlobalToLocalOp,
+            ttg::AsyncCommitGroupOp>(c))
+      return std::nullopt;
+
+  // Simulate `root`-accessing async WGMMAs and TMA stores across iterations
+  // until the loop-header state stabilizes.
+  Operation *lastAccess = nullptr, *lastHardBarrier = nullptr;
+  AsyncInFlightState state = AsyncInFlightState::atLoopEntry(forOp, root);
+  SmallVector<AsyncInFlightState, 8> seenHeaderStates;
+  for (unsigned iter = 0; iter < AsyncInFlightState::kMaxSimIters; ++iter) {
+    if (llvm::is_contained(seenHeaderStates, state))
+      break;
+    seenHeaderStates.push_back(state);
+    bool beforeCopy = true;
+    for (Operation &op : body->without_terminator()) {
+      if (&op == copyOp.getOperation()) {
+        if (state.hasInFlight())
+          return std::nullopt;
+        beforeCopy = false;
+        continue;
+      }
+      if (beforeCopy && iter == 0 && isHardBarrierOp(&op))
+        lastHardBarrier = &op;
+      bool touched = state.step(op, root);
+      if (beforeCopy && touched)
+        lastAccess = laterInBlock(lastAccess, &op);
+    }
+  }
+  if (!llvm::is_contained(seenHeaderStates, state) && state.hasInFlight())
+    return std::nullopt;
+
+  if (auto load = dyn_cast_or_null<ttg::LocalLoadOp>(lastAccess))
+    if (Operation *immDot = findImmediateDotConsumer(load, forOp, copyOp))
+      lastAccess = immDot;
+
+  SmallPtrSet<Operation *, 32> sliceOps;
+  Operation *depFloor = collectHoistableSlice(forOp, copyOp, sliceOps);
+  Operation *insertAfter =
+      laterInBlock(laterInBlock(lastAccess, lastHardBarrier), depFloor);
+  while (insertAfter && insertAfter->isBeforeInBlock(copyOp) &&
+         anyAsyncInFlightAfter.contains(insertAfter))
+    insertAfter = insertAfter->getNextNode();
+  if (!insertAfter || !insertAfter->isBeforeInBlock(copyOp) ||
+      openCopyAfter.contains(insertAfter))
+    return std::nullopt;
+
+  for (Operation *cur = insertAfter->getNextNode(); cur && cur != copyOp;
+       cur = cur->getNextNode()) {
+    if (!sliceOps.contains(cur) && isHeavyComputeOp(cur))
+      return HoistCandidate{copyOp, commitOp, insertAfter, std::move(sliceOps)};
+  }
+  return std::nullopt;
+}
+
 static void runOnForOp(scf::ForOp forOp) {
   Block *body = forOp.getBody();
   if (!body || body->empty())
@@ -542,168 +786,16 @@ static void runOnForOp(scf::ForOp forOp) {
   if (copyEntries.empty())
     return;
 
+  SmallPtrSet<Operation *, 32> anyAsyncInFlightAfter =
+      computeOpsWithAnyAsyncInFlightAfter(forOp);
+
   SmallVector<HoistCandidate, 16> candidates;
   for (auto [copyOp, root] : copyEntries) {
     if (rootWriteCount[root] != 1)
       continue;
-    auto commitOp =
-        dyn_cast<ttg::AsyncCommitGroupOp>(*copyOp.getToken().getUsers().begin());
-    if (!commitOp || commitOp->getBlock() != body ||
-        commitOp.getInputTokens().size() != 1 ||
-        commitOp.getInputTokens()[0] != copyOp.getToken())
-      continue;
-    bool cleanPair = true;
-    for (Operation *c = copyOp->getNextNode(); c && c != commitOp;
-         c = c->getNextNode())
-      if (c->getNumRegions() > 0 || isSyncOrBarrierOp(c) ||
-          isa<ttg::AsyncCopyGlobalToLocalOp, ttpg::AsyncAIUCopyGlobalToLocalOp,
-              ttg::AsyncCommitGroupOp>(c)) {
-        cleanPair = false;
-        break;
-      }
-    if (!cleanPair)
-      continue;
-
-    Operation *lastAccess = nullptr, *lastHardBarrier = nullptr;
-    // Simulate in-flight async dots across both pre-loop entry (iter 0) and
-    // loop backedges (iter 1..N) until the loop-header state stabilizes.
-    // `inFlightDots` tracks unconditional top-level async dots in FIFO order;
-    // `unknownDepthDot` conservatively tracks any root-reading async dot whose
-    // FIFO depth cannot be proved (pre-loop, nested region, or opaque call)
-    // and can only be cleared by a top-level `warp_group_dot_wait {pendings = 0}`.
-    struct DotState {
-      SmallVector<bool, 8> inFlight;
-      bool unknownDepth = false;
-      bool operator==(const DotState &o) const {
-        return unknownDepth == o.unknownDepth && inFlight == o.inFlight;
-      }
-    };
-    DotState state{{}, mayHavePreLoopInFlightDot(forOp, root)};
-    SmallVector<DotState, 8> seenHeaderStates;
-    bool stillInFlightAtCopy = false;
-    constexpr unsigned kMaxSimIters = 8;
-    constexpr size_t kMaxTrackedQueue = 16;
-
-    for (unsigned simIter = 0; simIter < kMaxSimIters; ++simIter) {
-      if (llvm::is_contained(seenHeaderStates, state))
-        break;
-      seenHeaderStates.push_back(state);
-      bool beforeCopy = true;
-      for (Operation &op : body->without_terminator()) {
-        if (&op == copyOp.getOperation()) {
-          if (state.unknownDepth ||
-              llvm::any_of(state.inFlight,
-                           [](bool accessesRoot) { return accessesRoot; }))
-            stillInFlightAtCopy = true;
-          beforeCopy = false;
-          continue;
-        }
-        if (beforeCopy && simIter == 0 && isHardBarrierOp(&op))
-          lastHardBarrier = &op;
-        // Only unconditional top-level waits may retire in-flight async dots,
-        // retiring strictly from the front of the FIFO queue until <= pendings
-        // remain.
-        if (auto waitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(&op)) {
-          bool retiredRoot = singleOpAccessesRoot(waitOp, root);
-          size_t pendings =
-              static_cast<size_t>(std::max<int64_t>(0, waitOp.getPendings()));
-          if (pendings == 0) {
-            if (state.unknownDepth ||
-                llvm::any_of(state.inFlight,
-                             [](bool accessesRoot) { return accessesRoot; }))
-              retiredRoot = true;
-            state.inFlight.clear();
-            state.unknownDepth = false;
-          } else if (state.inFlight.size() > pendings) {
-            size_t retireCount = state.inFlight.size() - pendings;
-            if (llvm::any_of(
-                    ArrayRef<bool>(state.inFlight).take_front(retireCount),
-                    [](bool accessesRoot) { return accessesRoot; }))
-              retiredRoot = true;
-            state.inFlight.erase(state.inFlight.begin(),
-                                 state.inFlight.begin() + retireCount);
-          }
-          if (beforeCopy && retiredRoot)
-            lastAccess = laterInBlock(lastAccess, &op);
-          continue;
-        }
-        if (isAsyncDotOp(&op)) {
-          bool accessesRoot = singleOpAccessesRoot(&op, root);
-          if (beforeCopy && accessesRoot)
-            lastAccess = laterInBlock(lastAccess, &op);
-          state.inFlight.push_back(accessesRoot);
-          if (state.inFlight.size() > kMaxTrackedQueue) {
-            if (state.inFlight.front())
-              state.unknownDepth = true;
-            state.inFlight.erase(state.inFlight.begin());
-          }
-          continue;
-        }
-        bool nestedAsyncDotOrCall = false;
-        op.walk<WalkOrder::PreOrder>([&](Operation *nested) {
-          if ((isAsyncDotOp(nested) && singleOpAccessesRoot(nested, root)) ||
-              isa<tt::CallOp>(nested)) {
-            if (beforeCopy)
-              lastAccess = laterInBlock(lastAccess, &op);
-            nestedAsyncDotOrCall = true;
-          } else if (beforeCopy && singleOpAccessesRoot(nested, root)) {
-            lastAccess = laterInBlock(lastAccess, &op);
-          }
-        });
-        if (nestedAsyncDotOrCall)
-          state.unknownDepth = true;
-      }
-      if (stillInFlightAtCopy)
-        break;
-    }
-    if (!stillInFlightAtCopy && !llvm::is_contained(seenHeaderStates, state) &&
-        (state.unknownDepth ||
-         llvm::any_of(state.inFlight,
-                      [](bool accessesRoot) { return accessesRoot; })))
-      stillInFlightAtCopy = true;
-    if (stillInFlightAtCopy)
-      continue;
-
-    if (auto load = dyn_cast_or_null<ttg::LocalLoadOp>(lastAccess))
-      if (Operation *immDot = findImmediateDotConsumer(load, forOp, copyOp))
-        lastAccess = immDot;
-
-    SmallPtrSet<Operation *, 32> sliceOps;
-    Operation *depFloor = nullptr;
-    SmallVector<Value, 16> worklist(copyOp->getOperands().begin(),
-                                    copyOp->getOperands().end());
-    SmallPtrSet<Value, 32> visitedVals;
-    while (!worklist.empty()) {
-      Value v = worklist.pop_back_val();
-      if (!visitedVals.insert(v).second || forOp.isDefinedOutsideOfLoop(v) ||
-          isa<BlockArgument>(v))
-        continue;
-      Operation *def = v.getDefiningOp();
-      Operation *top = def ? body->findAncestorOpInBlock(*def) : nullptr;
-      if (!top)
-        continue;
-      if (top == def && isHoistableSliceOp(def)) {
-        if (sliceOps.insert(def).second)
-          llvm::append_range(worklist, def->getOperands());
-      } else {
-        depFloor = laterInBlock(depFloor, top);
-      }
-    }
-
-    Operation *insertAfter =
-        laterInBlock(laterInBlock(lastAccess, lastHardBarrier), depFloor);
-    if (!insertAfter || !insertAfter->isBeforeInBlock(copyOp) ||
-        openCopyAfter.contains(insertAfter))
-      continue;
-
-    for (Operation *cur = insertAfter->getNextNode(); cur && cur != copyOp;
-         cur = cur->getNextNode()) {
-      if (!sliceOps.contains(cur) && isHeavyComputeOp(cur)) {
-        candidates.push_back(
-            {copyOp, commitOp, insertAfter, std::move(sliceOps)});
-        break;
-      }
-    }
+    if (auto cand = analyzeCopyCandidate(forOp, copyOp, root, openCopyAfter,
+                                         anyAsyncInFlightAfter))
+      candidates.push_back(std::move(*cand));
   }
   if (candidates.empty())
     return;
