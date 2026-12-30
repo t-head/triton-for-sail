@@ -397,15 +397,15 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   }
 
   // With `intra dot; local_load A; properly-async RS dot`, drain the intra dot
-  // with pendings = 0 before A's local_load so iteration i-1's async RS dot
-  // retires before A is overwritten while staying cross-iteration async.
+  // before A's local_load AND emit a retirement wait pinning %rs_a after %d_rs
+  // so LLVM RegAllocGreedy cannot clobber %rs_a before the loop backedge.
   // CHECK-LABEL: tt.func @intra_dot_before_cross_iter_rs_dot
   // CHECK: scf.for
   // CHECK: ttpg.warp_group_dot {{.*}}isAsync = true
   // CHECK: ttpg.warp_group_dot_wait {{.*}} {pendings = 0 : i32}
-  // CHECK: ttg.local_load
-  // CHECK: ttpg.warp_group_dot {{.*}}isAsync = true
-  // CHECK-NOT: ttpg.warp_group_dot_wait
+  // CHECK: %[[RSA:.*]] = ttg.local_load
+  // CHECK: %[[DRS:.*]] = ttpg.warp_group_dot %[[RSA]], {{.*}}isAsync = true
+  // CHECK: ttpg.warp_group_dot_wait %[[DRS]], {{.*}}, %[[RSA]] {pendings = 0 : i32}
   // CHECK: scf.yield
   // CHECK: ttpg.warp_group_dot_wait {{.*}} {pendings = 0 : i32}
   // HOIST-LABEL: tt.func @intra_dot_before_cross_iter_rs_dot
@@ -502,6 +502,46 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
       scf.yield %d_yielded : tensor<64x16xf32, #mma>
     }
     tt.store %out, %res : tensor<64x16x!tt.ptr<f32>, #mma>
+    tt.return
+  }
+
+  // Regression test (PR #250 P0-4): an earlier intra-iteration dot's wait 0
+  // must NOT cause insertAsyncWarpGroupDotWaitInLoop to skip inserting wait 0
+  // inside `scf.if` before a conditional consumer of a later properlyAsyncDot.
+  // CHECK-LABEL: tt.func @cross_iter_async_dot_if_consumer_after_intra_dot
+  // CHECK: scf.for
+  // CHECK:   ttpg.warp_group_dot {{.*}}isAsync = true
+  // CHECK:   ttpg.warp_group_dot_wait {{.*}} {pendings = 0 : i32}
+  // CHECK:   %[[DASYNC:.*]] = ttpg.warp_group_dot {{.*}}isAsync = true
+  // CHECK:   scf.if
+  // CHECK:     %[[WIF:.*]]:{{[0-9]+}} = ttpg.warp_group_dot_wait %[[DASYNC]], {{.*}} {pendings = 0 : i32}
+  // CHECK:     tt.store {{.*}}, %[[WIF]]#0
+  // CHECK:   scf.yield %[[DASYNC]]
+  // HOIST-LABEL: tt.func @cross_iter_async_dot_if_consumer_after_intra_dot
+  // LLVM-LABEL: llvm.func @cross_iter_async_dot_if_consumer_after_intra_dot
+  tt.func @cross_iter_async_dot_if_consumer_after_intra_dot(
+      %a0: !ttg.memdesc<64x64xf8E4M3FN, #shared_row, #smem>,
+      %b0: !ttg.memdesc<64x16xf8E4M3FN, #shared_col, #smem>,
+      %a1: !ttg.memdesc<64x64xf8E4M3FN, #shared_row, #smem>,
+      %b1: !ttg.memdesc<64x16xf8E4M3FN, #shared_col, #smem>,
+      %sc: tensor<64x16xf32, #mma>,
+      %out0: tensor<64x16x!tt.ptr<f32>, #mma>,
+      %out1: tensor<64x16x!tt.ptr<f32>, #mma>,
+      %cond: i1, %n: i32) {
+    %c0 = arith.constant 0 : i32
+    %c1 = arith.constant 1 : i32
+    %zero = arith.constant dense<0.000000e+00> : tensor<64x16xf32, #mma>
+    %res = scf.for %iv = %c0 to %n step %c1 iter_args(%acc = %zero) -> (tensor<64x16xf32, #mma>) : i32 {
+      %d_intra = ttpg.warp_group_dot %a0, %b0, %zero {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_row, #smem> * !ttg.memdesc<64x16xf8E4M3FN, #shared_col, #smem> -> tensor<64x16xf32, #mma>
+      %u = arith.mulf %d_intra, %sc : tensor<64x16xf32, #mma>
+      tt.store %out0, %u : tensor<64x16x!tt.ptr<f32>, #mma>
+      %d_async = ttpg.warp_group_dot %a1, %b1, %acc {inputPrecision = 0 : i32, isAsync = false, maxNumImpreciseAcc = 1073741824 : i32} : !ttg.memdesc<64x64xf8E4M3FN, #shared_row, #smem> * !ttg.memdesc<64x16xf8E4M3FN, #shared_col, #smem> -> tensor<64x16xf32, #mma>
+      scf.if %cond {
+        tt.store %out1, %d_async : tensor<64x16x!tt.ptr<f32>, #mma>
+      }
+      scf.yield %d_async : tensor<64x16xf32, #mma>
+    }
+    tt.store %out1, %res : tensor<64x16x!tt.ptr<f32>, #mma>
     tt.return
   }
 }

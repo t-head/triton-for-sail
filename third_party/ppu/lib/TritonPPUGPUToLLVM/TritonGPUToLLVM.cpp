@@ -370,6 +370,13 @@ bool ppu::canSkipBarSync(Operation *before, Operation *after) {
       isa<triton::ppu_gpu::WaitBarrierOp>(after))
     return true;
 
+  // On single-warpgroup (<= 4 warps) CTAs, `wgmma.wait_group.sync.aligned`
+  // synchronizes all warps in the CTA, so re-recorded SMEM reads at the wait op
+  // need no extra CTA barrier; multi-warpgroup CTAs still require a barrier.
+  if (isa<triton::ppu_gpu::WarpGroupDotWaitOp>(before) &&
+      triton::gpu::maybeLookupNumWarps(before).value_or(8) <= 4)
+    return true;
+
   return false;
 }
 
