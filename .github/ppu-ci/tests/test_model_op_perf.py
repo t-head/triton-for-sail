@@ -1598,6 +1598,18 @@ class DefaultInterfaceTests(unittest.TestCase):
         }.items():
             self.expression(keywords[key], expression)
 
+    def test_every_builder_run_returns_its_output(self):
+        # check() 用 run() 的返回值做正确性校验；调用收录 source 却不返回结果的 builder 会在首个实例上失败。
+        adapter = ast.parse((SUITE_ROOT / "bench_case.py").read_bytes())
+        mapping = next(node for node in adapter.body if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "_BUILDERS" for target in node.targets))
+        for instance, target in zip(mapping.value.keys, mapping.value.values):
+            builder = next(node for node in adapter.body
+                           if isinstance(node, ast.FunctionDef) and node.name == target.id)
+            run = next(node for node in builder.body if isinstance(node, ast.FunctionDef) and node.name == "run")
+            self.assertTrue(any(isinstance(node, ast.Return) and node.value is not None for node in ast.walk(run)),
+                            ast.literal_eval(instance))
+
     def test_nondefault_and_changed_case_rejected_before_source_loading(self):
         instance = CONTROL.INSTANCES[0]
         defaults = copy.deepcopy(CONTROL.DEFAULT_CASES)

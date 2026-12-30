@@ -189,10 +189,10 @@ def _build_attn_bwd(u, generator):
     torch.matmul(torch.softmax(qk, dim=-1), vf).backward(do.float())
 
     def run():
-        source.attention_bwd(q, k, v, o, do, M, sm_scale, test["causal"], D, num_warps=tiling["num_warps"],
-                             num_stages=tiling["num_stages"], BLOCK_M1_OVERRIDE=tiling["BLOCK_M1"],
-                             BLOCK_N1_OVERRIDE=tiling["BLOCK_N1"], BLOCK_M2_OVERRIDE=tiling["BLOCK_M2"],
-                             BLOCK_N2_OVERRIDE=tiling["BLOCK_N2"])
+        return source.attention_bwd(q, k, v, o, do, M, sm_scale, test["causal"], D, num_warps=tiling["num_warps"],
+                                    num_stages=tiling["num_stages"], BLOCK_M1_OVERRIDE=tiling["BLOCK_M1"],
+                                    BLOCK_N1_OVERRIDE=tiling["BLOCK_N1"], BLOCK_M2_OVERRIDE=tiling["BLOCK_M2"],
+                                    BLOCK_N2_OVERRIDE=tiling["BLOCK_N2"])
 
     def verify(out):
         dq, dk, dv = out
