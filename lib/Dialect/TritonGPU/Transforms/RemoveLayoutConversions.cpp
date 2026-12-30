@@ -19,10 +19,13 @@
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/IR/TritonGPUInterfaces.h"
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/TritonGPUConversion.h"
+#include "triton/Dialect/TritonGPU/Transforms/PipeliningUtility.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+#include "triton/Tools/LayoutUtils.h"
 #include <deque>
 
 namespace mlir::triton::gpu {
@@ -1241,6 +1244,101 @@ void LayoutRematerialization::hoistConvertDotOperand() {
   }
 }
 
+static PPUMmaEncodingAttr getPPUDotParent(Attribute layout) {
+  if (auto dot = dyn_cast<DotOperandEncodingAttr>(layout))
+    return dyn_cast<PPUMmaEncodingAttr>(dot.getParent());
+  return {};
+}
+
+// An outside user of an intermediate keeps the original load path alive
+// alongside the hoisted conversion, invalidating the predicted swizzle.
+static bool hasUsersOutsideSlice(Value load, ConvertLayoutOp convertOp,
+                                 const SetVector<Value> &slice) {
+  llvm::SmallSetVector<Value, 8> worklist;
+  worklist.insert(load);
+  for (size_t i = 0; i < worklist.size(); ++i) {
+    for (Operation *user : worklist[i].getUsers()) {
+      if (user == convertOp)
+        continue;
+      if (user->getNumResults() == 0)
+        return true;
+      for (Value result : user->getResults()) {
+        if (!slice.contains(result))
+          return true;
+        worklist.insert(result);
+      }
+    }
+  }
+  return false;
+}
+
+// Keep a direct 2D transpose available to SwizzleShmemConvert, which can
+// transpose the load's shared buffer and read the dot operand directly.
+static bool canFoldLoadTranspose(Value load, ConvertLayoutOp cvt) {
+  auto trans = cvt.getSrc().getDefiningOp<TransOp>();
+  return trans && trans.getSrc() == load &&
+         trans.getOrder() == ArrayRef<int32_t>{1, 0} && cvt->hasOneUse() &&
+         isa<triton::DotOp>(*cvt->user_begin());
+}
+
+// Match the contiguous ldmatrix tile against the predicted shared layout.
+static bool canLoadContiguousMatrix(RankedTensorType dst,
+                                    SharedEncodingTrait shared) {
+  unsigned bits = dst.getElementTypeBitWidth();
+  if (bits < 8 || 32 % bits)
+    return false;
+  auto *ctx = dst.getContext();
+  auto dim = [ctx](StringRef name) { return StringAttr::get(ctx, name); };
+  auto mem = toLinearLayout(dst.getShape(), shared);
+  auto reg = toLinearLayout(dst);
+  reg = actionRemoveBroadcastedRegs(reg).apply(reg);
+  auto cvt = reg.invertAndCompose(mem).quotient({dim("block")});
+  if (!cvt)
+    return false;
+  auto offset = dim("offset");
+  auto tile = LinearLayout::identity1D(32 / bits, dim("register"), offset) *
+              LinearLayout::identity1D(4, dim("lane"), offset);
+  auto perm = regPermForDivide(*cvt, tile, /*left=*/true);
+  return perm && divideLeft(perm->apply(*cvt), tile).has_value();
+}
+
+// Predict the pipeliner's shared layout for a single-use load. Descriptor
+// loads and competing users may impose a different shared layout.
+static bool canHoistToPPULinear(Value load, RankedTensorType dst,
+                                PPUMmaEncodingAttr mma, ConvertLayoutOp convertOp,
+                                const SetVector<Value> &slice) {
+  auto loadOp = load.getDefiningOp<LoadOp>();
+  if (!loadOp || !load.hasOneUse() ||
+      !isa<LinearEncodingAttr>(dst.getEncoding()) ||
+      !dst.getElementType().isIntOrFloat())
+    return false;
+  auto srcType = cast<RankedTensorType>(load.getType());
+  auto src = dyn_cast<BlockedEncodingAttr>(srcType.getEncoding());
+  if (!src || getNumCTAs(src) != 1 || canFoldLoadTranspose(load, convertOp))
+    return false;
+
+  // AssignLatencies skips smaller tiles, so the inferred shared layout
+  // cannot be relied on for those loads.
+  auto instr = mma.getInstrShape();
+  auto shape = dst.getShape();
+  if (shape.size() < instr.size())
+    return false;
+  for (auto [size, minSize] : llvm::zip(shape.take_back(instr.size()), instr))
+    if (size < minSize)
+      return false;
+
+  auto shared = swizzleDotOperandLike(dst, src.getCGALayout());
+  if (!shared || shared.getOrder().front() != src.getOrder().front())
+    return false;
+
+  // An outside user keeps the old path alive. Only rely on a generic
+  // pipeline buffer if it also supports the hoisted matrix load.
+  if (hasUsersOutsideSlice(load, convertOp, slice))
+    return loadOp->getParentOfType<scf::ForOp>() &&
+           canLoadContiguousMatrix(dst, getSharedEncoding(srcType));
+  return canLoadContiguousMatrix(dst, shared);
+}
+
 bool LayoutRematerialization::hoistConvertDotOperand(
     ConvertLayoutOp convertOp) {
   auto targetType = convertOp.getType();
@@ -1335,16 +1433,9 @@ bool LayoutRematerialization::hoistConvertDotOperand(
       continue;
     auto newType = type.cloneWithEncoding(layout[loadOp->getResult(0)]);
 
-    // To maximize ldmatrix utilization, convertlayout will not be hoisted
-    // if the dst encoding changes from dotoperand to non-dotoperand
-    Attribute oldDstLayout = targetType.getEncoding();
-    Attribute newDstLayout = newType.getEncoding();
-    if ((isa<DotOperandEncodingAttr>(oldDstLayout) &&
-         isa<PPUMmaEncodingAttr>(
-             cast<DotOperandEncodingAttr>(oldDstLayout).getParent())) &&
-        !(isa<DotOperandEncodingAttr>(newDstLayout) &&
-          isa<PPUMmaEncodingAttr>(
-              cast<DotOperandEncodingAttr>(newDstLayout).getParent())))
+    if (auto mma = getPPUDotParent(targetType.getEncoding());
+        mma && !getPPUDotParent(newType.getEncoding()) &&
+        !canHoistToPPULinear(v, newType, mma, convertOp, slice))
       return false;
 
     auto newConvertOp = ConvertLayoutOp::create(builder, convertOp.getLoc(),

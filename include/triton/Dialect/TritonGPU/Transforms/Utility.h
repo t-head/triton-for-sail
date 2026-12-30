@@ -221,6 +221,11 @@ int getPPUComputeCapability(Operation *module);
 // Read the amd target from the module attributes
 std::optional<StringRef> getAMDArch(Operation *module);
 
+// Return a shared encoding only if the layout contains a dot operand tile.
+triton::gpu::SwizzledSharedEncodingAttr
+swizzleDotOperandLike(RankedTensorType type,
+                      triton::gpu::CGAEncodingAttr cgaLayout);
+
 std::optional<mlir::triton::gpu::SwizzledSharedEncodingAttr>
 getSharedEncIfAllUsersAreDotEnc(Value val, bool &incompatible);
 
