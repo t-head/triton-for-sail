@@ -708,8 +708,10 @@ def isolated_environment(side_root):
 
 def dependency_environment(env):
     """仅构建依赖安装访问 pip 源：解除索引禁令，源地址由命令行的 -i 指定（与 integration-tests-ppu.yml 相同）；
-    pod 访问 pip 源须经出口代理，故沿用 pod 的代理设置。其余变量不变，镜像自带的 pip 配置仍被屏蔽。"""
+    pod 访问 pip 源须经出口代理，故沿用 pod 的代理设置。其余变量不变，镜像自带的 pip 配置仍被屏蔽。
+    两侧共用一份 pip 下载缓存（按 URL 寻址）：NEW 侧直接命中 OLD 侧已下载的 wheel，减少对镜像的依赖。"""
     opened = {key: value for key, value in env.items() if key != "PIP_NO_INDEX"}
+    opened["PIP_CACHE_DIR"] = str(Path(env["PIP_CACHE_DIR"]).parents[1] / "pip-cache")
     for key in PROXY_VARIABLES:
         if os.environ.get(key):
             opened[key] = os.environ[key]
@@ -837,7 +839,8 @@ def execute(args):
             dependency_log = side + ".dependencies.log"
             try:
                 rc = run_process([
-                    str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check", "-r",
+                    str(python), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--retries", "5",
+                    "--timeout", "60", "-r",
                     str(source / "python" / "requirements.txt"), "-i", DEPENDENCY_INDEX
                 ], side_root, dependency_environment(env), results / dependency_log, 900, deadline)
             finally:

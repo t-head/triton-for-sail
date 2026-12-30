@@ -1765,15 +1765,17 @@ class BuildEnvironmentTests(unittest.TestCase):
         }
         opened = CONTROL.dependency_environment(env)
         self.assertNotIn("PIP_NO_INDEX", opened)
-        self.assertEqual(opened, {
-            "PATH": "/usr/bin", "HOME": "/side/home", "PIP_CACHE_DIR": "/side/pip-cache", "PIP_CONFIG_FILE": os.devnull
-        })
+        # 两侧共用根目录下的下载缓存，而不是各侧目录下的那份。
+        self.assertEqual(
+            opened,
+            {"PATH": "/usr/bin", "HOME": "/side/home", "PIP_CACHE_DIR": "/pip-cache", "PIP_CONFIG_FILE": os.devnull})
         self.assertEqual(env["PIP_NO_INDEX"], "1")
+        self.assertEqual(env["PIP_CACHE_DIR"], "/side/pip-cache")
         self.assertTrue(CONTROL.DEPENDENCY_INDEX.startswith("https://"))
 
     def test_dependency_environment_keeps_pod_proxy_settings_only(self):
         # pod 访问 pip 源须经出口代理：依赖安装沿用 pod 的代理设置，构建与测量环境仍不继承。
-        isolated = {"PATH": "/usr/bin", "PIP_NO_INDEX": "1"}
+        isolated = {"PATH": "/usr/bin", "PIP_NO_INDEX": "1", "PIP_CACHE_DIR": "/side/pip-cache"}
         with mock.patch.dict(
                 os.environ, {
                     "https_proxy": "http://proxy.example:3128", "no_proxy": "localhost,.example", "https_proxy".upper():
@@ -1782,10 +1784,10 @@ class BuildEnvironmentTests(unittest.TestCase):
             opened = CONTROL.dependency_environment(isolated)
             self.assertEqual(
                 opened, {
-                    "PATH": "/usr/bin", "https_proxy": "http://proxy.example:3128", "no_proxy": "localhost,.example",
-                    "HTTPS_PROXY": "http://upper.example:3128"
+                    "PATH": "/usr/bin", "PIP_CACHE_DIR": "/pip-cache", "https_proxy": "http://proxy.example:3128",
+                    "no_proxy": "localhost,.example", "HTTPS_PROXY": "http://upper.example:3128"
                 })
-            self.assertEqual(isolated, {"PATH": "/usr/bin", "PIP_NO_INDEX": "1"})
+            self.assertEqual(isolated, {"PATH": "/usr/bin", "PIP_NO_INDEX": "1", "PIP_CACHE_DIR": "/side/pip-cache"})
             self.assertNotIn("GH_TOKEN", opened)
         with mock.patch.dict(os.environ, {"https_proxy": ""}):
             self.assertNotIn("https_proxy", CONTROL.dependency_environment(isolated))
