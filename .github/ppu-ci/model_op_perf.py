@@ -680,10 +680,11 @@ def extract_source(archive, target):
 
 
 def isolated_environment(side_root):
-    # 只继承 SDK/设备运行时；不继承 GitHub、Code、发布或代理凭据。
+    # 只继承 SDK/设备运行时；不继承 GitHub、Code、发布或代理凭据。PPU_SDK 由 envsetup.sh 导出，PPU 后端据此
+    # 定位 ppu-llc，SDK 的 RTC 也据此选择头文件。
     allowed = {
         "PATH", "LD_LIBRARY_PATH", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "PPU_SDK_HOME",
-        "PPU_HOME", "HGGC_HOME", "HGGC_RUNTIME_PATH", "CUDA_VISIBLE_DEVICES", "PPU_VISIBLE_DEVICES",
+        "PPU_HOME", "PPU_SDK", "HGGC_HOME", "HGGC_RUNTIME_PATH", "CUDA_VISIBLE_DEVICES", "PPU_VISIBLE_DEVICES",
         "HGGC_VISIBLE_DEVICES"
     }
     env = {key: value for key, value in os.environ.items() if key in allowed}

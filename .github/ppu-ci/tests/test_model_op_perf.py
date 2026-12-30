@@ -1782,11 +1782,14 @@ class BuildEnvironmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, mock.patch.dict(
                 os.environ, {
                     "PIP_INDEX_URL": "http://unreachable.internal/simple", "PIP_TRUSTED_HOST": "internal", "GH_TOKEN":
-                    "secret", "https_proxy": "http://proxy.example:3128"
+                    "secret", "https_proxy": "http://proxy.example:3128", "PPU_SDK": "/usr/local/PPU_SDK",
+                    "PPU_SDK_PASSWORD": "secret"
                 }):
             env = CONTROL.isolated_environment(Path(directory).resolve())
-        for key in ("PIP_INDEX_URL", "PIP_TRUSTED_HOST", "GH_TOKEN", "https_proxy"):
+        for key in ("PIP_INDEX_URL", "PIP_TRUSTED_HOST", "GH_TOKEN", "https_proxy", "PPU_SDK_PASSWORD"):
             self.assertNotIn(key, env)
+        # PPU 后端按 PPU_SDK 定位 ppu-llc，SDK 的 RTC 也按它选择头文件。
+        self.assertEqual(env["PPU_SDK"], "/usr/local/PPU_SDK")
         self.assertEqual(env["PIP_NO_INDEX"], "1")
         self.assertEqual(env["PIP_CONFIG_FILE"], os.devnull)
 
