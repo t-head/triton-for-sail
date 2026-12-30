@@ -1887,6 +1887,49 @@ class BuildEnvironmentTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 CONTROL.run_process([sys.executable, "-c", "print('third')"], root, {}, root / "append.log", 30)
 
+    def test_report_waits_boundedly_for_results_to_become_visible(self):
+        # 对账前有界等待 completion.json 可读：成功后最多等 RESULT_VISIBILITY_TIMEOUT，cluster 未成功只等两个周期；
+        # 本地调用 report（无 GITHUB_RUN_ID）不等待。
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sleeps = []
+
+            def appearing(index):
+                sleeps.append(index)
+                if len(sleeps) == 3:
+                    CONTROL.write_json(root / "completion.json", {"status": "succeeded"})
+
+            errors = io.StringIO()
+            with mock.patch.object(CONTROL.time, "sleep", appearing), contextlib.redirect_stderr(errors):
+                waited = CONTROL.wait_for_results(root, "succeeded", limit=300, pause=15)
+            self.assertEqual((waited, sleeps), (45, [15, 15, 15]))
+            self.assertEqual(errors.getvalue().count("results not visible yet; waited "), 3)
+            self.assertIn("waited 30s of 300s", errors.getvalue())
+            (root / "completion.json").unlink()
+            sleeps.clear()
+
+            def never(seconds):
+                sleeps.append(seconds)
+
+            with mock.patch.object(CONTROL.time, "sleep", never):
+                self.assertEqual(CONTROL.wait_for_results(root, "failed", limit=300, pause=15), 30)
+            self.assertEqual(sleeps, [15, 15])
+            self.assertEqual(CONTROL.wait_for_results(root / "missing", "succeeded", limit=0, pause=15), 0)
+            req = request()
+            with mock.patch.object(CONTROL, "wait_for_results") as waiting:
+                report_fixture(root, req, succeeded=True)
+            waiting.assert_not_called()
+            with mock.patch.dict(
+                    os.environ, {
+                        "GITHUB_RUN_ID": req["run_id"], "GITHUB_RUN_ATTEMPT": req["run_attempt"],
+                        "GITHUB_REPOSITORY": req["repository"], "GITHUB_STEP_SUMMARY": str(root / "summary.md")
+                    }), mock.patch.object(CONTROL, "wait_for_results", return_value=0) as waiting, \
+                    mock.patch.object(CONTROL, "verify_local_control"), contextlib.redirect_stderr(io.StringIO()):
+                CONTROL.report(
+                    mock.Mock(request=root / "approval.json", repository="unused", results=root / "incoming",
+                              output=root / "ci-bundle", cluster_status="succeeded"))
+            waiting.assert_called_once_with(root / "incoming", "succeeded")
+
     def test_every_build_step_log_is_an_expected_result_log(self):
         # execute 为两侧各交付四份构建步骤日志；报告与NAS元数据按同一份清单核对，缺一项即判为意外文件。
         logs = CONTROL.expected_logs()

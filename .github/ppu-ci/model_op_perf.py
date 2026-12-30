@@ -1389,6 +1389,29 @@ def report_outputs(result, delivered):
     }
 
 
+RESULT_VISIBILITY_TIMEOUT = 300
+RESULT_VISIBILITY_POLL = 15
+
+
+def wait_for_results(results, cluster_status, limit=RESULT_VISIBILITY_TIMEOUT, pause=RESULT_VISIBILITY_POLL):
+    """runner 侧 NFS 客户端对 action 刚预建的交接目录有属性缓存：pod 新建的结果子目录及其文件在 pod 结束后数十秒内
+    可能不可见，而对账步骤紧随 pod 结束运行。对账前有界等待 completion.json 可读；cluster 未成功时该文件可能永远
+    不出现，只等两个周期让已交付的文件可见。等待过程写到 stderr，便于从 job 日志判断可见性。"""
+    budget = limit if cluster_status == "succeeded" else min(limit, 2 * pause)
+    waited = 0
+    while True:
+        try:
+            bounded_read(results, "completion.json")
+            return waited
+        except OSError:
+            pass
+        if waited >= budget:
+            return waited
+        print(f"results not visible yet; waited {waited}s of {budget}s", file=sys.stderr, flush=True)
+        time.sleep(pause)
+        waited += pause
+
+
 def current_request(request):
     require(
         request["run_id"] == os.environ["GITHUB_RUN_ID"] and request["run_attempt"] == os.environ["GITHUB_RUN_ATTEMPT"],
@@ -1420,6 +1443,9 @@ def report(args):
     except PROTOCOL_ERRORS:
         error("report_json_write_failed")
     try:
+        # 仅 CI 内等待：本地调用 report 时结果目录已在手边，不必承担 NAS 可见性延迟。
+        if "GITHUB_RUN_ID" in os.environ:
+            wait_for_results(args.results, args.cluster_status)
         result["rows"], result["environment"], _ = reconcile(args.results, request, output)
         result["private_log_metadata"] = log_metadata(args.results)
         require({item["name"] for item in result["private_log_metadata"]} == expected_logs(), "missing_process_logs")

@@ -126,6 +126,10 @@ jobs:
           python3 .github/ppu-ci/model_op_perf.py prepare
           --repository "$GITHUB_WORKSPACE"
           --request frozen-request/request.json --output frozen-staging
+      - name: Pre-create the run-scoped results directory from the runner side
+        # 与 integration-tests-ppu.yml 相同的交接形态：交接目录由 runner 侧预建，pod 只往其中写文件。
+        # pod 自建的子目录在 runner 的 NAS 视图里曾四次 run 持续不可见（report 读到空目录）。
+        run: mkdir -p /wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/ZW-M890P
       - name: Single Pod single PPU serial comparison
         id: cluster
         uses: t-head/ci-infra/cluster-run@main
