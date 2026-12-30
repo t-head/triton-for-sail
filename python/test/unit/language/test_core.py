@@ -7612,9 +7612,16 @@ def test_maxnreg(device):
 
     if not is_interpreter():
         if is_ppu():
-            assert re.search(r'!\d+ = !\{ptr @kernel, !"maxnreg", i32 42\}', k.asm["llir"])
-            assert k.asm["llir"].count('!"maxnreg"') == 1
-            assert k.asm["llir"].count('"ppu-maxnreg"="42"') == 1
+            llir = k.asm["llir"]
+            assert re.search(r'!\d+ = !\{ptr @kernel, !"maxnreg", i32 42\}', llir)
+            assert llir.count('!"maxnreg"') == 1
+            kernel_attrs = re.search(r'^define\b[^\n]*@kernel\([^\n]*#(\d+)\b', llir, re.MULTILINE)
+            assert kernel_attrs is not None
+            attribute_groups = dict(re.findall(r'^attributes #(\d+) = \{([^}\n]*)\}', llir, re.MULTILINE))
+            assert '"ppu-maxnreg"="42"' in attribute_groups[kernel_attrs.group(1)]
+            for attrs in attribute_groups.values():
+                if re.search(r'\bnoinline\b', attrs):
+                    assert '"ppu-maxnreg"' not in attrs
         else:
             # Ensure that .maxnreg is set on the kernel function (marked with .entry)
             # and not on either of the noinline functions (marked with .func).
