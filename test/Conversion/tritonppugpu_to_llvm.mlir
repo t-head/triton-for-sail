@@ -150,3 +150,38 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+#blocked_packed_reduce = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [32, 1], warpsPerCTA = [4, 1], order = [1, 0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: llvm.func @reduce_addf_f16_inthread_packed
+  // The axis-1 reduction is fully in-thread, so cap90 must combine the fp16
+  // pairs as packed vector adds rather than scalar f16 adds.
+  // CHECK: llvm.fadd {{.*}} : vector<2xf16>
+  tt.func @reduce_addf_f16_inthread_packed(%arg0: tensor<128x8xf16, #blocked_packed_reduce>) {
+    %0 = "tt.reduce"(%arg0) ({
+    ^bb0(%arg1: f16, %arg2: f16):
+      %1 = arith.addf %arg1, %arg2 : f16
+      tt.reduce.return %1 : f16
+    }) {axis = 1 : i32} : (tensor<128x8xf16, #blocked_packed_reduce>) -> tensor<128xf16, #ttg.slice<{dim = 1, parent = #blocked_packed_reduce}>>
+    tt.return
+  }
+}
+
+// -----
+
+#blocked_packed_reduce_bf16 = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [32, 1], warpsPerCTA = [4, 1], order = [1, 0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: llvm.func @reduce_addf_bf16_inthread_packed
+  // bf16 takes the same packed path as f16.
+  // CHECK: llvm.fadd {{.*}} : vector<2xbf16>
+  tt.func @reduce_addf_bf16_inthread_packed(%arg0: tensor<128x8xbf16, #blocked_packed_reduce_bf16>) {
+    %0 = "tt.reduce"(%arg0) ({
+    ^bb0(%arg1: bf16, %arg2: bf16):
+      %1 = arith.addf %arg1, %arg2 : bf16
+      tt.reduce.return %1 : bf16
+    }) {axis = 1 : i32} : (tensor<128x8xbf16, #blocked_packed_reduce_bf16>) -> tensor<128xbf16, #ttg.slice<{dim = 1, parent = #blocked_packed_reduce_bf16}>>
+    tt.return
+  }
+}
