@@ -22,6 +22,7 @@ add_triton_library(TritonPPUGPUTransforms
   TritonAnalysis
   TritonInstrumentTransforms
   TritonInstrumentIR
+  MLIRSCFUtils
 )
 
 target_include_directories(TritonPPUGPUTransforms PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
