@@ -127,10 +127,11 @@ def ty_to_cpp(ty):
         "u16": "uint16_t",
         "u32": "uint32_t",
         "u64": "uint64_t",
-        "fp16": "double",
-        "bf16": "double",
-        "fp32": "double",
-        "f32": "double",
+        # Pass 16-bit floating-point scalars as raw bit patterns.
+        "fp16": "uint16_t",
+        "bf16": "uint16_t",
+        "fp32": "float",
+        "f32": "float",
         "fp64": "double",
         "ppuTmaDesc": "HGtensorMap",
     }[ty]
@@ -226,6 +227,8 @@ def make_launcher(constants, signature, tensordesc_meta):
             return "PyObject*"
         if ty in ("constexpr", "ppuTmaDesc"):
             return "PyObject*"
+        if ty in FLOAT_STORAGE_TYPE:
+            return "double"
         return ty_to_cpp(ty)
 
     def format_of(ty):
@@ -238,6 +241,8 @@ def make_launcher(constants, signature, tensordesc_meta):
             return "O"
         if ty.startswith("tensordesc"):
             return "O"
+        if ty in FLOAT_STORAGE_TYPE:
+            return "d"
         return {
             "double": "d",
             "long": "l",
