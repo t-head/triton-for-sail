@@ -14,6 +14,7 @@ import pytest
 import torch
 import triton
 import triton.language as tl
+from triton.tools.tensor_descriptor import TensorDescriptor
 
 
 def _alloc_fn(size, alignment, stream):
@@ -439,3 +440,80 @@ def test_descriptor_strided_alignment_rejected():
     with pytest.raises(triton.CompilationError, match="16-byte aligned"):
         _descriptor_strided_copy.warmup(input, output, tl.constexpr(49), ROWS=2, COLS=128, TRANSPOSE=False, debug=False,
                                         num_warps=4, num_stages=1, grid=(1, ))
+
+
+@triton.jit
+def _host_descriptor_load(
+    input_desc,
+    output_ptr,
+    ROWS: tl.constexpr,
+    COLS: tl.constexpr,
+    BLOCK_ROWS: tl.constexpr,
+    BLOCK_COLS: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    blocks_per_row = tl.cdiv(COLS, BLOCK_COLS)
+    block_row = pid // blocks_per_row
+    block_col = pid % blocks_per_row
+    values = input_desc.load([block_row * BLOCK_ROWS, block_col * BLOCK_COLS])
+    offsets = (block_row * BLOCK_ROWS + tl.arange(0, BLOCK_ROWS))[:, None] * COLS
+    offsets += block_col * BLOCK_COLS + tl.arange(0, BLOCK_COLS)[None, :]
+    tl.store(output_ptr + offsets, values)
+
+
+def _run_host_descriptor_load(input, block_rows=32, block_cols=32, padding="zero"):
+    rows, cols = input.shape
+    desc = TensorDescriptor.from_tensor(input, block_shape=[block_rows, block_cols], padding=padding)
+    output = torch.empty_like(input)
+    grid = (triton.cdiv(rows, block_rows) * triton.cdiv(cols, block_cols), )
+    kernel = _host_descriptor_load[grid](desc, output, ROWS=rows, COLS=cols, BLOCK_ROWS=block_rows,
+                                         BLOCK_COLS=block_cols)
+    torch.testing.assert_close(output, input, atol=0, rtol=0)
+    return kernel
+
+
+def test_host_descriptor_auto_promoted_to_aiu():
+    torch.manual_seed(42)
+    input = torch.randn((64, 64), dtype=torch.bfloat16, device="cuda")
+    dense_kernel = _run_host_descriptor_load(input)
+    assert "tt.aiu_load" in dense_kernel.asm["ttir"]
+    assert "tt.load " not in dense_kernel.asm["ttir"]
+    assert "cp.async.aiu" in dense_kernel.asm["llir"]
+
+    padded_input = torch.randn((64, 96), dtype=torch.bfloat16, device="cuda")[:, :64]
+    padded_kernel = _run_host_descriptor_load(padded_input)
+    assert padded_kernel is not dense_kernel
+    assert "tt.load " in padded_kernel.asm["ttir"]
+    assert "tt.aiu_load" not in padded_kernel.asm["ttir"]
+    assert "cp.async.aiu" not in padded_kernel.asm["llir"]
+
+
+def test_host_descriptor_aiu_promotion_disable(monkeypatch):
+    torch.manual_seed(42)
+    input = torch.randn((64, 64), dtype=torch.bfloat16, device="cuda")
+    monkeypatch.setenv("PPU_DISABLE_AIU_PROMOTION", "1")
+    disabled_kernel = _run_host_descriptor_load(input)
+    assert "tt.load " in disabled_kernel.asm["ttir"]
+    assert "tt.aiu_load" not in disabled_kernel.asm["ttir"]
+    assert "cp.async.aiu" not in disabled_kernel.asm["llir"]
+
+    monkeypatch.delenv("PPU_DISABLE_AIU_PROMOTION")
+    enabled_kernel = _run_host_descriptor_load(input)
+    assert "tt.aiu_load" in enabled_kernel.asm["ttir"]
+    assert "tt.load " not in enabled_kernel.asm["ttir"]
+    assert "cp.async.aiu" in enabled_kernel.asm["llir"]
+
+
+@pytest.mark.parametrize("dtype,padding,block_rows,block_cols", [
+    (torch.float32, "zero", 32, 32),
+    (torch.bfloat16, "nan", 32, 32),
+    (torch.bfloat16, "zero", 8, 32),
+    (torch.bfloat16, "zero", 32, 8),
+])
+def test_host_descriptor_aiu_promotion_conditions(dtype, padding, block_rows, block_cols):
+    torch.manual_seed(42)
+    input = torch.randn((64, 64), dtype=dtype, device="cuda")
+    kernel = _run_host_descriptor_load(input, block_rows, block_cols, padding)
+    assert "tt.load " in kernel.asm["ttir"]
+    assert "tt.aiu_load" not in kernel.asm["ttir"]
+    assert "cp.async.aiu" not in kernel.asm["llir"]
