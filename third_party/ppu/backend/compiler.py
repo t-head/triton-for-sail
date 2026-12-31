@@ -513,9 +513,15 @@ class PPUBackend(BaseBackend):
             paths = [path for (name, path) in options.extern_libs]
             llvm.link_extern_libs(llvm_mod, paths)
 
-        # Disable LLVM SLP vectorization to avoid generating wide <8 x half>/<8 x bfloat>
-        # vector arithmetic that downstream ppu-llc does not legalize properly.
-        llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, disable_slp_vectorizer=True, expand_masked_div_rem=True)
+        # Cap LLVM SLP vectorization to PPU's 32-bit register width so native
+        # packed 16-bit (<2 x half>/<2 x bfloat>) ops are preserved while
+        # avoiding wide <8 x half>/<8 x bfloat> vectors unsupported by ppu-llc.
+        llvm.optimize_module(
+            llvm_mod,
+            llvm.OPTIMIZE_O3,
+            flags=["slp-max-reg-size=32", "slp-min-reg-size=32"],
+            expand_masked_div_rem=True,
+        )
 
         # Get some metadata
         # warp-specialization mutates num_warps
