@@ -1,4 +1,5 @@
 #include "triton/Analysis/Membar/AsyncFenceModel.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
@@ -43,6 +44,11 @@ void AsyncFenceModel::describe(Node<AsyncFenceFacts> &node) {
                                                : SyncKind::CTAProxyFence);
     return;
   }
+  if (auto fence = dyn_cast<ppu_gpu::FenceAsyncSharedOp>(op)) {
+    fixed.after = coverage(fence.getBCluster() ? SyncKind::ClusterProxyFence
+                                               : SyncKind::CTAProxyFence);
+    return;
+  }
   fixed = FixedSync::fromStages(nvidia_gpu::getClusterBarrierStages(op),
                                 bit(SyncKind::ClusterBarrier));
   if (isa<gpu::AsyncCopyGlobalToLocalOp>(op))
@@ -59,6 +65,9 @@ void AsyncFenceModel::describe(Node<AsyncFenceFacts> &node) {
     facts.event = Event::CopyArrival;
     facts.completionBarrier = getFootprint(arrive.getBarrier());
   } else if (auto wait = dyn_cast<nvidia_gpu::WaitBarrierOp>(op)) {
+    facts.event = Event::WaitBarrier;
+    facts.completionBarrier = getFootprint(wait.getBarrier());
+  } else if (auto wait = dyn_cast<ppu_gpu::WaitBarrierOp>(op)) {
     facts.event = Event::WaitBarrier;
     facts.completionBarrier = getFootprint(wait.getBarrier());
   }

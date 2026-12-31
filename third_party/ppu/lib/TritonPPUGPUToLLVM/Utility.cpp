@@ -553,7 +553,7 @@ bool matchMmaV1AndDotOperandLayout(RankedTensorType srcTy,
   return ans;
 }
 
-Value toUniformB32(Location loc, PatternRewriter &rewriter, Value val) {
+Value toUniformB32(Location loc, RewriterBase &rewriter, Value val) {
   std::string tixInst = "ppu.to.uniform.b32 $0, $1;";
   mlir::triton::ppu::TIXBuilder tixBuilder;
   SmallVector<mlir::triton::ppu::TIXBuilder::Operand *> opnds;
@@ -565,7 +565,7 @@ Value toUniformB32(Location loc, PatternRewriter &rewriter, Value val) {
   return tixBuilder.launch(rewriter, loc, i32_ty);
 }
 
-Value toUniformB64(Location loc, PatternRewriter &rewriter, Value val) {
+Value toUniformB64(Location loc, RewriterBase &rewriter, Value val) {
   std::string tixInst = "ppu.to.uniform.b64 $0, $1;";
   mlir::triton::ppu::TIXBuilder tixBuilder;
   SmallVector<mlir::triton::ppu::TIXBuilder::Operand *> opnds;

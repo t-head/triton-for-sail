@@ -1,4 +1,5 @@
 #include "triton/Analysis/Membar/SmemModel.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Membar/CFGBuilder.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -28,7 +29,8 @@ static bool mayCrossCTA(Operation *op, const MemoryAccess &access) {
   // Init, inval and wait execute on the CTA that owns the mbarrier.
   if (gpu::lookupNumCTAs(op) == 1 ||
       isa<InitBarrierOp, InvalBarrierOp, WaitBarrierOp, CLCLoadResultOp,
-          gpu::AsyncCopyGlobalToLocalOp>(op))
+          ppu_gpu::InitBarrierOp, ppu_gpu::InvalBarrierOp,
+          ppu_gpu::WaitBarrierOp, gpu::AsyncCopyGlobalToLocalOp>(op))
     return false;
   if (access.isShared(gpu::SharedKind::Barrier))
     return hasCrossCTAMBarrierUse(cast<gpu::MBarrierOpInterface>(op)) ||
@@ -118,7 +120,8 @@ template <typename Op> uint8_t getNotificationIssuer(Op op) {
 uint8_t payloadIssuer(Operation *op) {
   // Each issuing CTA elects a lane in its partition's warp zero.
   // Init and inval use thread zero before SM90.
-  if (isa<ttng::InitBarrierOp, ttng::InvalBarrierOp, ttng::TMEMCopyOp,
+  if (isa<ttng::InitBarrierOp, ttng::InvalBarrierOp, ppu_gpu::InitBarrierOp,
+          ppu_gpu::InvalBarrierOp, ttng::TMEMCopyOp,
           ttng::CLCTryCancelOp, ttng::FenceMBarrierInitReleaseClusterOp,
           ttng::MMAv5OpInterface>(op))
     return ThreadEffects::Warp0Leader;
@@ -131,6 +134,8 @@ uint8_t publicationIssuer(Operation *op) {
     return getNotificationIssuer(arrive);
   if (auto expect = dyn_cast<ttng::BarrierExpectOp>(op))
     return getNotificationIssuer(expect);
+  if (isa<ppu_gpu::BarrierExpectOp>(op))
+    return ThreadEffects::Thread0;
   if (auto mma = dyn_cast<ttng::MMAv5OpInterface>(op))
     return mma.getCompletionBarriers().empty() ? 0 : ThreadEffects::Warp0Leader;
   if (isa<ttng::TCGen5CommitOp>(op))
@@ -251,7 +256,7 @@ bool SMemModel::mayNotifyPeer(Operation *op, ArrayRef<MemoryAccess> accesses) {
 }
 
 static bool scratchBufferUsesWarpSync(Operation *op) {
-  if (isa<ttng::TensormapCreateOp>(op))
+  if (isa<ttng::TensormapCreateOp, ppu_gpu::TensormapCreateOp>(op))
     return true;
   auto cvt = dyn_cast<triton::gpu::ConvertLayoutOp>(op);
   if (!cvt)
@@ -301,7 +306,8 @@ static triton::BarrierStages getLocalBarrierStages(Operation *op,
   // the operation.
   stages.betweenMemoryEffects = hasScratchBarrier;
   stages.beforeMemoryEffects =
-      isa<triton::gpu::WarpYieldOp, triton::gpu::WarpReturnOp>(op);
+      isa<triton::gpu::WarpYieldOp, triton::gpu::WarpReturnOp,
+          triton::ppu_gpu::ArriveBarrierOp>(op);
 
   // The first launch rendezvous publishes captures. The second finishes their
   // reads before any partition starts its body and reuses capture storage.
@@ -350,11 +356,16 @@ static uint8_t joinedCompletions(Operation *op) {
 // Wait dependencies only keep allocations live.
 std::optional<ThreadEffects> SMemModel::getCompletion(Operation *op) {
   ThreadEffects threads{.pending = ThreadEffects::AnyIssuer};
-  if (isa<ttng::FenceAsyncSharedOp>(op))
+  if (isa<ttng::FenceAsyncSharedOp, ppu_gpu::FenceAsyncSharedOp>(op))
     return threads;
   if (auto wait = dyn_cast<ttng::WaitBarrierOp>(op)) {
     // Finish waiting before a notification lets a peer advance the phase.
     // Storage hazards already order updates to private counters.
+    if (!isRegionLocal(wait.getAlloc()))
+      threads.pending |= ThreadEffects::PeerWait;
+    return threads;
+  }
+  if (auto wait = dyn_cast<ppu_gpu::WaitBarrierOp>(op)) {
     if (!isRegionLocal(wait.getAlloc()))
       threads.pending |= ThreadEffects::PeerWait;
     return threads;
@@ -365,12 +376,18 @@ std::optional<ThreadEffects> SMemModel::getCompletion(Operation *op) {
                            : ThreadEffects::SharedCompletion;
     return threads;
   }
-  if (isa<ttng::TensormapFenceproxyAcquireOp>(op)) {
+  if (isa<ttng::TensormapFenceproxyAcquireOp,
+          ppu_gpu::TensormapFenceproxyAcquireOp>(op)) {
     threads.pending |= ThreadEffects::Completions;
     return threads;
   }
   if (auto wait = dyn_cast<ttng::WarpGroupDotWaitOp>(op)) {
     // WGMMA waits only synchronize the issuing warp group.
+    if (!wait.getWarpGroupLocal() && gpu::lookupNumWarps(op) > 4)
+      threads.pending |= ThreadEffects::Completions;
+    return threads;
+  }
+  if (auto wait = dyn_cast<ppu_gpu::WarpGroupDotWaitOp>(op)) {
     if (!wait.getWarpGroupLocal() && gpu::lookupNumWarps(op) > 4)
       threads.pending |= ThreadEffects::Completions;
     return threads;

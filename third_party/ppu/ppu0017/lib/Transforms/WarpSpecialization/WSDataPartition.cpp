@@ -22,6 +22,8 @@
  */
 
 #include "Utility.h"
+#include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "ppu/ppu0017/include/Transforms/Passes.h"

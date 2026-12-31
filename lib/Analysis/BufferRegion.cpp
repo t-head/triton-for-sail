@@ -10,6 +10,7 @@
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Tools/LayoutUtils.h"
 #include "llvm/ADT/Hashing.h"
@@ -853,7 +854,7 @@ LogicalResult BufferRegionAnalysis::visitOperation(
   }
   if (isa<ttg::MemDescTransOp, ttg::MemDescReshapeOp>(op))
     return propagateRegions(operands[0]->getValue());
-  if (isa<ttng::WarpGroupDotWaitOp>(op)) {
+  if (isa<ttng::WarpGroupDotWaitOp, triton::ppu_gpu::WarpGroupDotWaitOp>(op)) {
     for (auto [operand, result] : llvm::zip_equal(operands, results))
       propagateIfChanged(result, result->join(operand->getValue()));
     return success();

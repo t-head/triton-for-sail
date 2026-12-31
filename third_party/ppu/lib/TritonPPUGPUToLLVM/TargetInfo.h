@@ -91,7 +91,7 @@ public:
                   triton::ReduceOp op, unsigned reduceLaneIdMask,
                   unsigned broadcastLaneIdMask) const override;
 
-  Value toUniform(PatternRewriter &rewriter, Location loc,
+  Value toUniform(RewriterBase &rewriter, Location loc,
                   Value val) const override;
 
   void printf(RewriterBase &rewriter, Value formatStrStart,

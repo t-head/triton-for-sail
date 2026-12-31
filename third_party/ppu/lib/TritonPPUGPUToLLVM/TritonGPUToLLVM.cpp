@@ -35,10 +35,12 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Pass/Pass.h"
 #include "triton/Analysis/Allocation.h"
 #include "triton/Analysis/AxisInfo.h"
-#include "triton/Analysis/Membar.h"
+#include "PPUMembar.h"
 #include "triton/Conversion/TritonGPUToLLVM/Passes.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -271,11 +273,13 @@ struct ConvertTritonGPUToLLVMPPU
         mod, mlir::triton::ppu_gpu::getPPUAllocationAnalysisScratchSizeFn(
                  targetInfo));
     ModuleMembarAnalysis membarPass(
-        allocation, [](Operation *before, Operation *after, bool beforeIsRead,
-                       bool afterIsRead, Allocation *allocation,
-                       const AllocationSlice &, const AllocationSlice &) {
-          return canSkipBarSync(before, after, beforeIsRead, afterIsRead,
-                                allocation);
+        allocation, [](const triton::membar::SMemAccess &before,
+                       const triton::membar::SMemAccess &after,
+                       Allocation &allocation) {
+          return canSkipBarSync(
+              before.issuer, after.issuer,
+              before.exit == triton::membar::SMemAccess::Read,
+              after.entry == triton::membar::SMemAccess::Read, &allocation);
         });
     membarPass.run();
     bool hasGlobalScratchAlloc = false;

@@ -517,7 +517,7 @@ def TTPG_AsyncTMAScatterOp
 }
 
 def TTPG_TMAStoreWaitOp
-    : TT_PPUGPU_TMA_Op<"async_tma_store_wait", [MemWaitOpTrait]> {
+    : TT_PPUGPU_TMA_Op<"async_tma_store_wait", [MemWaitOpInterface]> {
   let summary = "wait for pending TMA store operations.";
   let arguments = (ins I32Attr:$pendings, UnitAttr:$read_only);
   let description = [{
@@ -530,6 +530,9 @@ def TTPG_TMAStoreWaitOp
       build($_builder, $_state, pendings, /*read_only=*/false);
     }]>];
   let assemblyFormat = "attr-dict";
+  let extraClassDeclaration = [{
+    bool getMayCompleteGlobalWrites() { return !getReadOnly(); }
+  }];
 }
 
 def TTPG_ReinterpretTensorDescOp

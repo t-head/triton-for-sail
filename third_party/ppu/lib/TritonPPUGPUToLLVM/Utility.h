@@ -85,9 +85,9 @@ LogicalResult lowerLdStMatrix(
 bool matchMmaV1AndDotOperandLayout(RankedTensorType srcTy,
                                    RankedTensorType dstTy);
 
-Value toUniformB32(Location loc, PatternRewriter &rewriter, Value val);
+Value toUniformB32(Location loc, RewriterBase &rewriter, Value val);
 
-Value toUniformB64(Location loc, PatternRewriter &rewriter, Value val);
+Value toUniformB64(Location loc, RewriterBase &rewriter, Value val);
 
 // Upstream dropped SharedMemoryObject::getBaseBeforeSlice, but the AIU
 // shared-to-dot conversions still need the base pointer with the swizzle

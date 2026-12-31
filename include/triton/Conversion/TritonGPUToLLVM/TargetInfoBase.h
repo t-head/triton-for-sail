@@ -132,7 +132,7 @@ public:
                           unsigned reduceLaneIdMask,
                           unsigned broadcastLaneIdMask) const = 0;
 
-  virtual Value toUniform(PatternRewriter &rewriter, Location loc,
+  virtual Value toUniform(RewriterBase &rewriter, Location loc,
                           Value val) const {
     return val;
   }

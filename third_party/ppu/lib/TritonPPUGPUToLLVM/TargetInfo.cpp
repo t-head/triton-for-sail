@@ -600,7 +600,7 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
   return false;
 }
 
-Value TargetInfo::toUniform(PatternRewriter &rewriter, Location loc,
+Value TargetInfo::toUniform(RewriterBase &rewriter, Location loc,
                             Value val) const {
   Type type = val.getType();
   if (!type.isIntOrFloat())
