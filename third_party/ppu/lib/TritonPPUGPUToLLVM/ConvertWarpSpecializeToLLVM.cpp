@@ -106,6 +106,9 @@ static LogicalResult rewriteWarpGroupBarriers(LLVM::LLVMFuncOp func,
       return WalkResult::skip();
 
     if (auto bar = dyn_cast<NVVM::BarrierOp>(op)) {
+      // Preserve explicit named barriers (e.g., cross-WG ping-pong barriers).
+      if (bar.getBarrierId())
+        return WalkResult::advance();
       TritonLLVMIRRewriter b(bar.getLoc(), bar);
       createBarrier(b, kDefaultWarpGroupBarrierIdx, defaultWarpGroupSize);
       bar.erase();
@@ -126,12 +129,50 @@ static LogicalResult rewriteWarpGroupBarriers(LLVM::LLVMFuncOp func,
       }
       unsigned warpGroupSize = threadsPerWarp * op.getPartitionNumWarps()[idx];
       partition->walk([&](NVVM::BarrierOp bar) {
+        // Preserve explicit named barriers (e.g., cross-WG ping-pong barriers).
+        if (bar.getBarrierId())
+          return;
         TritonLLVMIRRewriter b(bar.getLoc(), bar);
         createBarrier(b, barIdx, warpGroupSize);
         bar.erase();
       });
     }
   }
+
+  // Lower NVVM::BarrierArriveOp to PTX `bar.arrive` inline asm since ppu-llc
+  // supports `bar.arrive` (s.blksyn.nb) but not
+  // @llvm.nvvm.barrier.cta.arrive.*.
+  func.walk([&](NVVM::BarrierArriveOp arriveOp) {
+    TritonLLVMIRRewriter b(arriveOp.getLoc(), arriveOp);
+    Value barId = arriveOp.getBarrierId();
+    Value numThr = arriveOp.getNumberOfThreads();
+    auto getConst = [](Value v) -> std::optional<int64_t> {
+      if (!v)
+        return std::nullopt;
+      if (auto c = v.getDefiningOp<LLVM::ConstantOp>())
+        if (auto ia = dyn_cast<IntegerAttr>(c.getValue()))
+          return ia.getInt();
+      return std::nullopt;
+    };
+    auto cBar = getConst(barId);
+    auto cThr = getConst(numThr);
+    auto voidTy = LLVM::LLVMVoidType::get(b.getContext());
+    if (cBar && cThr) {
+      std::string asmStr = "bar.arrive " + std::to_string(*cBar) + ", " +
+                           std::to_string(*cThr) + ";";
+      LLVM::InlineAsmOp::create(
+          b, arriveOp.getLoc(), voidTy, ValueRange{}, asmStr, "",
+          /*has_side_effects=*/true, /*is_align_stack=*/false,
+          LLVM::TailCallKind::None, LLVM::AsmDialectAttr{}, ArrayAttr{});
+    } else {
+      LLVM::InlineAsmOp::create(
+          b, arriveOp.getLoc(), voidTy, ValueRange{barId, numThr},
+          "bar.arrive zsh, ;", "r,r",
+          /*has_side_effects=*/true, /*is_align_stack=*/false,
+          LLVM::TailCallKind::None, LLVM::AsmDialectAttr{}, ArrayAttr{});
+    }
+    arriveOp.erase();
+  });
 
   return success();
 }
