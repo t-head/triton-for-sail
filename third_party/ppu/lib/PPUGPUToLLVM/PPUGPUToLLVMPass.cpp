@@ -230,18 +230,23 @@ public:
     auto loc = op.getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
 
-    if (triton::gpu::lookupNumWarps(op) == 1) {
+    int numWarps = triton::gpu::lookupNumWarps(op);
+    if (numWarps == 1) {
       // If there is only one warp, the warp ID is always 0.
       rewriter.replaceOp(op, b.i32_val(0));
       return success();
     }
 
-    // If this is inside a warp specialize op, compute the relative thread ID
-    // within the warp group.
     Value tid = NVVM::ThreadIdXOp::create(rewriter, loc, i32_ty);
-    if (std::optional<int> startId =
-            getWarpGroupStartThreadId(rewriter.getInsertionBlock()))
-      tid = LLVM::SubOp::create(rewriter, loc, tid, b.i32_val(*startId));
+    if (auto startId = getWarpGroupStartThreadId(op->getBlock())) {
+      tid = b.sub(tid, b.i32_val(*startId));
+    } else if (auto func = op->getParentOfType<LLVM::LLVMFuncOp>()) {
+      // Outlined helpers encode the partition start modulo their warp count.
+      if (auto offset = func->getAttrOfType<IntegerAttr>(
+              triton::gpu::AttrWarpIdOffsetName))
+        tid = b.and_(b.sub(tid, b.i32_val(offset.getInt() * 32)),
+                     b.i32_val(numWarps * 32 - 1));
+    }
 
     Value warpId = b.udiv(tid, b.i32_val(32));
     if (!op.getOmitUniformHint()) {

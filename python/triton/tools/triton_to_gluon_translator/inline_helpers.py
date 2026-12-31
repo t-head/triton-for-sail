@@ -39,4 +39,18 @@ def convert_host_descriptor(desc):
         desc.base, list(desc.shape), list(desc.strides), block_shape, layout
     )
 """,
+    "convert_host_descriptor_ppu":
+    _torch_dtype_to_triton_def + R"""
+def convert_host_descriptor(desc):
+    from triton.tools.tensor_descriptor import TensorDescriptor
+
+    assert isinstance(desc, TensorDescriptor)
+    block_shape = desc.block_shape
+    dtype = desc.base.dtype
+    tensor = desc.base
+    layout = gl.NVMMASharedLayout.get_default_for(block_shape, _torch_dtype_to_triton(dtype))
+    return gluon.ppu.ppu0017.TensorDescriptor(
+        tensor, desc.shape, desc.strides, block_shape, layout
+    )
+""",
 }

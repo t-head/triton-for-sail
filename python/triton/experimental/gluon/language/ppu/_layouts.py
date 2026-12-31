@@ -37,6 +37,8 @@ class PPUMMADistributedLayout(DistributedLayout):
 
     - 1: PPU0010
     - 2: PPU0015
+    - 3: PPU0017 (MMA)
+    - 4: PPU0017 (WGMMA)
     """
     version: List[int]
     warps_per_cta: List[int]
@@ -53,8 +55,8 @@ class PPUMMADistributedLayout(DistributedLayout):
 
         assert len(self.version) == 2, \
             f"PPUMMADistributedLayout version must be [major, minor], got {self.version}"
-        assert 1 <= self.version[0] <= 2, \
-            f"PPUMMADistributedLayout version must be in the [1, 2] range, got {self.version}"
+        assert 1 <= self.version[0] <= 4, \
+            f"PPUMMADistributedLayout version must be in the [1, 4] range, got {self.version}"
 
     def _to_ir(self, builder):
         return builder.get_ppu_mma_layout(

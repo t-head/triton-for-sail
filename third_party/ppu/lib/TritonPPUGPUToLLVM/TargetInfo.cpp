@@ -81,7 +81,8 @@ std::pair<Type, Value> printfPromoteValue(RewriterBase &rewriter, Value value,
   return {newType, newOp};
 }
 
-LLVM::LLVMFuncOp getAssertfailDeclaration(RewriterBase &rewriter) {
+LLVM::LLVMFuncOp getAssertfailDeclaration(RewriterBase &rewriter,
+                                          int computeCapability) {
   auto moduleOp = rewriter.getBlock()->getParent()->getParentOfType<ModuleOp>();
   StringRef funcName("__assertfail");
   {
@@ -100,8 +101,11 @@ LLVM::LLVMFuncOp getAssertfailDeclaration(RewriterBase &rewriter) {
   auto funcOp = LLVM::LLVMFuncOp::create(rewriter, UnknownLoc::get(ctx),
                                          funcName, funcType);
 
-  funcOp.setPassthroughAttr(
-      ArrayAttr::get(ctx, StringAttr::get(ctx, "noreturn")));
+  // PPU0017 needs a continuation edge to schedule the trap before a peer's
+  // wait.
+  if (computeCapability != 90)
+    funcOp.setPassthroughAttr(
+        ArrayAttr::get(ctx, StringAttr::get(ctx, "noreturn")));
   return funcOp;
 }
 } // namespace
@@ -679,7 +683,7 @@ void TargetInfo::assertFail(RewriterBase &rewriter, Location loc,
                             StringRef message, StringRef file, StringRef func,
                             int line) const {
   auto b = TritonLLVMOpBuilder(loc, rewriter);
-  auto funcOp = getAssertfailDeclaration(rewriter);
+  auto funcOp = getAssertfailDeclaration(rewriter, computeCapability);
   auto moduleOp = rewriter.getBlock()->getParent()->getParentOfType<ModuleOp>();
   llvm::SmallString<64> messageString(message), fileString(file),
       funcString(func);

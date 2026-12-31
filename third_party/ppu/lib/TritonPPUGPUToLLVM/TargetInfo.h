@@ -113,6 +113,11 @@ public:
 
   bool needsTmaDescriptorAttribute() const override { return true; }
 
+  // PPU0017 (cc90) supports the PTX acquire/release lock atomics.
+  bool usesPTXInstrumentationLocks() const override {
+    return computeCapability == 90;
+  }
+
 private:
   int computeCapability;
 };

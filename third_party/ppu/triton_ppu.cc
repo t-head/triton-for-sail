@@ -54,16 +54,18 @@ void init_triton_ppu_passes_ttgpuir(py::module_ &m) {
   m.def(
       "add_to_llvmir",
       [](mlir::PassManager &pm, int32_t capability, bool isFpSanInstrumented,
-         int32_t bulkReaderPlan) {
+         int32_t bulkReaderPlan, bool enableConcurrencySanitizer) {
         if (bulkReaderPlan < 0 || bulkReaderPlan > 1)
           throw py::value_error("PPU bulk reader plan must be 0 or 1");
         if (capability != 89 && bulkReaderPlan != 0)
           throw py::value_error("Bulk reader tuning requires PPU0015");
         pm.addPass(mlir::triton::createConvertTritonGPUToLLVMPPUPass(
-            capability, isFpSanInstrumented, bulkReaderPlan));
+            capability, isFpSanInstrumented, bulkReaderPlan,
+            enableConcurrencySanitizer));
       },
       py::arg("pm"), py::arg("capability"), py::arg("isFpSanInstrumented"),
-      py::arg("bulkReaderPlan") = 0);
+      py::arg("bulkReaderPlan") = 0,
+      py::arg("enableConcurrencySanitizer") = false);
   ADD_PASS_WRAPPER_0("add_canonicalize_shared_layouts",
                      mlir::createTritonPPUGPUCanonicalizeSharedLayouts);
   ADD_PASS_WRAPPER_0("add_accelerate_matmul",

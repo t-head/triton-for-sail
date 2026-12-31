@@ -164,7 +164,7 @@ struct LockAcquireOpConversion
     b.setInsertionPointToEnd(prevBlock2);
 
     Value elect;
-    if (targetInfo.isCuda()) {
+    if (targetInfo.usesPTXInstrumentationLocks()) {
       elect = mlir::LLVM::NVIDIA::createElectPredicateWarp0(loc, b);
     } else {
       TritonLLVMOpBuilder tb(loc, b);
@@ -186,7 +186,7 @@ struct LockAcquireOpConversion
     Value one =
         arith::ConstantOp::create(b, loc, i32, b.getIntegerAttr(i32, 1));
 
-    if (targetInfo.isCuda()) {
+    if (targetInfo.usesPTXInstrumentationLocks()) {
       // Inline PTX CAS: old = atom.global.acquire.gpu.cas.b32 [lock], 0, 1
       // Use converted lock pointer from adaptor for addressing
       PTXBuilder ptx;
@@ -254,7 +254,7 @@ struct LockReleaseOpConversion
     Value zero =
         arith::ConstantOp::create(b, loc, i32, b.getIntegerAttr(i32, 0));
 
-    if (targetInfo.isCuda()) {
+    if (targetInfo.usesPTXInstrumentationLocks()) {
       Value elect = mlir::LLVM::NVIDIA::createElectPredicateWarp0(loc, b);
 
       PTXBuilder ptx;

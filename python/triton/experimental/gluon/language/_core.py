@@ -789,7 +789,10 @@ def barrier(*, cluster: bool = False, _semantic=None):
     num_ctas = _unwrap_if_constexpr(_semantic.num_ctas())
     if num_ctas == 1 or not cluster:
         return _semantic.debug_barrier()
-    _semantic.builder.create_cluster_barrier()
+    if _semantic.builder.options.backend_name == "ppu":
+        _semantic.builder.create_ppu_cluster_barrier(False)
+    else:
+        _semantic.builder.create_cluster_barrier()
 
 
 @builtin

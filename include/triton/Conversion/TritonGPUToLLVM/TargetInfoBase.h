@@ -158,6 +158,10 @@ public:
   }
   virtual bool isCuda() const { return false; }
 
+  // PTX-capable non-CUDA targets can opt into the PTX instrumentation lock
+  // lowering without affecting other isCuda() consumers.
+  virtual bool usesPTXInstrumentationLocks() const { return isCuda(); }
+
   virtual bool needsTmaDescriptorAttribute() const { return isCuda(); }
 
   // Returns the shared memory partition size in bytes. A value of 0 means

@@ -343,8 +343,11 @@ public:
     if (isa<MmaEncodingTrait, BlockedEncodingAttr, SliceEncodingAttr>(
             srcLayout) &&
         isa<MmaEncodingTrait, BlockedEncodingAttr, SliceEncodingAttr>(
-            dstLayout)) {
-      if (shouldUseDistSmem(srcLayout, dstLayout))
+            dstLayout) &&
+        shouldUseDistSmem(srcLayout, dstLayout)) {
+      auto kBlock = StringAttr::get(op.getContext(), "block");
+      // Different CGA layouts can still use the source replica in each CTA.
+      if (!isCvtDimSync(toLinearLayout(srcTy), toLinearLayout(dstTy), kBlock))
         return lowerDistToDistWithDistSmem(op, adaptor, rewriter, targetInfo);
     }
 

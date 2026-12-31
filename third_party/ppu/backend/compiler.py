@@ -229,7 +229,7 @@ class PPUBackend(BaseBackend):
 
     def parse_options(self, opts) -> Any:
         # Enable debug mode for ConSan, so device-side assertions are not optimized out
-        if "instrumentation_mode" in opts and opts["instrumentation_mode"] == "consan":
+        if "consan" in (opts.get("instrumentation_mode") or ""):
             opts["debug"] = True
         if opts.get("launch_pdl"):
             raise ValueError("launch_pdl is unsupported on PPU")
@@ -402,13 +402,13 @@ class PPUBackend(BaseBackend):
         pm.enable_debug()
 
         passes.ttgpuir.add_combine_tensor_select_and_if(pm)
-        passes.ttgpuir.add_allocate_warp_groups(pm)
+        consan = is_enabled(options, "consan")
+        passes.ttgpuir.add_allocate_warp_groups(pm, consan)
         passes.convert.add_scf_to_cf(pm)
         passes.gluon.add_inliner(pm)
+        if consan:
+            passes.ttgpuir.add_prepare_consan_captures(pm, "ppu")
         ppu.passes.ttgpuir.add_allocate_shared_memory_ppu(pm, capability)
-        if is_enabled(options, "consan"):
-            # Call ConcurrencySanitizerPass here, before allocating global scratch memory but after allocating tensor and shared
-            passes.ttgpuir.add_concurrency_sanitizer(pm)
         passes.ttgpuir.add_allocate_global_scratch_memory(pm)
         ppu.passes.ttppugpuir.add_proxy_fence_insertion(pm, capability)
         # instrumentation point here so we can override IRs above (e.g., ttir and ttgir)
@@ -416,7 +416,11 @@ class PPUBackend(BaseBackend):
         if capability == 89:
             # Instrumentation can introduce shared buffers after TTGIR canonicalization.
             ppu.passes.ttgpuir.add_canonicalize_shared_layouts(pm)
-        ppu.passes.ttgpuir.add_to_llvmir(pm, capability, is_enabled(options, "fpsan"))
+        fpsan = is_enabled(options, "fpsan")
+        if consan:
+            ppu.passes.ttgpuir.add_to_llvmir(pm, capability, fpsan, enableConcurrencySanitizer=True)
+        else:
+            ppu.passes.ttgpuir.add_to_llvmir(pm, capability, fpsan)
         ppu.passes.ttgpuir.add_convert_libdevice_func_to_ppu(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)

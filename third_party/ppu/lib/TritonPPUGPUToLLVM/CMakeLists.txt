@@ -31,6 +31,8 @@ add_triton_library(TritonPPUGPUToLLVM
     PPUGPUAttrDefsIncGen
 
     LINK_LIBS PUBLIC
+    GluonTransforms
+    TritonInstrumentTransforms
     TritonAnalysis
     TritonGPUToLLVM
     TritonInstrumentToLLVM

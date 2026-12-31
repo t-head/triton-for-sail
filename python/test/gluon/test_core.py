@@ -28,6 +28,8 @@ from triton._internal_testing import (
     skip_if_unsupported_cluster_size,
     is_ppu_0010,
     is_ppu_0015,
+    is_ppu_0017,
+    is_ppu_0017_or_newer,
     is_ppu_0010_or_newer,
 )
 from triton.backends.compiler import GPUTarget
@@ -56,9 +58,14 @@ from triton.experimental.gluon.language.nvidia.blackwell import (
 )
 from triton.experimental.gluon.nvidia.hopper import TensorDescriptor
 from triton._C.libtriton.gluon_ir import make_cga_layout
-from triton.experimental.gluon.language.ppu import ppu0010, ppu0015
+from triton.experimental.gluon.language.ppu import ppu0010, ppu0015, ppu0017
 from triton.experimental.gluon.language.ppu import PPUMMADistributedLayout, PPUAIUSharedLayout
-from triton.tools.triton_to_gluon_translator.common_helpers import default_blocked_layout
+from triton.tools.triton_to_gluon_translator.ppu_helpers import (
+    get_mma_k_width,
+    get_wgmma_layout,
+    get_shared_memory_mma_operand,
+    default_blocked_layout,
+)
 
 THREADS_PER_WARP = triton.runtime.driver.active.get_current_target().warp_size
 
@@ -471,7 +478,7 @@ def test_noinline_call_preserves_live_shared_allocation(NESTED, fresh_knobs):
     torch.testing.assert_close(sentinel_output, torch.arange(128, device="cuda", dtype=torch.int32) + 4096)
 
 
-@pytest.mark.skipif(not is_hopper_or_newer(), reason="Requires Hopper")
+@pytest.mark.skipif(not (is_hopper_or_newer() or is_ppu_0017_or_newer()), reason="Requires Hopper or PPU0017")
 def test_copy_kernel_multi_cta():
     XBLOCK = 2048
     layout = ttgl.BlockedLayout(size_per_thread=[8], threads_per_warp=[THREADS_PER_WARP], warps_per_cta=[8], order=[0],
@@ -1274,7 +1281,7 @@ def test_async_copy_mbarrier(copy_vec, cache_policy):
     assert ("L2::cache_hint" in ptx) == expect_policy
 
 
-@pytest.mark.skipif(not is_hopper_or_newer(), reason="Requires Hopper or newer")
+@pytest.mark.skipif(not (is_hopper_or_newer() or is_ppu_0017()), reason="Requires Hopper or newer or PPU0017")
 def test_warp_specialize_noinline_ids():
 
     @gluon.jit
@@ -2548,19 +2555,35 @@ def _ppu_mma_kernel(a_ptr, b_ptr, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr,
 
     mma_layout: ttgl.constexpr = PPUMMADistributedLayout(version=[VERSION, 0], warps_per_cta=[num_warps, 1],
                                                          instr_shape=[16, 16])
-    k_width: ttgl.constexpr = max(32 // min(a.type.element_ty.primitive_bitwidth, b.type.element_ty.primitive_bitwidth),
-                                  1)
+    k_width: ttgl.constexpr = get_mma_k_width(a.type, b.type)
     a = ttgl.convert_layout(a, ttgl.DotOperandLayout(parent=mma_layout, operand_index=0, k_width=k_width))
     b = ttgl.convert_layout(b, ttgl.DotOperandLayout(parent=mma_layout, operand_index=1, k_width=k_width))
     acc = ttgl.zeros([M, N], ttgl.float32, layout=mma_layout)
     if VERSION == 1:
         ret = ppu0010.mma_v1(a, b, acc)
-    else:
+    elif VERSION == 2:
         ret = ppu0015.mma_v2(a, b, acc)
+    else:
+        ret = ppu0017.mma_v3(a, b, acc)
     ret = ttgl.convert_layout(ret, out_lay)
     offs_m2 = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, out_lay))[:, None]
     offs_n2 = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
     ttgl.store(out_ptr + offs_m2 * N + offs_n2, ret)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("M, N, K", [(64, 64, 64), (128, 64, 32), (64, 128, 64)])
+def test_ppu_mma_v3(dtype, M, N, K):
+    a = (torch.randn(M, K, device="cuda") * 0.3).to(dtype)
+    b = (torch.randn(K, N, device="cuda") * 0.3).to(dtype)
+    out = torch.empty(M, N, device="cuda", dtype=torch.float32)
+    a_lay = ttgl.BlockedLayout([1, 8], [16, 2], [4, 1], [1, 0])
+    b_lay = ttgl.BlockedLayout([8, 1], [2, 16], [1, 4], [0, 1])
+    out_lay = default_blocked_layout([M, N], 4)
+    _ppu_mma_kernel[(1, )](a, b, out, M, N, K, a_lay, b_lay, out_lay, 3, num_warps=4)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(out, a.float() @ b.float(), rtol=1e-2, atol=1e-2)
 
 
 @pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
@@ -2619,11 +2642,80 @@ def _ppu_mma_scaled_kernel(a_ptr, b_ptr, as_ptr, bs_ptr, out_ptr, M: ttgl.conste
     a_scale = ttgl.convert_layout(a_scale, default_blocked_layout([M, K // GROUP], num_warps))
     b_scale = ttgl.convert_layout(b_scale, default_blocked_layout([N, K // GROUP], num_warps))
     acc = ttgl.full([M, N], 0.0, ttgl.float32, layout=mma_layout)
-    ret = ppu0015.mma_scaled(a, a_scale, a_type, b, b_scale, b_type, acc)
+    if VERSION == 2:
+        ret = ppu0015.mma_scaled(a, a_scale, a_type, b, b_scale, b_type, acc)
+    else:
+        ret = ppu0017.mma_scaled(a, a_scale, a_type, b, b_scale, b_type, acc)
     ret = ttgl.convert_layout(ret, out_lay)
     offs_m2 = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, out_lay))[:, None]
     offs_n2 = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
     ttgl.store(out_ptr + offs_m2 * N + offs_n2, ret)
+
+
+def _ppu_e2m1_decode(v):
+    sign = (v >> 3) & 1
+    mag = v & 0x7
+    exp = (mag >> 1) & 0x3
+    man = mag & 0x1
+    val = torch.zeros_like(v, dtype=torch.float32)
+    sub = exp == 0
+    val[sub] = man[sub].float() * 0.5
+    norm = exp > 0
+    val[norm] = (2.0**(exp[norm].float() - 1.0)) * (1.0 + 0.5 * man[norm].float())
+    return torch.where(sign == 1, -val, val)
+
+
+def _ppu_decode_fp4(packed):
+    lo = _ppu_e2m1_decode(packed & 0xF)
+    hi = _ppu_e2m1_decode((packed >> 4) & 0xF)
+    return torch.stack([lo, hi], dim=-1).reshape(packed.shape[0], -1)
+
+
+def _ppu_scale_factor(scale, scale_dtype):
+    if scale_dtype == "e8m0":
+        return fp8e8m0_to_float32(scale)
+    return scale.float()
+
+
+def _ppu_scaled_ref(a_dec, b_dec, a_scale, b_scale, group, scale_dtype):
+    asf = _ppu_scale_factor(a_scale, scale_dtype)
+    bsf = _ppu_scale_factor(b_scale, scale_dtype)
+    a_f = a_dec * asf.repeat_interleave(group, dim=1)
+    b_f = (b_dec * bsf.repeat_interleave(group, dim=1)).T
+    return a_f @ b_f
+
+
+def _ppu_run_mma_scaled_v3(M, N, K, fmt, group, scale_dtype):
+    torch.manual_seed(0)
+    if fmt == "e2m1":
+        kpack = K // 2
+        a = torch.randint(0, 256, (M, kpack), device="cuda", dtype=torch.uint8)
+        b = torch.randint(0, 256, (kpack, N), device="cuda", dtype=torch.uint8)
+        a_dec = _ppu_decode_fp4(a)
+        b_dec = _ppu_decode_fp4(b.T.contiguous())
+    else:
+        kpack = K
+        t = torch.float8_e4m3fn if fmt == "e4m3" else torch.float8_e5m2
+        a = (torch.randn(M, K, device="cuda") * 0.5).to(t)
+        b = (torch.randn(K, N, device="cuda") * 0.5).to(t)
+        a_dec = a.float()
+        b_dec = b.float().T
+    if scale_dtype == "e8m0":
+        a_scale = torch.randint(120, 130, (M, K // group), device="cuda", dtype=torch.uint8)
+        b_scale = torch.randint(120, 130, (N, K // group), device="cuda", dtype=torch.uint8)
+    else:
+        a_scale = (torch.rand(M, K // group, device="cuda") * 2 + 0.5).to(torch.float8_e4m3fn)
+        b_scale = (torch.rand(N, K // group, device="cuda") * 2 + 0.5).to(torch.float8_e4m3fn)
+    out = torch.empty(M, N, device="cuda", dtype=torch.float32)
+    a_lay = ttgl.BlockedLayout([1, 16], [16, 2], [4, 1], [1, 0])
+    b_lay = ttgl.BlockedLayout([16, 1], [2, 16], [1, 4], [0, 1])
+    s_lay = ttgl.BlockedLayout([1, 1], [16, 2], [4, 1], [1, 0])
+    out_lay = default_blocked_layout([M, N], 4)
+    _ppu_mma_scaled_kernel[(1, )](a, b, a_scale, b_scale, out, M, N, K, group, kpack, fmt, fmt, a_lay, b_lay, s_lay,
+                                  out_lay, 3, num_warps=4)
+    torch.cuda.synchronize()
+    ref = _ppu_scaled_ref(a_dec, b_dec, a_scale, b_scale, group, scale_dtype)
+    torch.testing.assert_close(out, ref, rtol=1e-2, atol=1e-2)
 
 
 def _ppu_run_mma_scaled(M, N, K, group, version):
@@ -2648,10 +2740,177 @@ def _ppu_run_mma_scaled(M, N, K, group, version):
     torch.testing.assert_close(out, ref, rtol=0.02, atol=0.01)
 
 
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("fmt, group, scale_dtype", [("e2m1", 32, "e8m0"), ("e2m1", 16, "e4m3"), ("e4m3", 32, "e8m0"),
+                                                     ("e5m2", 32, "e8m0")])
+def test_ppu_mma_scaled_v3(fmt, group, scale_dtype):
+    _ppu_run_mma_scaled_v3(64, 64, 64, fmt, group, scale_dtype)
+
+
 @pytest.mark.skipif(not is_ppu_0015(), reason="Requires PPU0015 (cc89)")
 @pytest.mark.parametrize("M, N, K", [(64, 64, 64), (128, 64, 128), (64, 128, 64), (128, 128, 128)])
 def test_ppu_mma_scaled_v2(M, N, K):
     _ppu_run_mma_scaled(M, N, K, 32, version=2)
+
+
+@gluon.jit
+def _ppu_warpgroup_mma_kernel(a_ptr, b_ptr, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr, K: ttgl.constexpr,
+                              a_lay: ttgl.constexpr, b_lay: ttgl.constexpr, out_lay: ttgl.constexpr,
+                              PRECISION: ttgl.constexpr):
+    num_warps: ttgl.constexpr = ttgl.num_warps()
+    offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, a_lay))[:, None]
+    offs_k = ttgl.arange(0, K, layout=ttgl.SliceLayout(0, a_lay))[None, :]
+    a = ttgl.load(a_ptr + offs_m * K + offs_k)
+    offs_k_b = ttgl.arange(0, K, layout=ttgl.SliceLayout(1, b_lay))[:, None]
+    offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, b_lay))[None, :]
+    b = ttgl.load(b_ptr + offs_k_b * N + offs_n)
+    el_ty: ttgl.constexpr = a.type.element_ty
+    allow_transpose: ttgl.constexpr = el_ty.is_fp16() or el_ty.is_bf16()
+    a_smem = get_shared_memory_mma_operand(a, 0, allow_transpose, False, False)
+    b_smem = get_shared_memory_mma_operand(b, 1, allow_transpose, False, False)
+    wgmma_lay: ttgl.constexpr = get_wgmma_layout(num_warps, [M, N], el_ty)
+    acc = ttgl.zeros([M, N], ttgl.float32, layout=wgmma_lay)
+    ppu0017.fence_async_shared()
+    if PRECISION == "":
+        ret = ppu0017.warpgroup_mma(a_smem, b_smem, acc, is_async=False)
+    else:
+        ret = ppu0017.warpgroup_mma(a_smem, b_smem, acc, is_async=False, precision=PRECISION)
+    ret = ttgl.convert_layout(ret, out_lay)
+    offs_m2 = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, out_lay))[:, None]
+    offs_n2 = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
+    ttgl.store(out_ptr + offs_m2 * N + offs_n2, ret)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("dtype,precision", [(torch.float16, ""), (torch.bfloat16, ""), (torch.float32, "tf32")])
+def test_ppu_warpgroup_mma_sync(dtype, precision):
+    M, N, K = 64, 64, 64
+    a = (torch.randn(M, K, device="cuda") * 0.3).to(dtype)
+    b = (torch.randn(K, N, device="cuda") * 0.3).to(dtype)
+    out = torch.empty(M, N, device="cuda", dtype=torch.float32)
+    a_lay = ttgl.BlockedLayout([1, 8], [16, 2], [4, 1], [1, 0])
+    b_lay = ttgl.BlockedLayout([8, 1], [2, 16], [1, 4], [0, 1])
+    out_lay = default_blocked_layout([M, N], 4)
+    _ppu_warpgroup_mma_kernel[(1, )](a, b, out, M, N, K, a_lay, b_lay, out_lay, precision, num_warps=4)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(out, a.float() @ b.float(), rtol=2e-2, atol=2e-2)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("dtype", [torch.float8_e4m3fn, torch.float8_e5m2])
+def test_ppu_warpgroup_mma_sync_fp8(dtype):
+    M, N, K = 64, 64, 64
+    a = (torch.randn(M, K, device="cuda") * 0.3).to(dtype)
+    b = (torch.randn(K, N, device="cuda") * 0.3).to(dtype)
+    out = torch.empty(M, N, device="cuda", dtype=torch.float32)
+    a_lay = ttgl.BlockedLayout([1, 8], [16, 2], [4, 1], [1, 0])
+    b_lay = ttgl.BlockedLayout([8, 1], [2, 16], [1, 4], [0, 1])
+    out_lay = default_blocked_layout([M, N], 4)
+    _ppu_warpgroup_mma_kernel[(1, )](a, b, out, M, N, K, a_lay, b_lay, out_lay, "", num_warps=4)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(out, a.float() @ b.float(), rtol=2e-2, atol=2e-2)
+
+
+@gluon.jit
+def _ppu_warpgroup_mma_scaled_kernel(a_ptr, b_ptr, as_ptr, bs_ptr, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr,
+                                     K: ttgl.constexpr, GROUP: ttgl.constexpr, KPACK: ttgl.constexpr,
+                                     a_type: ttgl.constexpr, b_type: ttgl.constexpr, a_lay: ttgl.constexpr,
+                                     b_lay: ttgl.constexpr, s_lay: ttgl.constexpr, out_lay: ttgl.constexpr):
+    num_warps: ttgl.constexpr = ttgl.num_warps()
+    offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, a_lay))[:, None]
+    offs_kp = ttgl.arange(0, KPACK, layout=ttgl.SliceLayout(0, a_lay))[None, :]
+    a = ttgl.load(a_ptr + offs_m * KPACK + offs_kp)
+    offs_kp_b = ttgl.arange(0, KPACK, layout=ttgl.SliceLayout(1, b_lay))[:, None]
+    offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, b_lay))[None, :]
+    b = ttgl.load(b_ptr + offs_kp_b * N + offs_n)
+    el_ty: ttgl.constexpr = a.type.element_ty
+    allow_transpose: ttgl.constexpr = el_ty.is_fp16() or el_ty.is_bf16()
+    a_smem = get_shared_memory_mma_operand(a, 0, allow_transpose, False, False)
+    b_smem = get_shared_memory_mma_operand(b, 1, allow_transpose, False, False)
+    wgmma_lay: ttgl.constexpr = get_wgmma_layout(num_warps, [M, N], el_ty)
+    acc = ttgl.zeros([M, N], ttgl.float32, layout=wgmma_lay)
+    offs_ms = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, s_lay))[:, None]
+    offs_ks = ttgl.arange(0, K // GROUP, layout=ttgl.SliceLayout(0, s_lay))[None, :]
+    a_scale = ttgl.load(as_ptr + offs_ms * (K // GROUP) + offs_ks)
+    offs_ns = ttgl.arange(0, N, layout=ttgl.SliceLayout(1, s_lay))[:, None]
+    b_scale = ttgl.load(bs_ptr + offs_ns * (K // GROUP) + offs_ks)
+    ppu0017.fence_async_shared()
+    ret = ppu0017.warpgroup_mma_scaled(a_smem, b_smem, acc, a_scale, b_scale, a_type, b_type, is_async=False)
+    ret = ttgl.convert_layout(ret, out_lay)
+    offs_m2 = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, out_lay))[:, None]
+    offs_n2 = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
+    ttgl.store(out_ptr + offs_m2 * N + offs_n2, ret)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("fmt, group, scale_dtype", [("e2m1", 32, "e8m0"), ("e2m1", 16, "e4m3"), ("e4m3", 32, "e8m0"),
+                                                     ("e5m2", 32, "e8m0")])
+def test_ppu_warpgroup_mma_scaled_sync(fmt, group, scale_dtype):
+    M, N, K = 64, 64, 64
+    torch.manual_seed(0)
+    if fmt == "e2m1":
+        kpack = K // 2
+        a = torch.randint(0, 256, (M, kpack), device="cuda", dtype=torch.uint8)
+        b = torch.randint(0, 256, (kpack, N), device="cuda", dtype=torch.uint8)
+        a_dec = _ppu_decode_fp4(a)
+        b_dec = _ppu_decode_fp4(b.T.contiguous())
+    else:
+        kpack = K
+        t = torch.float8_e4m3fn if fmt == "e4m3" else torch.float8_e5m2
+        a = (torch.randn(M, K, device="cuda") * 0.5).to(t)
+        b = (torch.randn(K, N, device="cuda") * 0.5).to(t)
+        a_dec = a.float()
+        b_dec = b.float().T
+    if scale_dtype == "e8m0":
+        a_scale = torch.randint(120, 130, (M, K // group), device="cuda", dtype=torch.uint8)
+        b_scale = torch.randint(120, 130, (N, K // group), device="cuda", dtype=torch.uint8)
+    else:
+        a_scale = (torch.rand(M, K // group, device="cuda") * 2 + 0.5).to(torch.float8_e4m3fn)
+        b_scale = (torch.rand(N, K // group, device="cuda") * 2 + 0.5).to(torch.float8_e4m3fn)
+    out = torch.empty(M, N, device="cuda", dtype=torch.float32)
+    a_lay = ttgl.BlockedLayout([1, 16], [16, 2], [4, 1], [1, 0])
+    b_lay = ttgl.BlockedLayout([16, 1], [2, 16], [1, 4], [0, 1])
+    s_lay = ttgl.BlockedLayout([1, 1], [16, 2], [4, 1], [1, 0])
+    out_lay = default_blocked_layout([M, N], 4)
+    _ppu_warpgroup_mma_scaled_kernel[(1, )](a, b, a_scale, b_scale, out, M, N, K, group, kpack, fmt, fmt, a_lay, b_lay,
+                                            s_lay, out_lay, num_warps=4)
+    torch.cuda.synchronize()
+    ref = _ppu_scaled_ref(a_dec, b_dec, a_scale, b_scale, group, scale_dtype)
+    torch.testing.assert_close(out, ref, rtol=1e-2, atol=1e-2)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+def test_ppu_warpgroup_mma_async_guard():
+    from triton.compiler.errors import CompilationError
+    M, N, K = 64, 64, 64
+    a = (torch.randn(M, K, device="cuda") * 0.3).to(torch.float16)
+    b = (torch.randn(K, N, device="cuda") * 0.3).to(torch.float16)
+    out = torch.empty(M, N, device="cuda", dtype=torch.float32)
+    a_lay = ttgl.BlockedLayout([1, 8], [16, 2], [4, 1], [1, 0])
+    b_lay = ttgl.BlockedLayout([8, 1], [2, 16], [1, 4], [0, 1])
+    out_lay = default_blocked_layout([M, N], 4)
+
+    @gluon.jit
+    def _async_kernel(a_ptr, b_ptr, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr, K: ttgl.constexpr,
+                      a_lay: ttgl.constexpr, b_lay: ttgl.constexpr, out_lay: ttgl.constexpr):
+        num_warps: ttgl.constexpr = ttgl.num_warps()
+        offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, a_lay))[:, None]
+        offs_k = ttgl.arange(0, K, layout=ttgl.SliceLayout(0, a_lay))[None, :]
+        a = ttgl.load(a_ptr + offs_m * K + offs_k)
+        offs_k_b = ttgl.arange(0, K, layout=ttgl.SliceLayout(1, b_lay))[:, None]
+        offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, b_lay))[None, :]
+        b = ttgl.load(b_ptr + offs_k_b * N + offs_n)
+        a_smem = get_shared_memory_mma_operand(a, 0, True, False, False)
+        b_smem = get_shared_memory_mma_operand(b, 1, True, False, False)
+        wgmma_lay: ttgl.constexpr = get_wgmma_layout(num_warps, [M, N], ttgl.float16)
+        acc = ttgl.zeros([M, N], ttgl.float32, layout=wgmma_lay)
+        ppu0017.fence_async_shared()
+        ret = ppu0017.warpgroup_mma(a_smem, b_smem, acc, is_async=True)
+        ret = ttgl.convert_layout(ret, out_lay)
+        ttgl.store(out_ptr, ret)
+
+    with pytest.raises(CompilationError, match="not yet supported"):
+        _async_kernel.warmup(a, b, out, M, N, K, a_lay, b_lay, out_lay, grid=(1, ), num_warps=4)
 
 
 @pytest.mark.skipif(not (is_ppu_0010() or is_ppu_0015()), reason="Requires PPU0010/PPU0015)")
@@ -2997,6 +3256,196 @@ def test_ppu_shared_linear_slice_transpose(linear, staged, origin):
     torch.testing.assert_close(output, source[:, origin:origin + 16].T, atol=0, rtol=0)
 
 
+# --------------------------------------------------------------------------- #
+# PPU AIU tensor descriptors (ppu0017.aiu): async_load / async_store.
+# --------------------------------------------------------------------------- #
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_ppu_aiu_async_load(dtype):
+    from triton.experimental.gluon.ppu import ppu0017 as host_ppu0017
+    M, N = 64, 64
+    a = torch.randn(M, N, device="cuda", dtype=dtype)
+    out = torch.empty_like(a)
+    block_shape = [M, N]
+    ttgl_dtype = ttgl.float16 if dtype == torch.float16 else ttgl.float32
+    layout = ttgl.NVMMASharedLayout.get_default_for(block_shape, ttgl_dtype)
+    desc = host_ppu0017.TensorDescriptor.from_tensor(a, block_shape, layout)
+
+    @gluon.jit
+    def kernel(desc, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr):
+        smem = ttgl.allocate_shared_memory(desc.dtype, desc.block_shape, desc.layout)
+        bar = ppu0017.mbarrier.allocate_mbarrier()
+        ppu0017.mbarrier.init(bar, count=1)
+        ppu0017.mbarrier.expect(bar, desc.block_type.nbytes)
+        ppu0017.aiu.async_load(desc, [0, 0], bar, smem)
+        ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
+        ppu0017.mbarrier.invalidate(bar)
+        out_lay: ttgl.constexpr = default_blocked_layout([M, N], ttgl.num_warps())
+        val = smem.load(out_lay)
+        offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, out_lay))[:, None]
+        offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
+        ttgl.store(out_ptr + offs_m * N + offs_n, val)
+
+    kernel[(1, )](desc, out, M, N, num_warps=4)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(out, a)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_ppu_aiu_async_store(dtype):
+    from triton.experimental.gluon.ppu import ppu0017 as host_ppu0017
+    M, N = 64, 64
+    a = torch.randn(M, N, device="cuda", dtype=dtype)
+    out = torch.zeros_like(a)
+    block_shape = [M, N]
+    ttgl_dtype = ttgl.float16 if dtype == torch.float16 else ttgl.float32
+    layout = ttgl.NVMMASharedLayout.get_default_for(block_shape, ttgl_dtype)
+    desc = host_ppu0017.TensorDescriptor.from_tensor(out, block_shape, layout)
+
+    @gluon.jit
+    def kernel(desc, a_ptr, M: ttgl.constexpr, N: ttgl.constexpr):
+        in_lay: ttgl.constexpr = default_blocked_layout([M, N], ttgl.num_warps())
+        offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, in_lay))[:, None]
+        offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, in_lay))[None, :]
+        val = ttgl.load(a_ptr + offs_m * N + offs_n)
+        smem = ttgl.allocate_shared_memory(desc.dtype, desc.block_shape, desc.layout, val)
+        ppu0017.fence_async_shared()
+        ppu0017.aiu.async_copy_shared_to_global(desc, [0, 0], smem)
+        ppu0017.aiu.store_wait(0, read_only=False)
+        smem._keep_alive()
+
+    kernel[(1, )](desc, a, M, N, num_warps=4)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(out, a)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+def test_ppu_aiu_async_gather():
+    M, N, NROWS = 64, 64, 16
+    a = torch.randn(M, N, device="cuda", dtype=torch.float16)
+    out = torch.empty(NROWS, N, device="cuda", dtype=torch.float16)
+    x_off = torch.arange(NROWS, device="cuda", dtype=torch.int32) * 2
+
+    @gluon.jit
+    def kernel(a_ptr, out_ptr, x_off_ptr, M: ttgl.constexpr, N: ttgl.constexpr, NROWS: ttgl.constexpr):
+        num_warps: ttgl.constexpr = ttgl.num_warps()
+        layout: ttgl.constexpr = ttgl.NVMMASharedLayout.get_default_for([NROWS, N], ttgl.float16)
+        desc = ppu0017.aiu.make_tensor_descriptor(a_ptr, [M, N], [N, 1], [1, N], layout)
+        parent: ttgl.constexpr = ttgl.BlockedLayout([4, 1], [1, 32], [num_warps, 1], [0, 1])
+        off_lay: ttgl.constexpr = ttgl.SliceLayout(1, parent)
+        x_offsets = ttgl.load(x_off_ptr + ttgl.arange(0, NROWS, layout=off_lay))
+        smem = ttgl.allocate_shared_memory(desc.dtype, [NROWS, N], desc.layout)
+        bar = ppu0017.mbarrier.allocate_mbarrier()
+        ppu0017.mbarrier.init(bar, count=1)
+        ppu0017.mbarrier.expect(bar, smem.nbytes_per_cta)
+        ppu0017.aiu.async_gather(desc, x_offsets, 0, bar, smem)
+        ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
+        ppu0017.mbarrier.invalidate(bar)
+        out_lay: ttgl.constexpr = default_blocked_layout([NROWS, N], num_warps)
+        val = smem.load(out_lay)
+        offs_m = ttgl.arange(0, NROWS, layout=ttgl.SliceLayout(1, out_lay))[:, None]
+        offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, out_lay))[None, :]
+        ttgl.store(out_ptr + offs_m * N + offs_n, val)
+
+    def alloc_fn(size: int, alignment: int, stream: int):
+        return torch.empty(size, device="cuda", dtype=torch.int8)
+
+    triton.set_allocator(alloc_fn)
+    kernel[(1, )](a, out, x_off, M, N, NROWS, num_warps=4)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(out, a[x_off.cpu().long()])
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+def test_ppu_aiu_async_scatter():
+    M, N, NROWS = 64, 64, 16
+    a = torch.randn(NROWS, N, device="cuda", dtype=torch.float16)
+    out = torch.zeros(M, N, device="cuda", dtype=torch.float16)
+    x_off = torch.arange(NROWS, device="cuda", dtype=torch.int32) * 2
+
+    @gluon.jit
+    def kernel(out_ptr, a_ptr, x_off_ptr, M: ttgl.constexpr, N: ttgl.constexpr, NROWS: ttgl.constexpr):
+        num_warps: ttgl.constexpr = ttgl.num_warps()
+        layout: ttgl.constexpr = ttgl.NVMMASharedLayout.get_default_for([NROWS, N], ttgl.float16)
+        desc = ppu0017.aiu.make_tensor_descriptor(out_ptr, [M, N], [N, 1], [1, N], layout)
+        parent: ttgl.constexpr = ttgl.BlockedLayout([4, 1], [1, 32], [num_warps, 1], [0, 1])
+        off_lay: ttgl.constexpr = ttgl.SliceLayout(1, parent)
+        x_offsets = ttgl.load(x_off_ptr + ttgl.arange(0, NROWS, layout=off_lay))
+        in_lay: ttgl.constexpr = default_blocked_layout([NROWS, N], num_warps)
+        offs_m = ttgl.arange(0, NROWS, layout=ttgl.SliceLayout(1, in_lay))[:, None]
+        offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, in_lay))[None, :]
+        val = ttgl.load(a_ptr + offs_m * N + offs_n)
+        smem = ttgl.allocate_shared_memory(desc.dtype, [NROWS, N], desc.layout, val)
+        ppu0017.fence_async_shared()
+        ppu0017.aiu.async_scatter(desc, x_offsets, 0, smem)
+        ppu0017.aiu.store_wait(0, read_only=False)
+        smem._keep_alive()
+
+    def alloc_fn(size: int, alignment: int, stream: int):
+        return torch.empty(size, device="cuda", dtype=torch.int8)
+
+    triton.set_allocator(alloc_fn)
+    kernel[(1, )](out, a, x_off, M, N, NROWS, num_warps=4)
+    torch.cuda.synchronize()
+    ref = torch.zeros(M, N, device="cuda", dtype=torch.float16)
+    ref[x_off.cpu().long()] = a
+    torch.testing.assert_close(out, ref)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("op_name", ["add", "min", "max", "and", "or", "xor"])
+def test_ppu_aiu_async_atomic(op_name):
+    from triton.experimental.gluon.ppu import ppu0017 as host_ppu0017
+    M, N = 64, 64
+    torch.manual_seed(0)
+    init = torch.randint(-100, 100, (M, N), device="cuda", dtype=torch.int32)
+    src = torch.randint(-100, 100, (M, N), device="cuda", dtype=torch.int32)
+    out = init.clone()
+    block_shape = [M, N]
+    layout = ttgl.NVMMASharedLayout.get_default_for(block_shape, ttgl.int32)
+    desc = host_ppu0017.TensorDescriptor.from_tensor(out, block_shape, layout)
+
+    @gluon.jit
+    def kernel(desc, src_ptr, M: ttgl.constexpr, N: ttgl.constexpr, OP: ttgl.constexpr):
+        in_lay: ttgl.constexpr = default_blocked_layout([M, N], ttgl.num_warps())
+        offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, in_lay))[:, None]
+        offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, in_lay))[None, :]
+        val = ttgl.load(src_ptr + offs_m * N + offs_n)
+        smem = ttgl.allocate_shared_memory(desc.dtype, desc.block_shape, desc.layout, val)
+        ppu0017.fence_async_shared()
+        if OP == "add":
+            ppu0017.aiu.async_atomic_add(desc, [0, 0], smem)
+        elif OP == "min":
+            ppu0017.aiu.async_atomic_min(desc, [0, 0], smem)
+        elif OP == "max":
+            ppu0017.aiu.async_atomic_max(desc, [0, 0], smem)
+        elif OP == "and":
+            ppu0017.aiu.async_atomic_and(desc, [0, 0], smem)
+        elif OP == "or":
+            ppu0017.aiu.async_atomic_or(desc, [0, 0], smem)
+        else:
+            ppu0017.aiu.async_atomic_xor(desc, [0, 0], smem)
+        ppu0017.aiu.store_wait(0, read_only=False)
+        smem._keep_alive()
+
+    kernel[(1, )](desc, src, M, N, op_name, num_warps=4)
+    torch.cuda.synchronize()
+    if op_name == "add":
+        expected = init + src
+    elif op_name == "min":
+        expected = torch.minimum(init, src)
+    elif op_name == "max":
+        expected = torch.maximum(init, src)
+    elif op_name == "and":
+        expected = init & src
+    elif op_name == "or":
+        expected = init | src
+    else:
+        expected = init ^ src
+    torch.testing.assert_close(out, expected)
+
+
 @pytest.mark.skipif(not is_ppu(), reason="Requires PPU")
 @pytest.mark.parametrize("XBLOCK, YBLOCK, xnumel", [(32, 32, 20), (64, 64, 33), (64, 128, 17), (128, 128, 65)])
 @pytest.mark.parametrize("num_warps", [1, 2, 4, 8])
@@ -3145,6 +3594,58 @@ def test_ppu_aiu_mma_pipelined_compile(version, target, BK, fresh_triton_cache):
     source = gluon.GluonASTSource(_ppu_gemm_pipelined_kernel, signature, constexprs)
     compiled = triton.compile(source, target=target, options={"num_warps": num_warps})
     assert compiled.asm["cubin"]
+
+
+# cluster.barrier compiles and runs on PPU0017, but the backend lowers it to a
+# CTA-local barrier (ClusterOpsToLLVM.cpp), not a true cluster-wide sync. This
+# exercises the API in a multi-CTA kernel without relying on cross-CTA ordering.
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("relaxed", [False, True])
+def test_ppu_cluster_barrier(relaxed):
+    XBLOCK = 256
+    layout = ttgl.BlockedLayout([1], [THREADS_PER_WARP], [4], [0], cga_layout=[[1]])
+    inp = torch.randn(XBLOCK, device="cuda", dtype=torch.float32)
+    out = torch.empty_like(inp)
+
+    @gluon.jit
+    def kernel(inp_ptr, out_ptr, XBLOCK: ttgl.constexpr, layout: ttgl.constexpr, relaxed: ttgl.constexpr):
+        offs = ttgl.arange(0, XBLOCK, layout=layout)
+        val = ttgl.load(inp_ptr + offs)
+        ppu0017.cluster.barrier(relaxed=relaxed)
+        ttgl.store(out_ptr + offs, val)
+
+    kernel[(1, )](inp, out, XBLOCK, layout, relaxed, num_warps=4, num_ctas=2)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(out, inp)
+
+
+@pytest.mark.skipif(not is_ppu_0017(), reason="Requires PPU0017 (cc90)")
+@pytest.mark.parametrize("count", [1, 2])
+def test_ppu_mbarrier_arrive(count):
+    M, N = 32, 32
+    inp = torch.randn(M, N, device="cuda", dtype=torch.float32)
+    out = torch.empty_like(inp)
+
+    @gluon.jit
+    def kernel(inp_ptr, out_ptr, M: ttgl.constexpr, N: ttgl.constexpr, count: ttgl.constexpr):
+        num_warps: ttgl.constexpr = ttgl.num_warps()
+        blocked: ttgl.constexpr = default_blocked_layout([M, N], num_warps)
+        shared: ttgl.constexpr = ttgl.SwizzledSharedLayout(1, 1, 1, order=[1, 0])
+        offs_m = ttgl.arange(0, M, layout=ttgl.SliceLayout(1, blocked))[:, None]
+        offs_n = ttgl.arange(0, N, layout=ttgl.SliceLayout(0, blocked))[None, :]
+        val = ttgl.load(inp_ptr + offs_m * N + offs_n)
+        smem = ttgl.allocate_shared_memory(inp_ptr.dtype.element_ty, [M, N], shared, val)
+        bar = ppu0017.mbarrier.allocate_mbarrier()
+        ppu0017.mbarrier.init(bar, count=count)
+        ppu0017.mbarrier.arrive(bar, count=count)
+        ppu0017.mbarrier.wait(bar, phase=0, deps=[smem])
+        ppu0017.mbarrier.invalidate(bar)
+        val2 = smem.load(blocked)
+        ttgl.store(out_ptr + offs_m * N + offs_n, val2)
+
+    kernel[(1, )](inp, out, M, N, count, num_warps=4)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(out, inp)
 
 
 def test_math_fast_expf():
