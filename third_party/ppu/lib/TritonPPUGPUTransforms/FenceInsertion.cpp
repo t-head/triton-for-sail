@@ -22,6 +22,8 @@
  */
 
 #include "TritonPPUGPUTransforms/Passes.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Utils/Utils.h"
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
@@ -46,6 +48,62 @@ namespace mlir {
 namespace mlir {
 namespace triton {
 namespace ppu_gpu {
+
+// Unroll single-dot async WarpGroupDotScaledOp K-loops by 2 so that PPU0017
+// scale VGPRs can ping-pong across two disjoint register sets (required for
+// race-free hardware overlap with `llvm.wgmma.pipeline` and wait_group(1)).
+static void unrollAsyncScaledWGMMALoops(ModuleOp mod) {
+  SmallVector<scf::ForOp> candidates;
+  mod.walk([&](scf::ForOp forOp) {
+    // Only unroll inside warp-specialized consumer partitions (which have
+    // dedicated setmaxnreg headroom for 2-buffer scale VGPR ping-pong).
+    if (!forOp->getParentOfType<ttg::WarpSpecializePartitionsOp>())
+      return;
+    // Only consider innermost loops with no nested scf.for.
+    bool hasNestedFor = false;
+    forOp.getBody()->walk([&](scf::ForOp nested) { hasNestedFor = true; });
+    if (hasNestedFor)
+      return;
+    int scaledAsyncDots = 0;
+    int wait1Count = 0;
+    int wait0Count = 0;
+    bool exceedsRegBudget = false;
+    for (Operation &op : *forOp.getBody()) {
+      if (auto dot = dyn_cast<WarpGroupDotScaledOp>(&op)) {
+        if (dot.getIsAsync()) {
+          scaledAsyncDots++;
+          auto dTy = cast<RankedTensorType>(dot.getD().getType());
+          if (ttg::getTotalElemsPerThread(dTy) > 128)
+            exceedsRegBudget = true;
+          // ppu-llc wgmma-interleave-pipeline reliably tracks scale VGPR
+          // lifetimes when each warpgroup issues a single M-tile x N-tile
+          // WGMMA sequence per step (numRepM == 1 && numRepN == 1).
+          if (auto mma = dyn_cast<ttg::PPUMmaEncodingAttr>(dTy.getEncoding())) {
+            auto shapePerCTA = ttg::getShapePerCTA(dTy);
+            auto instrShape = mma.getInstrShape();
+            auto warpsPerCTA = mma.getWarpsPerCTA();
+            int64_t mmaM = instrShape[0] * warpsPerCTA[0];
+            int64_t mmaN = instrShape[1] * warpsPerCTA[1];
+            if (shapePerCTA[0] != mmaM || shapePerCTA[1] != mmaN)
+              exceedsRegBudget = true;
+          }
+        }
+      } else if (auto w = dyn_cast<WarpGroupDotWaitOp>(&op)) {
+        if (w.getPendings() == 1)
+          wait1Count++;
+        else if (w.getPendings() == 0)
+          wait0Count++;
+      }
+    }
+    if (scaledAsyncDots == 1 && wait1Count >= 1 && wait0Count == 0 &&
+        !exceedsRegBudget) {
+      candidates.push_back(forOp);
+    }
+  });
+  for (scf::ForOp forOp : candidates) {
+    (void)mlir::loopUnrollByFactor(forOp, /*unrollFactor=*/2);
+  }
+}
 
 struct FenceInsertionPass
     : public ::mlir::impl::TritonPPUGPUFenceInsertionBase<FenceInsertionPass> {
@@ -95,6 +153,7 @@ public:
 
       return WalkResult::advance();
     });
+    unrollAsyncScaledWGMMALoops(mod);
   }
 
 private:

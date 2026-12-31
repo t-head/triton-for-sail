@@ -413,6 +413,23 @@ public:
 
   LogicalResult matchAndRewrite(ttn::WGMMAWaitGroupOp op,
                                 PatternRewriter &rewriter) const override {
+    if (op.getPendings() > 0) {
+      // For pendings > 0 (e.g. wgmma.wait_group 1), do NOT attach the
+      // in-flight accumulator registers as inline-asm operands: doing so makes
+      // ppu-llc's hazard scheduler insert a spurious `s.wait
+      // gmma_commit_grp(0)` right before `s.wait gmma_commit_grp(N)`, defeating
+      // WGMMA pipelining.
+      auto asmStr = "wgmma.wait_group.sync.aligned " +
+                    std::to_string(op.getPendings()) + ";";
+      auto asmDialectAttr = LLVM::AsmDialectAttr::get(rewriter.getContext(),
+                                                      LLVM::AsmDialect::AD_ATT);
+      LLVM::InlineAsmOp::create(
+          rewriter, op.getLoc(), TypeRange{}, ValueRange{}, asmStr, "",
+          /*has_side_effects=*/true, /*is_align_stack=*/false,
+          LLVM::TailCallKind::None, asmDialectAttr, ArrayAttr{});
+      rewriter.replaceOp(op, op.getInput());
+      return success();
+    }
     return rewriteAsTixAsm(op, rewriter, getTixAsm(op),
                            getOperandsAndConstraints(op),
                            getOutputConstraints(op));

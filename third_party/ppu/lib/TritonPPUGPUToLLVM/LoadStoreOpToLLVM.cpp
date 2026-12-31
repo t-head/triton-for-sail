@@ -1606,6 +1606,24 @@ struct AsyncTMACopyGlobalToLocalOpConversion
     auto kBlock = str_attr("block");
     const auto numCopies = msgToOffset.getInDimSize(kMsg);
     auto ctaId = ppugpu::ClusterCTAIdOp::create(rewriter, loc);
+    uint32_t maskCGABroadcast =
+        smemLayout.getFreeVariableMasks().lookup(kBlock);
+    bool multicast =
+        op->hasAttr("ppu.tma_multicast") && (maskCGABroadcast != 0);
+    Value multicastMask;
+    if (multicast) {
+      Value ctaIdInGroup = b.and_(ctaId, b.i32_val(maskCGABroadcast));
+      pred = b.and_(pred, b.icmp_eq(ctaIdInGroup, b.i32_val(0)));
+      int numCTAs = ttg::lookupNumCTAs(op);
+      uint32_t pattern = 0;
+      for (int r = 0; r < numCTAs; ++r) {
+        if ((r & ~maskCGABroadcast) == 0)
+          pattern |= (1u << r);
+      }
+      Value groupBase = b.and_(ctaId, b.i32_val(~maskCGABroadcast));
+      Value mask32 = b.shl(b.i32_val(pattern), groupBase);
+      multicastMask = b.trunc(i16_ty, mask32);
+    }
 
     // The bounding box inner dimension must be less than or equal to the
     // swizzle size.
@@ -1631,7 +1649,8 @@ struct AsyncTMACopyGlobalToLocalOpConversion
           tixBuilderTMA.newOperand(adaptor.getDesc(), "l")};
       std::string tmaInst =
           "@$0 cp.async.bulk.tensor." + std::to_string(rank) +
-          "d.shared::cluster.global.mbarrier::complete_tx::bytes [$1], [$2, {";
+          "d.shared::cluster.global.mbarrier::complete_tx::bytes" +
+          std::string(multicast ? ".multicast::cluster" : "") + " [$1], [$2, {";
 
       auto offsets = applyLinearLayout(loc, rewriter, msgToOffset,
                                        {{kMsg, copyIdxVal}, {kBlock, ctaId}});
@@ -1650,7 +1669,12 @@ struct AsyncTMACopyGlobalToLocalOpConversion
       }
       operands.push_back(
           tixBuilderTMA.newOperand(barrierMemObj.getBase(), "r"));
-      tmaInst += "}], [$" + std::to_string(operandIdx++) + "];";
+      tmaInst += "}], [$" + std::to_string(operandIdx++) + "]";
+      if (multicast) {
+        operands.push_back(tixBuilderTMA.newOperand(multicastMask, "h"));
+        tmaInst += ", $" + std::to_string(operandIdx++);
+      }
+      tmaInst += ";";
 
       auto &tma = *tixBuilderTMA.create(tmaInst);
       tma(operands, /*onlyAttachMLIRArgs=*/true);

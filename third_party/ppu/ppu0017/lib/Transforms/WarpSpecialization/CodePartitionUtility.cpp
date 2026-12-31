@@ -182,10 +182,10 @@ Value getBarrierForPipelineStage(OpBuilderWithAsyncTaskIds &builder,
   auto context = barrierAlloc.getContext();
   Attribute sharedMemorySpace =
       triton::gpu::SharedMemorySpaceAttr::get(context);
+  auto allocTy = cast<ttg::MemDescType>(barrierAlloc.getType());
   ttg::MemDescType barrierTy = ttg::MemDescType::get(
-      {1}, builder.getI64Type(),
-      cast<ttg::MemDescType>(barrierAlloc.getType()).getEncoding(),
-      sharedMemorySpace,
+      allocTy.getShape().drop_front(), builder.getI64Type(),
+      allocTy.getEncoding(), sharedMemorySpace,
       /*mutableMemory=*/true);
 
   // Create barrierForTMA from barrierAlloc.
