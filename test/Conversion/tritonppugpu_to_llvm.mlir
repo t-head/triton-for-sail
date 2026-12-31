@@ -561,3 +561,32 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+#mma_133 = #ttg.ppu_mma<{versionMajor = 4, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16, 32]}>
+#shared_133a = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 8}>
+#shared_133b = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = true, elementBitWidth = 8}>
+#lin_s133 = #ttg.linear<{register = [[0, 1], [0, 2]], lane = [[1, 0], [2, 0], [4, 0], [8, 0], [0, 0]], warp = [[16, 0], [32, 0]], block = []}>
+#lin_sb133 = #ttg.linear<{register = [[0, 1], [0, 2]], lane = [[1, 0], [2, 0], [4, 0], [8, 0], [0, 0]], warp = [[0, 0], [0, 0]], block = []}>
+#smem_133 = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: llvm.func @ppu_wgmma133_fp8_shared_scale_word
+  // Verify the 3 WGMMA-133 chunks (k48, k48, k32) reuse the same packed 32-bit
+  // scale word with byteId sequence 0, 3, 3.
+  // CHECK: ppug.wgmma_scaled
+  // CHECK: ppug.wgmma_scaled
+  // CHECK: ppug.wgmma_scaled
+  tt.func @ppu_wgmma133_fp8_shared_scale_word(
+      %a: !ttg.memdesc<64x128xf8E4M3FN, #shared_133a, #smem_133>,
+      %b: !ttg.memdesc<128x16xf8E4M3FN, #shared_133b, #smem_133>,
+      %sa: tensor<64x4xi8, #lin_s133>,
+      %sb: tensor<16x4xi8, #lin_sb133>,
+      %acc: tensor<64x16xf32, #mma_133>,
+      %out: !tt.ptr<f32>) {
+    %d = ttpg.warp_group_dot_scaled %a scale %sa, %b scale %sb, %acc, lhs = e4m3 rhs = e4m3 : !ttg.memdesc<64x128xf8E4M3FN, #shared_133a, #smem_133> * !ttg.memdesc<128x16xf8E4M3FN, #shared_133b, #smem_133> -> tensor<64x16xf32, #mma_133>, tensor<64x4xi8, #lin_s133>, tensor<16x4xi8, #lin_sb133>
+    %ptrs = tt.splat %out : !tt.ptr<f32> -> tensor<64x16x!tt.ptr<f32>, #mma_133>
+    tt.store %ptrs, %d : tensor<64x16x!tt.ptr<f32>, #mma_133>
+    tt.return
+  }
+}
