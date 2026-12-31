@@ -137,3 +137,18 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+#mma_wait = #ttg.ppu_mma<{versionMajor = 4, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 16, 32]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: llvm.func @wgmma_wait_group_nonzero_pendings
+  // LLVM-LABEL: llvm.func @wgmma_wait_group_nonzero_pendings
+  // LLVM: llvm.inline_asm has_side_effects asm_dialect = att "wgmma.wait_group.sync.aligned 1;", ""{{.*}}: () -> ()
+  tt.func @wgmma_wait_group_nonzero_pendings(%acc: tensor<64x64xf32, #mma_wait>, %out: !tt.ptr<f32>) {
+    %0 = ttpg.warp_group_dot_wait %acc {pendings = 1 : i32, warpGroupLocal} : tensor<64x64xf32, #mma_wait>
+    %ptrs = tt.splat %out : !tt.ptr<f32> -> tensor<64x64x!tt.ptr<f32>, #mma_wait>
+    tt.store %ptrs, %0 : tensor<64x64x!tt.ptr<f32>, #mma_wait>
+    tt.return
+  }
+}

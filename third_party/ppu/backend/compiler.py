@@ -560,6 +560,11 @@ please share the reproducer above with Triton project.
                     "--ppu-backend-options",
                     "--disable-expensive-opts=true",
                 ]
+            if capability >= 90:
+                extra_options += [
+                    "--ppu-backend-options",
+                    "--ppu-limit-hoist-setmaxnreg=true",
+                ]
 
             # Disable ppu-llc optimizations if requested
             disable_opt = ["--opt-level", "0"] if knobs.ppu.disable_ppu_llc_opt else []
