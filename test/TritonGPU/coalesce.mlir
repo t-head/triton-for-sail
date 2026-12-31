@@ -126,8 +126,31 @@ tt.func public @load_tensors_two_types(%arg0: !tt.ptr<f32> {tt.divisibility = 16
 // CHECK: tt.load {{.*}} : !tt.ptr<tensor<64x16xf16>
 module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 16 : i32} {
   tt.func public @test_3866(%arg0: !tt.ptr<f16>, %arg1: i32, %arg2: i64) {
-    %0 = tt.make_tensor_ptr %arg0, [%arg2, %arg2], [%arg2, %arg2], [%arg1, %arg1] {order = array<i32: 1, 0>} : <tensor<64x16xf16>>
+    %0 = tt.make_tensor_ptr %arg0, [%arg2, %arg2], [%arg2, %arg2], [%arg1, %arg1] {isAIU = false, order = array<i32: 1, 0>} : <tensor<64x16xf16>>
     %1 = tt.load %0 : !tt.ptr<tensor<64x16xf16>>
+    tt.return
+  }
+}
+
+// -----
+
+// All lanes read base[0]. Vectorizing this load would also read base[1].
+#blocked = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK: #[[$SCALAR:.*]] = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [32], warpsPerCTA = [1], order = [0]}>
+  // CHECK-LABEL: @signed_uniform_load
+  tt.func public @signed_uniform_load(%base: !tt.ptr<i32> {tt.divisibility = 16 : i32}) {
+    %r = tt.make_range {start = 0 : i32, end = 64 : i32} : tensor<64xi32, #blocked>
+    %minus_one = arith.constant dense<-1> : tensor<64xi32, #blocked>
+    %zero = arith.constant dense<0> : tensor<64xi32, #blocked>
+    %p = arith.cmpi sgt, %r, %minus_one : tensor<64xi32, #blocked>
+    %neg = arith.select %p, %minus_one, %zero : tensor<64xi1, #blocked>, tensor<64xi32, #blocked>
+    %cond = arith.cmpi slt, %neg, %zero : tensor<64xi32, #blocked>
+    %off = arith.select %cond, %zero, %r : tensor<64xi1, #blocked>, tensor<64xi32, #blocked>
+    %ptr = tt.splat %base : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>, #blocked>
+    %addr = tt.addptr %ptr, %off : tensor<64x!tt.ptr<i32>, #blocked>, tensor<64xi32, #blocked>
+    // CHECK: tt.load {{.*}} : tensor<64x!tt.ptr<i32>, #[[$SCALAR]]>
+    %val = tt.load %addr : tensor<64x!tt.ptr<i32>, #blocked>
     tt.return
   }
 }
@@ -226,6 +249,43 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     // CHECK: %[[C:.+]] = ttg.convert_layout %{{.+}} : tensor<2x64xf16, #{{.+}}> -> tensor<2x64xf16, #[[$LAYOUT]]>
     // CHECK: tt.descriptor_store {{.*}}, %[[C]] : !tt.tensordesc<tensor<2x64xf16>>, tensor<2x64xf16, #[[$LAYOUT]]>
     tt.descriptor_store %arg0[%c0_i32, %c0_i32], %cst : !tt.tensordesc<tensor<2x64xf16>>, tensor<2x64xf16, #blocked>
+    tt.return
+  }
+}
+
+// -----
+
+// LoRA rank tile: dim0 is the physically contiguous rank axis (stride 1), dim1
+// strides by 64. The out-of-bounds clamp `where(r < 64, r, 0)` must not hide the
+// rank contiguity, otherwise both axes look non-contiguous and Coalesce falls
+// back to an arbitrary order tie-break.
+#blocked = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [2, 2], order = [1, 0]}>
+#slice_r = #ttg.slice<{dim = 1, parent = #blocked}>
+#slice_n = #ttg.slice<{dim = 0, parent = #blocked}>
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "cuda:100", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK: #[[$RANK:.*]] = #ttg.blocked<{sizePerThread = [8, 1], threadsPerWarp = [8, 4], warpsPerCTA = [1, 4], order = [0, 1]}>
+  // CHECK-LABEL: @clamped_rank_tile
+  tt.func public @clamped_rank_tile(%arg0: !tt.ptr<bf16> {tt.divisibility = 16 : i32}) {
+    %c64 = arith.constant dense<64> : tensor<64xi32, #slice_r>
+    %c0 = arith.constant dense<0> : tensor<64xi32, #slice_r>
+    %one = arith.constant dense<1> : tensor<64x1xi32, #blocked>
+    %stride_n = arith.constant dense<64> : tensor<1x64xi32, #blocked>
+    %r = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32, #slice_r>
+    %n = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32, #slice_n>
+    %cond = arith.cmpi slt, %r, %c64 : tensor<64xi32, #slice_r>
+    %safe_r = arith.select %cond, %r, %c0 : tensor<64xi1, #slice_r>, tensor<64xi32, #slice_r>
+    %r_col = tt.expand_dims %safe_r {axis = 1 : i32} : tensor<64xi32, #slice_r> -> tensor<64x1xi32, #blocked>
+    %n_row = tt.expand_dims %n {axis = 0 : i32} : tensor<64xi32, #slice_n> -> tensor<1x64xi32, #blocked>
+    %r_off = arith.muli %r_col, %one : tensor<64x1xi32, #blocked>
+    %n_off = arith.muli %n_row, %stride_n : tensor<1x64xi32, #blocked>
+    %base = tt.splat %arg0 : !tt.ptr<bf16> -> tensor<64x1x!tt.ptr<bf16>, #blocked>
+    %ptr_r = tt.addptr %base, %r_off : tensor<64x1x!tt.ptr<bf16>, #blocked>, tensor<64x1xi32, #blocked>
+    %ptr_r_b = tt.broadcast %ptr_r : tensor<64x1x!tt.ptr<bf16>, #blocked> -> tensor<64x64x!tt.ptr<bf16>, #blocked>
+    %n_off_b = tt.broadcast %n_off : tensor<1x64xi32, #blocked> -> tensor<64x64xi32, #blocked>
+    %ptr = tt.addptr %ptr_r_b, %n_off_b : tensor<64x64x!tt.ptr<bf16>, #blocked>, tensor<64x64xi32, #blocked>
+    // CHECK: %[[P:.+]] = ttg.convert_layout %{{.+}} : tensor<64x64x!tt.ptr<bf16>, #{{.+}}> -> tensor<64x64x!tt.ptr<bf16>, #[[$RANK]]>
+    // CHECK: tt.load %[[P]] : tensor<64x64x!tt.ptr<bf16>, #[[$RANK]]>
+    %val = tt.load %ptr : tensor<64x64x!tt.ptr<bf16>, #blocked>
     tt.return
   }
 }

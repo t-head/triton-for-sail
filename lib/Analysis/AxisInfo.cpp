@@ -1,6 +1,8 @@
 #include "triton/Analysis/AxisInfo.h"
 #include "mlir/Analysis/DataFlowFramework.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/IR/Matchers.h"
 #include "triton/Dialect/Gluon/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
@@ -8,6 +10,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <limits>
 #include <numeric>
 
 #define DEBUG_TYPE "axis-info"
@@ -76,6 +79,57 @@ public:
               ArrayRef<const dataflow::Lattice<AxisInfo> *> operands) = 0;
 };
 
+// AxisInfo keeps integer constants as bit patterns in an int64_t. Fold at
+// the IR width and let each operation determine how to interpret the sign.
+static std::optional<int64_t>
+foldIntegerBinary(Operation *op, const AxisInfo &lhs, const AxisInfo &rhs) {
+  auto l = lhs.getConstantValue();
+  auto r = rhs.getConstantValue();
+  if (!l || !r)
+    return std::nullopt;
+  auto ty = dyn_cast<IntegerType>(getElementTypeOrSelf(op->getResult(0)));
+  if (!ty || ty.getWidth() > 64)
+    return std::nullopt;
+  unsigned width = ty.getWidth();
+  APInt a(width, *l), b(width, *r);
+  if (isa<arith::AddIOp>(op))
+    return (a + b).getZExtValue();
+  if (isa<arith::SubIOp>(op))
+    return (a - b).getZExtValue();
+  if (isa<arith::MulIOp>(op))
+    return (a * b).getZExtValue();
+  if (isa<arith::MinSIOp>(op))
+    return (a.slt(b) ? a : b).getZExtValue();
+  if (isa<arith::MaxSIOp>(op))
+    return (a.sgt(b) ? a : b).getZExtValue();
+  if (isa<arith::MinUIOp>(op))
+    return (a.ult(b) ? a : b).getZExtValue();
+  if (isa<arith::MaxUIOp>(op))
+    return (a.ugt(b) ? a : b).getZExtValue();
+  if (isa<arith::ShLIOp, arith::ShRSIOp, arith::ShRUIOp>(op)) {
+    if (b.uge(width))
+      return std::nullopt;
+    unsigned shift = b.getZExtValue();
+    if (isa<arith::ShLIOp>(op))
+      return a.shl(shift).getZExtValue();
+    return (isa<arith::ShRSIOp>(op) ? a.ashr(shift) : a.lshr(shift))
+        .getZExtValue();
+  }
+  if (b.isZero())
+    return std::nullopt;
+  if (isa<arith::DivUIOp>(op))
+    return a.udiv(b).getZExtValue();
+  if (isa<arith::RemUIOp>(op))
+    return a.urem(b).getZExtValue();
+  if (a.isMinSignedValue() && b.isAllOnes())
+    return std::nullopt;
+  if (isa<arith::DivSIOp>(op))
+    return a.sdiv(b).getZExtValue();
+  if (isa<arith::RemSIOp>(op))
+    return a.srem(b).getZExtValue();
+  return std::nullopt;
+}
+
 // Binary operations
 template <typename OpTy>
 class BinaryOpVisitorImpl : public AxisInfoVisitorImpl<OpTy> {
@@ -129,7 +183,7 @@ protected:
   }
   virtual std::optional<int64_t> getConstantValue(OpTy op, const AxisInfo &lhs,
                                                   const AxisInfo &rhs) {
-    return {};
+    return foldIntegerBinary(op, lhs, rhs);
   }
 };
 
@@ -178,7 +232,29 @@ public:
   AxisInfo
   getAxisInfo(OpTy op,
               ArrayRef<const dataflow::Lattice<AxisInfo> *> operands) override {
-    return operands[0]->getValue();
+    const auto &info = operands[0]->getValue();
+    if constexpr (std::is_same_v<OpTy, arith::TruncIOp> ||
+                  std::is_same_v<OpTy, arith::ExtSIOp> ||
+                  std::is_same_v<OpTy, arith::ExtUIOp>) {
+      if (auto value = info.getConstantValue()) {
+        unsigned srcWidth =
+            getElementTypeOrSelf(op.getIn()).getIntOrFloatBitWidth();
+        unsigned dstWidth =
+            getElementTypeOrSelf(op.getType()).getIntOrFloatBitWidth();
+        std::optional<int64_t> result;
+        if (srcWidth <= 64 && dstWidth <= 64) {
+          APInt bits(srcWidth, *value);
+          // AxisInfo stores the bit pattern, like ConstantOpAxisInfoVisitor.
+          if constexpr (std::is_same_v<OpTy, arith::ExtSIOp>)
+            result = bits.sext(dstWidth).getZExtValue();
+          else
+            result = bits.zextOrTrunc(dstWidth).getZExtValue();
+        }
+        return AxisInfo(info.getContiguity(), info.getDivisibility(),
+                        info.getConstancy(), result);
+      }
+    }
+    return info;
   }
 };
 
@@ -376,17 +452,13 @@ private:
                                           const AxisInfo &rhs) override {
     if (lhs.getConstantValue().has_value() &&
         rhs.getConstantValue().has_value()) {
-      if constexpr (std::is_same_v<OpTy, arith::AddIOp>) {
-        return {lhs.getConstantValue().value() +
-                rhs.getConstantValue().value()};
-      } else if constexpr (std::is_same_v<OpTy, arith::SubIOp>) {
-        return {lhs.getConstantValue().value() -
-                rhs.getConstantValue().value()};
-      } else if constexpr (std::is_same_v<OpTy, triton::AddPtrOp>) {
+      if constexpr (std::is_same_v<OpTy, triton::AddPtrOp>) {
         auto elemSize = std::max<int64_t>(
             1, triton::getPointeeBitWidth(op.getPtr().getType()) / 8);
         auto rhsValue = rhs.getConstantValue().value() * elemSize;
         return {lhs.getConstantValue().value() + rhsValue};
+      } else {
+        return foldIntegerBinary(op, lhs, rhs);
       }
     }
     return {};
@@ -437,7 +509,7 @@ private:
     auto lhsConst = lhs.getConstantValue();
     auto rhsConst = rhs.getConstantValue();
     if (lhsConst.has_value() && rhsConst.has_value())
-      return {lhsConst.value() * rhsConst.value()};
+      return foldIntegerBinary(op, lhs, rhs);
     if ((lhsConst.has_value() && lhsConst.value() == 0) ||
         (rhsConst.has_value() && rhsConst.value() == 0))
       return 0;
@@ -497,6 +569,7 @@ private:
       return lhs.getDivisibility(dim);
     // Case 3: lhs has contiguity of 1 in this dimension and rhs is a power of 2
     if (rhs.getConstantValue().has_value() &&
+        *rhs.getConstantValue() != std::numeric_limits<int64_t>::min() &&
         llvm::isPowerOf2_64(std::abs(rhs.getConstantValue().value())) &&
         lhs.getContiguity(dim) == 1) {
       int64_t absRhs = std::abs(rhs.getConstantValue().value());
@@ -504,14 +577,6 @@ private:
     }
     // otherwise: return 1
     return 1;
-  }
-
-  std::optional<int64_t> getConstantValue(OpTy op, const AxisInfo &lhs,
-                                          const AxisInfo &rhs) override {
-    if (lhs.getConstantValue().has_value() &&
-        rhs.getConstantValue().has_value())
-      return {lhs.getConstantValue().value() / rhs.getConstantValue().value()};
-    return {};
   }
 };
 
@@ -579,7 +644,7 @@ private:
                                           const AxisInfo &rhs) override {
     if (lhs.getConstantValue().has_value() &&
         rhs.getConstantValue().has_value())
-      return {lhs.getConstantValue().value() % rhs.getConstantValue().value()};
+      return foldIntegerBinary(op, lhs, rhs);
     else if (rhs.getConstantValue().has_value() &&
              rhs.getConstantValue().value() == 1)
       return {0};
@@ -723,16 +788,28 @@ public:
 
     AxisInfo::DimVectorT contiguity, divisibility, constancy;
     std::optional<int64_t> constantValue;
+    if (auto known = compareKnownRange(getPredicate(op), op.getLhs(),
+                                       op.getRhs(), shape)) {
+      return AxisInfo(
+          /*contiguity=*/AxisInfo::DimVectorT(rank, 1),
+          /*divisibility=*/AxisInfo::DimVectorT(rank, 1),
+          /*constancy=*/AxisInfo::DimVectorT(shape.begin(), shape.end()),
+          known);
+    }
     for (short d = 0; d < rank; ++d) {
       int64_t constHint;
       if (lhsInfo.getConstantValue().has_value() &&
           rhsInfo.getConstantValue().has_value()) {
         constHint = shape[d];
-        constantValue =
-            compare(getPredicate(op), lhsInfo.getConstantValue().value(),
-                    rhsInfo.getConstantValue().value())
-                ? 1
-                : 0;
+        // Interpret both bit patterns at the operand width, including for
+        // signed predicates on zero-extended splat constants.
+        auto ty = dyn_cast<IntegerType>(getElementTypeOrSelf(op.getLhs()));
+        if (ty && ty.getWidth() <= 64) {
+          unsigned width = ty.getWidth();
+          constantValue = arith::applyCmpPredicate(
+              getPredicate(op), APInt(width, *lhsInfo.getConstantValue()),
+              APInt(width, *rhsInfo.getConstantValue()));
+        }
       } else {
         // Case 1: lhs and rhs are both partial constants
         constHint = gcd(lhsInfo.getConstancy(d), rhsInfo.getConstancy(d));
@@ -779,6 +856,68 @@ public:
   }
 
 private:
+  // A comparison between a statically known contiguous range and a splat
+  // constant is uniform whenever the predicate cannot change truth value inside
+  // the range. Reporting it as a constant lets SelectOp keep the operand's
+  // contiguity instead of dropping it to gcd(..., 1).
+  std::optional<int64_t> compareKnownRange(arith::CmpIPredicate predicate,
+                                           Value lhs, Value rhs,
+                                           ArrayRef<int64_t> shape) {
+    if (shape.size() != 1)
+      return {};
+    auto fromRange = [&](Value rangeVal, Value constant,
+                         bool rangeIsLhs) -> std::optional<int64_t> {
+      auto range = rangeVal.getDefiningOp<MakeRangeOp>();
+      if (!range)
+        return {};
+      auto rangeTy = dyn_cast<RankedTensorType>(range.getType());
+      if (!rangeTy || rangeTy.getShape() != shape)
+        return {};
+      // AxisInfo may carry a zero-extended value or a pre-cast constant.
+      // Match the actual splat and compare at the range's i32 width.
+      if (auto splat = constant.getDefiningOp<SplatOp>())
+        constant = splat.getSrc();
+      APInt other;
+      if (!matchPattern(constant, m_ConstantInt(&other)))
+        return {};
+      APInt start = range.getStartAttr().getValue();
+      APInt last = range.getEndAttr().getValue() - 1;
+      auto at = [&](const APInt &v) {
+        return rangeIsLhs ? arith::applyCmpPredicate(predicate, v, other)
+                          : arith::applyCmpPredicate(predicate, other, v);
+      };
+      switch (predicate) {
+      case arith::CmpIPredicate::eq:
+      case arith::CmpIPredicate::ne:
+        // eq/ne are not monotone: a constant inside the range is hit by exactly
+        // one element, so the result is not uniform.
+        if (other.sge(start) && other.sle(last))
+          return {};
+        return at(start) ? 1 : 0;
+      case arith::CmpIPredicate::ult:
+      case arith::CmpIPredicate::ule:
+      case arith::CmpIPredicate::ugt:
+      case arith::CmpIPredicate::uge:
+        // Unsigned order only matches the range order when it does not wrap
+        // around zero.
+        if (start.isNegative() && !last.isNegative())
+          return {};
+        break;
+      default:
+        break;
+      }
+      // Remaining predicates are monotone, so equal endpoints imply a uniform
+      // result across the whole range.
+      bool first = at(start), lastResult = at(last);
+      if (first != lastResult)
+        return {};
+      return first ? 1 : 0;
+    };
+    if (auto result = fromRange(lhs, rhs, /*rangeIsLhs=*/true))
+      return result;
+    return fromRange(rhs, lhs, /*rangeIsLhs=*/false);
+  }
+
   static arith::CmpIPredicate getPredicate(arith::CmpIOp op) {
     return op.getPredicate();
   }
@@ -801,35 +940,6 @@ private:
   static bool lePredicate(arith::CmpIPredicate predicate) {
     return predicate == arith::CmpIPredicate::sle ||
            predicate == arith::CmpIPredicate::ule;
-  }
-
-  static bool compare(arith::CmpIPredicate predicate, int64_t lhs,
-                      int64_t rhs) {
-    switch (predicate) {
-    case arith::CmpIPredicate::eq:
-      return lhs == rhs;
-    case arith::CmpIPredicate::ne:
-      return lhs != rhs;
-    case arith::CmpIPredicate::slt:
-      return lhs < rhs;
-    case arith::CmpIPredicate::sle:
-      return lhs <= rhs;
-    case arith::CmpIPredicate::sgt:
-      return lhs > rhs;
-    case arith::CmpIPredicate::sge:
-      return lhs >= rhs;
-    case arith::CmpIPredicate::ult:
-      return (uint64_t)lhs < (uint64_t)rhs;
-    case arith::CmpIPredicate::ule:
-      return (uint64_t)lhs <= (uint64_t)rhs;
-    case arith::CmpIPredicate::ugt:
-      return (uint64_t)lhs > (uint64_t)rhs;
-    case arith::CmpIPredicate::uge:
-      return (uint64_t)lhs >= (uint64_t)rhs;
-    default:
-      break;
-    }
-    llvm_unreachable("unknown comparison predicate");
   }
 };
 
@@ -941,20 +1051,15 @@ private:
   int64_t getDivisibility(arith::ShLIOp op, const AxisInfo &lhs,
                           const AxisInfo &rhs, int dim) override {
     auto shift = rhs.getConstantValue().value_or(0);
+    if (shift < 0 || shift >= 63 ||
+        shift >= getElementTypeOrSelf(op.getType()).getIntOrFloatBitWidth())
+      return 1;
     auto lhsDivisibility = lhs.getDivisibility(dim);
     if (lhs.getContiguity(dim) > 1 && shift) {
       // Treat [2^n,2^n+1,...]'s divisibility as 1 instead of 2^n
       lhsDivisibility = 1;
     }
     return multiplyDivisor(lhsDivisibility, 1ll << shift);
-  }
-
-  std::optional<int64_t> getConstantValue(arith::ShLIOp op, const AxisInfo &lhs,
-                                          const AxisInfo &rhs) override {
-    if (lhs.getConstantValue().has_value() &&
-        rhs.getConstantValue().has_value())
-      return {lhs.getConstantValue().value() << rhs.getConstantValue().value()};
-    return {};
   }
 };
 
@@ -978,20 +1083,15 @@ private:
     if (!rhs.getConstantValue().has_value())
       return 1;
     auto shift = rhs.getConstantValue().value();
+    if (shift < 0 || shift >= 63 ||
+        shift >= getElementTypeOrSelf(op.getType()).getIntOrFloatBitWidth())
+      return 1;
     auto lhsDivisibility = lhs.getDivisibility(dim);
     if (lhs.getContiguity(dim) > 1 && shift) {
       // Treat [2^n,2^n+1,...]'s divisibility as 1 instead of 2^n
       lhsDivisibility = 1;
     }
     return std::max<int64_t>(1, lhsDivisibility / (int64_t(1) << shift));
-  }
-
-  std::optional<int64_t> getConstantValue(OpTy op, const AxisInfo &lhs,
-                                          const AxisInfo &rhs) override {
-    if (lhs.getConstantValue().has_value() &&
-        rhs.getConstantValue().has_value())
-      return {lhs.getConstantValue().value() >> rhs.getConstantValue().value()};
-    return {};
   }
 };
 
@@ -1006,18 +1106,7 @@ public:
     auto lhsInfo = operands[0]->getValue();
     auto rhsInfo = operands[1]->getValue();
     auto rank = lhsInfo.getRank();
-    std::optional<int64_t> constantValue;
-    if (lhsInfo.getConstantValue().has_value() &&
-        rhsInfo.getConstantValue().has_value()) {
-      if constexpr (std::is_same_v<OpTy, arith::MaxSIOp> ||
-                    std::is_same_v<OpTy, arith::MaxUIOp>) {
-        constantValue = {std::max(lhsInfo.getConstantValue().value(),
-                                  rhsInfo.getConstantValue().value())};
-      } else if constexpr (std::is_same_v<OpTy, arith::MinSIOp> ||
-                           std::is_same_v<OpTy, arith::MinUIOp>) {
-        constantValue = {std::min(lhsInfo.getConstantValue().value(),
-                                  rhsInfo.getConstantValue().value())};
-      }
+    if (auto constantValue = foldIntegerBinary(op, lhsInfo, rhsInfo)) {
       auto resTy = dyn_cast<RankedTensorType>(op.getType());
       assert(resTy || rank == 1);
       AxisInfo::DimVectorT constancy =
