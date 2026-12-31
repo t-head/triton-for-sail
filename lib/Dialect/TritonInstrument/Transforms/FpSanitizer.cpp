@@ -2267,11 +2267,32 @@ struct DotPattern : public OpRewritePattern<tt::DotOp> {
     auto [tileM, tileN] =
         getMmaEmulationTileShape(rewriter, op.getOperation(), m, n, k, accElem);
 
+    // PPU scratch is private to each CTA. Splitting each small emulation
+    // tile independently would make a CTA read another CTA's portion of
+    // the operands. Keep the full extent of each partitioned output axis.
+    auto target = op->getParentOfType<ModuleOp>()->getAttrOfType<StringAttr>(
+        ttg::AttrTargetName);
+    bool ppuCluster = target && target.getValue().starts_with("ppu:") &&
+                      cTy.getRank() == 2 && ttg::lookupNumCTAs(op) > 1;
+    if (ppuCluster) {
+      auto split = ttg::getCTASplitNum(cTy.getEncoding());
+      if (split[0] > 1)
+        tileM = m;
+      if (split[1] > 1)
+        tileN = n;
+    }
+
     // Use optimized blocked layouts for emulation tiles instead of the
     // original dot encodings.  Encodings like AMDWmmaEncodingAttr impose
     // minimum shape requirements that FMA fallback tiles cannot satisfy.
     auto accLayout = getOptimizedBlockedEncoding(rewriter, {tileM, tileN},
                                                  cTy.getElementType());
+    if (ppuCluster)
+      accLayout = ttg::BlockedEncodingAttr::get(
+          rewriter.getContext(), {tileM, tileN}, accLayout.getSizePerThread(),
+          accLayout.getOrder(), ttg::lookupNumWarps(op),
+          ttg::lookupThreadsPerWarp(rewriter),
+          ttg::getCGALayout(cTy.getEncoding()));
     auto aLayout =
         getOptimizedBlockedEncoding(rewriter, {tileM, k}, aTy.getElementType());
     auto bLayout =

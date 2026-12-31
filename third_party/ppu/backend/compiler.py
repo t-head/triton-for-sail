@@ -314,6 +314,10 @@ class PPUBackend(BaseBackend):
         passes.ttgpuir.add_f32_dot_tc(pm, emuTF32)
         # TODO(Qingyi): Move PlanCTAPass to the front of CoalescePass
         ppu.passes.ttppugpuir.add_plan_cta(pm)
+        if is_enabled(opt, "fpsan"):
+            # PlanCTA needs the original dot for multi-CTA tiling. Instrument
+            # it before AccelerateMatmul replaces it with a native PPU dot.
+            passes.ttgpuir.add_fp_sanitizer(pm, opt.fpsan_homomorphic_casts)
         passes.ttgpuir.add_remove_layout_conversions(pm)
         passes.ttgpuir.add_optimize_thread_locality(pm)
         ppu.passes.ttgpuir.add_accelerate_matmul(pm)
@@ -352,7 +356,6 @@ class PPUBackend(BaseBackend):
         passes.common.add_cse(pm)
         passes.common.add_canonicalizer(pm)
         if is_enabled(opt, "fpsan"):
-            passes.ttgpuir.add_fp_sanitizer(pm, opt.fpsan_homomorphic_casts)
             passes.ttgpuir.add_remove_layout_conversions(pm, True)
             passes.common.add_canonicalizer(pm)
             passes.common.add_cse(pm)

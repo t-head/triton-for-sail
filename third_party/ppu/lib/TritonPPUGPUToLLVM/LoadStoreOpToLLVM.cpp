@@ -458,6 +458,10 @@ struct StoreOpConversion : public ConvertOpToLLVMPattern<triton::StoreOp>,
     const size_t valueElemNBits = dtsize * 8;
 
     auto freeVarMasks = getFreeVariableMasks(ptr.getType());
+    // CTA-private scratch needs a copy even for operands replicated across
+    // CTAs.
+    if (op.getIgnoreCta())
+      freeVarMasks[str_attr("block")] = 0;
     Value threadPred = ttg::emitRedundantThreadPredicate(freeVarMasks, rewriter,
                                                          loc, targetInfo);
 
