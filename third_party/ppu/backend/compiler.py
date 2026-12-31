@@ -318,7 +318,7 @@ class PPUBackend(BaseBackend):
 
     @staticmethod
     def make_ttgir(mod, metadata, opt, capability):
-        if opt.aiu_plans or opt.aiu_layout_policy == "auto":
+        if capability == 89 and (opt.aiu_plans or opt.aiu_layout_policy == "auto"):
             from .aiu_planner import apply_plans
             apply_plans(mod, opt)
         # Set maxnreg on all kernels, if it was provided.

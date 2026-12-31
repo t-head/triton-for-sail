@@ -249,6 +249,8 @@ void planUnderPressure(DotScaledOp dot, Builder &builder, int numStages) {
       return;
     auto base =
         llvm::find_if(ranked, [](const auto &r) { return r.writer.isDefault; });
+    if (base == ranked.end())
+      return;
     auto choice = llvm::find_if(ranked, [&](const auto &r) {
       return r.writer.activeWarps == base->writer.activeWarps &&
              r.writer.interleavedBits == 0 && r.writer.copyRounds <= 2 &&
@@ -304,8 +306,15 @@ public:
       triton::AIULoadOp selected;
       unsigned code = 0;
       int64_t bestSaving = 0;
+      bool hasPlan = false;
       func.walk([&](triton::AIULoadOp load) {
-        if (load->hasAttr("ppu.aiu_plan"))
+        // A manual or previously selected plan consumes the one-load budget.
+        // Joint planning can still select other, unannotated loads.
+        if (load->hasAttr("ppu.aiu_plan")) {
+          hasPlan = true;
+          return;
+        }
+        if (hasPlan && strategy != "joint")
           return;
         auto ranked = triton::ppu::rankAIUWriters(load, readerPlan);
         if (ranked.empty())
@@ -317,6 +326,8 @@ public:
         }
         auto base = llvm::find_if(
             ranked, [](const auto &r) { return r.writer.isDefault; });
+        if (base == ranked.end())
+          return;
         // Writer-only is an exploratory control for autotuning. Preserve
         // the physical mapping even if fewer warps participate in the copy.
         bool writerOnly = strategy == "writer";
@@ -334,7 +345,7 @@ public:
         code = candidate->writer.code;
         bestSaving = saving;
       });
-      if (selected)
+      if (selected && !hasPlan)
         setPlan(selected, code);
     });
   }

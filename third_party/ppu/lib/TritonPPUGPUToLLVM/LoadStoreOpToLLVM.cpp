@@ -713,9 +713,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
     if (failed(strategy))
       return op.emitOpError(
           "PPU0015 AIU copy has unsupported physical shared root or warp "
-          "count; "
-          "expected the default 64B/128B copy layout for this tile and warp "
-          "count (32B narrow panels require a 64B root)");
+          "count; expected a 64B/128B layout matching the selected AIU copy "
+          "plan (32B narrow panels require a 64B root)");
     auto order = ttg::getOrder(tensorType);
     auto &aiuLoad = *strategy;
 

@@ -162,6 +162,7 @@ inline void registerTritonDialects(mlir::DialectRegistry &registry) {
   mlir::registerTritonPPUGPUAccelerateMatmul();
   mlir::registerTritonPPUGPUOptimizeNativeFp8DotB();
   mlir::registerTritonPPUGPUReorderInstructions();
+  mlir::registerTritonPPUPlanAIULayouts();
   mlir::registerTritonPPUAIULoweringPass();
   mlir::registerTritonPPUGPUCanonicalizeSharedLayouts();
   mlir::registerTritonPPUGPUPlanCTAPass();

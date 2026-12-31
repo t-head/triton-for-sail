@@ -1,4 +1,5 @@
 // RUN: triton-opt %s -split-input-file -tritonppugpu-accelerate-matmul | FileCheck %s
+// RUN: triton-opt %s -split-input-file --pass-pipeline='builtin.module(tritonppugpu-accelerate-matmul,tritonppu-plan-aiu-layouts{strategy=pressure reader-plan=0 num-stages=2})' | FileCheck %s
 
 // An MXFP4 scaled dot must reach the native PPU0015 path. The scale operands
 // carry one element per thread, so their layout has no element contiguity, and

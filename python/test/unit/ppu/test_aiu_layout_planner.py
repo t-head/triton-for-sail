@@ -88,7 +88,7 @@ def test_tuning_plans():
 def test_fixed_mxfp4_writer(tile, blocks, k, stages, enabled):
     result = aiu_planner.mxfp4_fixed_options((128, 64 * blocks, k), tile, num_warps=4, num_stages=stages,
                                              reordered=False, device="ZW-M890P2", sms=39)
-    assert result == ({"aiu_plans": "128x1x2,128x1x2"} if enabled else {"aiu_layout_policy": "static"})
+    assert result == ({"aiu_plans": "128x1x2,128x1x2"} if enabled else {})
 
 
 def test_fixed_mxfp4_scope():
@@ -107,9 +107,69 @@ def test_fixed_mxfp4_scope():
     assert options((128, 4096, 2048), (64, 128, 256), reordered=False, num_warps=8) == {}
     assert options((128, 4096, 2048), reordered=False, device="unknown") == {}
     assert options((128, 4096, 2048), reordered=False, sms=40) == {}
-    for shape in [(0, 128, 512), (128, 128, 384), (64, 128, 2048)]:
-        with pytest.raises(ValueError):
-            options(shape)
+    assert options((128, 40 * 128, 2048), num_stages=2) == static
+    assert options((128, 40 * 128, 2048), num_stages=2, reordered=False) == {}
+    assert options((128, 40 * 128, 2048), num_warps=8) == {}
+    assert options((128, 40 * 128, 2048), (128, 128, 128)) == {}
+    for device in ("ZW-M890P2", "unknown"):
+        for shape in [(128, 128, 384), (64, 128, 2048), (128, 129, 2048), (128, 128, 513)]:
+            assert options(shape, device=device) == {}
+        for shape in [(0, 128, 512), (True, 128, 512), (128, 128), None]:
+            with pytest.raises(ValueError):
+                options(shape, device=device)
+        for kwargs in [
+                dict(sms=0),
+                dict(num_warps=4.0),
+                dict(reordered=1),
+                dict(tile=(64, 256)),
+                dict(a_order=(0, 0)),
+                dict(b_order=(True, 0))
+        ]:
+            with pytest.raises(ValueError):
+                options((128, 4096, 2048), device=device, **kwargs)
+
+
+@pytest.mark.parametrize("bm,bn", [(64, 128), (128, 64)])
+@pytest.mark.parametrize("a_order", [(1, 0), (0, 1)])
+@pytest.mark.parametrize("b_order", [(0, 1), (1, 0)])
+def test_fixed_mxfp4_apply_plans(tmp_path, bm, bn, a_order, b_order):
+    ctx = ir.context()
+    ir.load_dialects(ctx)
+    ppu.load_dialects(ctx)
+    path = tmp_path / "mxfp4.ttir"
+
+    def strides(order):
+        return "%s, %one" if order == (1, 0) else "%one, %s"
+
+    path.write_text(f"""
+module {{
+  tt.func @test(%a: !tt.ptr<i8>, %b: !tt.ptr<i8>) {{
+    %i = arith.constant 0 : i32
+    %s = arith.constant 512 : i64
+    %one = arith.constant 1 : i64
+    %a0 = tt.aiu_load %a[%i, %i] [%s, %s] [{strides(a_order)}] [{list(a_order)}] :
+          !tt.ptr<i8> -> tensor<{bm}x128xi8>
+    %b0 = tt.aiu_load %b[%i, %i] [%s, %s] [{strides(b_order)}] [{list(b_order)}] :
+          !tt.ptr<i8> -> tensor<128x{bn}xi8>
+    tt.return
+  }}
+}}
+""")
+    mod = ir.parse_mlir_module(str(path), ctx)
+    mod.context = ctx
+    options = aiu_planner.mxfp4_fixed_options((512, 512, 1024), (bm, bn, 256), num_warps=4, num_stages=3,
+                                              reordered=False, device="ZW-M890P2", sms=39, a_order=a_order,
+                                              b_order=b_order)
+    aiu_planner.apply_plans(mod, compiler.HGGCOptions(arch="sm89", num_warps=4, **options))
+    if a_order == (1, 0) and b_order == (0, 1):
+        assert str(mod).count(f"ppu.aiu_plan = {(128 << 16) | (1 << 8) | 2} : i32") == 2
+    else:
+        assert options == {}
+        assert "ppu.aiu_plan" not in str(mod)
+    if (bm == 64 and a_order == (0, 1)) or (bn == 64 and b_order == (1, 0)):
+        with pytest.raises(ValueError, match="Invalid AIU plan"):
+            aiu_planner.apply_plans(mod, compiler.HGGCOptions(arch="sm89", num_warps=4, aiu_plans="128x1x2,128x1x2"))
+        assert "ppu.aiu_plan" not in str(mod)
 
 
 def test_options(monkeypatch):

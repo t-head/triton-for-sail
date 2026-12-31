@@ -14,6 +14,12 @@ entry per optimized TTIR aiu_load in walk order, for example
 ``aiu_plans="64x1x4,default"``. Entries are "default", "auto", or a legal
 swizzle width in bytes, warp count along C and warp count along W joined by x.
 The optional ``bulk_reader_plan=1`` requests the alternate reader globally.
+With that reader, "static" leaves the default writers unchanged.
+
+JIT compilation distinguishes these options. The autotuner does not include
+backend launch kwargs in its in-memory or on-disk winner key. When switching
+policies, put them in separate ``triton.Config`` entries or distinguish them
+with a kernel argument in the autotuning key.
 """
 from dataclasses import dataclass
 from typing import Tuple
@@ -74,45 +80,53 @@ def planner_options():
         yield dict(aiu_layout_policy=policy)
 
 
-def mxfp4_fixed_options(shape, tile, *, num_warps, num_stages, reordered, device, sms):
+def mxfp4_fixed_options(shape, tile, *, num_warps, num_stages, reordered, device, sms, a_order=(1, 0), b_order=(0, 1)):
     """Choose launch kwargs for an existing dense K-packed MXFP4 GEMM config.
 
-    Pass (M, N, K), (BM, BN, BK) and the actual launch parameters. Requires
-    one CTA per full output tile, FP32 accumulation and two AIU loads in A, B
-    order. Scales are contiguous E8M0 per 32 elements, either direct or
-    reordered in groups of 128 rows. Call before JIT, only when the caller
+    Pass (M, N, K), (BM, BN, BK) and the actual launch parameters. The
+    default AIU orders require K-contiguous A[M, K/2] and B[K/2, N].
+    For other layouts pass both loads' actual orders, fastest dimension first.
+    Requires one CTA per full output tile, FP32 accumulation and two AIU loads
+    in A, B order. Scales are contiguous E8M0 per 32 elements, either direct
+    or reordered in groups of 128 rows. Call before JIT, only when the caller
     has no explicit layout or reader overrides. No tile search or timing.
+
+    Raise ValueError for malformed arguments. Return no overrides for partial
+    tiles, other operand orders, or configurations outside the measured scope.
     """
-    if device != "ZW-M890P2" or sms != 39:
+    if any(not isinstance(dims, (list, tuple)) or len(dims) != 3 for dims in (shape, tile)):
+        raise ValueError("Expected (M, N, K) and (BM, BN, BK)")
+    if type(reordered) is not bool or not isinstance(device, str) or any(
+            type(x) is not int or x <= 0 for x in (*shape, *tile, num_warps, num_stages, sms)):
+        raise ValueError("Expected positive integers, a boolean scale format and a device name")
+    for order in (a_order, b_order):
+        if (not isinstance(order, (list, tuple)) or len(order) != 2 or any(type(i) is not int for i in order)
+                or sorted(order) != [0, 1]):
+            raise ValueError("Expected a permutation of (0, 1) for each operand order")
+    if device != "ZW-M890P2" or sms != 39 or tuple(a_order) != (1, 0) or tuple(b_order) != (0, 1):
         return {}
     m, n, k = shape
     bm, bn, bk = tile
-    if type(reordered) is not bool or any(
-            type(x) is not int or x <= 0 for x in (m, n, k, bm, bn, bk, num_warps, num_stages, sms)):
-        raise ValueError("Expected positive integer dimensions and a boolean scale format")
-    if m % bm or n % bn or k % bk or k % 32 or (reordered and (m % 128 or n % 128)):
-        raise ValueError("Expected full MXFP4 tiles and scale groups")
+    if bk != 256 or num_warps != 4 or m % bm or n % bn or k % bk:
+        return {}
     blocks = (m // bm) * (n // bn)
-    static = {"aiu_layout_policy": "static"}
-    if (bm, bn) == (128, 128) and bk in (128, 256) and num_warps in (4, 8) and num_stages <= 3:
-        # With one wave or less, avoid the extra copy rounds for reordered scales.
-        if reordered and bk == 256 and num_warps == 4 and num_stages > 1 and blocks <= sms:
+    if (bm, bn) == (128, 128):
+        if num_stages > 3 or (not reordered and num_stages == 2):
             return {}
-        return static
-    if reordered or (bm, bn) not in ((64, 128), (128, 64)) or bk != 256 or num_warps != 4:
+        # With one wave or less, avoid the extra copy rounds for reordered scales.
+        if reordered and num_stages > 1 and blocks <= sms:
+            return {}
+        return {"aiu_layout_policy": "static"}
+    # Rectangular tiles never reach the pressure threshold. Only override
+    # the writers for measured grids with spare shared slots.
+    if reordered or (bm, bn) not in ((64, 128), (128, 64)) or num_stages not in (3, 4):
         return {}
-    if num_stages not in (2, 3, 4):
+    if m % 128 or n % 128 or k % 512:
         return {}
-    # Two stages use a single shared slot. Reducing writer participation
-    # delays both copies until after the MMA group with no spare slot.
-    # The measured grid bounds are device-specific. The pass cannot see
-    # dynamic CTA counts, even when otherwise identical binaries trade wins.
-    if num_stages == 2 or m % 128 or n % 128 or k % 512:
-        return static
     min_blocks, min_k = (16, 512) if num_stages == 3 else (32, 1024)
     if min_blocks <= blocks <= 96 and min_k <= k <= 3072:
         return {"aiu_plans": "128x1x2,128x1x2"}
-    return static
+    return {}
 
 
 def tuning_plans(operands, num_warps, *, full=False):

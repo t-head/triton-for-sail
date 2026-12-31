@@ -9,26 +9,31 @@ from triton._C.libtriton import ir, ppu
 from triton.backends.ppu.aiu_planner import planner_options
 
 
-def module(tmp_path, target=89, cols=128, uses=1, order="1, 0"):
+def module(tmp_path, target=89, cols=128, uses=1, order="1, 0", num_loads=1):
     ctx = ir.context()
     ir.load_dialects(ctx)
     ppu.load_dialects(ctx)
     path = tmp_path / "plan.ttgir"
-    conversions = "\n".join(
-        f"%y{i} = ttg.convert_layout %x : tensor<64x{cols}xf16, #blocked> -> tensor<64x{cols}xf16, #dot>"
-        for i in range(uses))
+    args = ", ".join(f"%p{i}: !tt.ptr<f16>" for i in range(num_loads))
+    ops = []
+    for i in range(num_loads):
+        ops.append(f"%x{i} = tt.aiu_load %p{i}[%i, %i] [%s, %s] [%s, %one] [[{order}]] : "
+                   f"!tt.ptr<f16> -> tensor<64x{cols}xf16, #blocked>")
+        for j in range(uses):
+            ops.append(f"%y{i}_{j} = ttg.convert_layout %x{i} : tensor<64x{cols}xf16, #blocked> "
+                       f"-> tensor<64x{cols}xf16, #dot>")
+    body = "\n    ".join(ops)
     path.write_text(f"""
 #blocked = #ttg.blocked<{{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [1, 4], order = [1, 0]}}>
 #mma = #ttg.ppu_mma<{{versionMajor = 2, versionMinor = 0, warpsPerCTA = [2, 2], instrShape = [16, 16], vecSize = 2}}>
 #dot = #ttg.dot_op<{{opIdx = 1, parent = #mma, kWidth = 2}}>
 module attributes {{"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32,
                    ttg.target = "ppu:{target}", "ttg.threads-per-warp" = 32 : i32}} {{
-  tt.func @test(%p: !tt.ptr<f16>) {{
+  tt.func @test({args}) {{
     %i = arith.constant 0 : i32
     %s = arith.constant 128 : i64
     %one = arith.constant 1 : i64
-    %x = tt.aiu_load %p[%i, %i] [%s, %s] [%s, %one] [[{order}]] : !tt.ptr<f16> -> tensor<64x{cols}xf16, #blocked>
-    {conversions}
+    {body}
     tt.return
   }}
 }}
@@ -85,6 +90,28 @@ def test_manual_wins(tmp_path):
     assert str(mod) == before
 
 
+@pytest.mark.parametrize("strategy,cols", [("single", 128), ("writer", 64), ("joint", 128)])
+@pytest.mark.parametrize("manual", [None, 0, 1])
+def test_two_loads_idempotent(tmp_path, strategy, cols, manual):
+    mod, _ = module(tmp_path, cols=cols, num_loads=2)
+    if manual is not None:
+        loads = []
+        mod.walk(lambda op: loads.append(op) if op.get_name() == "tt.aiu_load" else None)
+        builder = ir.builder(mod.context)
+        code = (128 << 16) | (1 << 8) | 2
+        loads[manual].get_result(0).set_attr("ppu.aiu_plan", builder.get_int32_attr(code))
+    before = str(mod)
+    run(mod, strategy=strategy)
+    first = str(mod)
+    assert first.count("ppu.aiu_plan") == (2 if strategy == "joint" else 1)
+    if manual is not None:
+        assert f"ppu.aiu_plan = {code} : i32" in first
+        if strategy != "joint":
+            assert first == before
+    run(mod, strategy=strategy)
+    assert str(mod) == first
+
+
 def test_budget():
     assert list(planner_options()) == [{},
                                        dict(aiu_layout_policy="planner"),
@@ -109,29 +136,54 @@ def test_same_layout_writer(tmp_path):
     assert f'ppu.aiu_plan = {other["code"]} : i32' in str(mod)
 
 
-@pytest.mark.parametrize("vector, stages, reader, selected", [
-    (8, 3, 0, True),
-    (8, 1, 0, True),
-    (8, 2, 0, False),
-    (8, 4, 0, False),
-    (1, 3, 0, False),
-    (8, 3, 1, False),
+@pytest.mark.parametrize("reordered, vector, stages, reader, count", [
+    ("", 8, 3, 0, 1),
+    ("", 8, 1, 0, 1),
+    ("", 8, 2, 0, 0),
+    ("", 8, 4, 0, 0),
+    ("", 1, 3, 0, 0),
+    ("", 8, 3, 1, 0),
+    ("ab", 8, 2, 0, 2),
+    ("ab", 8, 3, 0, 2),
+    ("ab", 8, 2, 1, 0),
+    ("a", 8, 3, 0, 0),
+    ("b", 8, 3, 0, 0),
 ])
-def test_pressure_direct_scale(tmp_path, vector, stages, reader, selected):
+def test_pressure_scales(tmp_path, reordered, vector, stages, reader, count):
     ctx = ir.context()
     ir.load_dialects(ctx)
     ppu.load_dialects(ctx)
     path = tmp_path / "scaled.ttgir"
+
+    def scale(operand):
+        if operand not in reordered:
+            return f"%s{operand} = tt.load %scale{operand} : tensor<128x8x!tt.ptr<i8>, #s>"
+        return f"""
+    %raw{operand} = tt.load %scale{operand} : tensor<128x8x!tt.ptr<i8>, #s>
+    %u{operand} = tt.reshape %raw{operand} : tensor<128x8xi8, #s> -> tensor<1x2x32x4x4xi8, #unpack>
+    %t{operand} = tt.trans %u{operand} {{order = array<i32: 0, 3, 2, 1, 4>}} :
+        tensor<1x2x32x4x4xi8, #unpack> -> tensor<1x4x32x2x4xi8, #perm>
+    %r{operand} = tt.reshape %t{operand} : tensor<1x4x32x2x4xi8, #perm> -> tensor<128x8xi8, #linear>
+    %s{operand} = ttg.convert_layout %r{operand} : tensor<128x8xi8, #linear> -> tensor<128x8xi8, #s>
+    """
+
     path.write_text(f"""
 #a = #ttg.blocked<{{sizePerThread = [1, 1], threadsPerWarp = [1, 32], warpsPerCTA = [1, 4], order = [1, 0]}}>
 #b = #ttg.blocked<{{sizePerThread = [1, 1], threadsPerWarp = [32, 1], warpsPerCTA = [4, 1], order = [0, 1]}}>
 #s = #ttg.blocked<{{sizePerThread = [1, {vector}], threadsPerWarp = [32, 1], warpsPerCTA = [4, 1], order = [1, 0]}}>
 #mma = #ttg.ppu_mma<{{versionMajor = 2, versionMinor = 0, warpsPerCTA = [2, 2], instrShape = [16, 16], vecSize = 2}}>
+#unpack = #ttg.blocked<{{sizePerThread = [1, 1, 1, 2, 4], threadsPerWarp = [1, 1, 16, 2, 1],
+                        warpsPerCTA = [1, 2, 2, 1, 1], order = [4, 3, 2, 1, 0]}}>
+#perm = #ttg.blocked<{{sizePerThread = [1, 2, 1, 1, 4], threadsPerWarp = [1, 2, 16, 1, 1],
+                      warpsPerCTA = [1, 1, 2, 2, 1], order = [4, 1, 2, 3, 0]}}>
+#linear = #ttg.linear<{{register = [[0, 1], [0, 2], [32, 0]], lane = [[64, 0], [1, 0], [2, 0], [4, 0], [8, 0]],
+                       warp = [[16, 0], [0, 4]], block = []}}>
 #da = #ttg.dot_op<{{opIdx = 0, parent = #mma, kWidth = 4}}>
 #db = #ttg.dot_op<{{opIdx = 1, parent = #mma, kWidth = 4}}>
 module attributes {{"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32,
                    ttg.target = "ppu:89", "ttg.threads-per-warp" = 32 : i32}} {{
-  tt.func @scaled(%p: !tt.ptr<i8>, %q: !tt.ptr<i8>, %scale: tensor<128x8x!tt.ptr<i8>, #s>,
+  tt.func @scaled(%p: !tt.ptr<i8>, %q: !tt.ptr<i8>, %scalea: tensor<128x8x!tt.ptr<i8>, #s>,
+                  %scaleb: tensor<128x8x!tt.ptr<i8>, #s>,
                   %acc: tensor<128x128xf32, #mma>) {{
     %i = arith.constant 0 : i32
     %n = arith.constant 128 : i64
@@ -140,8 +192,9 @@ module attributes {{"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32,
     %b = tt.aiu_load %q[%i, %i] [%n, %n] [%one, %n] [[0, 1]] : !tt.ptr<i8> -> tensor<128x128xi8, #b>
     %da = ttg.convert_layout %a : tensor<128x128xi8, #a> -> tensor<128x128xi8, #da>
     %db = ttg.convert_layout %b : tensor<128x128xi8, #b> -> tensor<128x128xi8, #db>
-    %s = tt.load %scale : tensor<128x8x!tt.ptr<i8>, #s>
-    %r = tt.dot_scaled %da scale %s, %db scale %s, %acc lhs = e2m1 rhs = e2m1 {{fastMath = false}} :
+    {scale("a")}
+    {scale("b")}
+    %r = tt.dot_scaled %da scale %sa, %db scale %sb, %acc lhs = e2m1 rhs = e2m1 {{fastMath = false}} :
          tensor<128x128xi8, #da>, tensor<128x8xi8, #s> * tensor<128x128xi8, #db>, tensor<128x8xi8, #s>
          -> tensor<128x128xf32, #mma>
     tt.return
@@ -153,9 +206,11 @@ module attributes {{"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32,
     run(mod, reader, "pressure", stages)
     loads = [line for line in str(mod).splitlines() if "tt.aiu_load" in line]
     assert len(loads) == 2
-    assert [("ppu.aiu_plan" in line) for line in loads] == [selected, False]
-    if selected:
-        assert f'ppu.aiu_plan = {(64 << 16) | (1 << 8) | 4} : i32' in loads[0]
+    for i, load in enumerate(loads):
+        if i < count:
+            assert f'ppu.aiu_plan = {(64 << 16) | (1 << 8) | 4} : i32' in load
+        else:
+            assert "ppu.aiu_plan" not in load
     before = str(mod)
     run(mod, reader, "pressure", stages)
     assert str(mod) == before

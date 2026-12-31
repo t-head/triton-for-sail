@@ -225,6 +225,7 @@ void init_triton_ppu(py::module_ &m) {
     auto type = load.getResult().getType();
     if (!type.getElementType().isIntOrFloat())
       return py::list();
+    op.getContext()->getOrLoadDialect<mlir::triton::gpu::TritonGPUDialect>();
     return exportAIUWriters(op.getContext(), numWarps, type.getShape(),
                             type.getElementTypeBitWidth(), load.getOrder());
   });
