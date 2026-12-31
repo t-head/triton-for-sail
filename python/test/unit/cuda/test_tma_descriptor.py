@@ -4,7 +4,7 @@ import pytest
 import torch
 import triton
 import triton.language as tl
-from triton._internal_testing import fp6_values, pack_fp6, is_blackwell_ultra, is_cuda
+from triton._internal_testing import fp6_values, pack_fp6, is_blackwell_ultra, is_cuda, is_ppu
 from triton.backends.nvidia.compiler import get_ptx_version_from_options
 from triton.language.extra.cuda import to_fp6
 from triton.tools.ragged_tma import create_ragged_descriptor, atomic_add_ragged, load_ragged, store_ragged
@@ -130,6 +130,7 @@ def _fp6_desc_store(src, dst, raw, desc, FORMAT: tl.constexpr, BLOCK_M: tl.const
     desc.store(coords, codes.reshape(desc.block_shape))
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA SM100 FP6 TMA target is unsupported on PPU")
 @pytest.mark.parametrize("shape", ["2,64", "1,1,1,2,64"])
 def test_fp6_tma_store_box64_sm100(capfd, shape):
     from triton.backends.compiler import GPUTarget

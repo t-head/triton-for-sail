@@ -5723,6 +5723,7 @@ def _fp6_store_tile(src, dst, desc, ROWS: ttgl.constexpr, WIDTH: ttgl.constexpr)
     tma.store_wait(0)
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA SM100 FP6 TMA target is unsupported on PPU")
 def test_fp6_tma_store_reshaped_source_sm100():
     layout = ttgl.NVMMASharedLayout(0, 8, padding="b6p2x16")
     desc_type = f"tensordesc<u8[1,128],{layout!r}>"

@@ -141,6 +141,45 @@ def ppu_arch_from_capability(capability: int):
     return arch
 
 
+_NVVM_FPRND_IMM = {"0": "rz", "1": "rn", "2": "rp", "3": "rm"}
+_NVVM_FADD_CALL_RE = re.compile(
+    r"@llvm\.nvvm\.fadd((?:\.ftz)?(?:\.sat)?)\.(f32|f64)"
+    r"\(([^,]+,\s*[^,]+),\s*(?:/\*\s*rnd=(r[nzpm])\s*\*/\s*)?i32\s+([0-3])\)")
+_NVVM_FADD_DECL_RE = re.compile(
+    r"^declare\s+(float|double)\s+@llvm\.nvvm\.fadd((?:\.ftz)?(?:\.sat)?)\.(f32|f64)"
+    r"\([^\n]*\)(.*)$", re.MULTILINE)
+_LLVM_IMMARG_COMMENT_RE = re.compile(r"/\*\s*[a-zA-Z0-9_]+=[a-zA-Z0-9_.]+\s*\*/\s*")
+
+
+def _downgrade_llvm_ir_for_ppu(llir: str) -> str:
+    """Rewrite LLVM 21+ NVVM intrinsics not understood by sail-irformatter / ppu-llc."""
+    if "@llvm.nvvm.fadd." in llir:
+        needed_decls: Dict[Tuple[str, str], set] = {}
+
+        def _replace_call(m):
+            mods, ty_tag, args, rnd_comment, rnd_imm = m.groups()
+            rnd = rnd_comment or _NVVM_FPRND_IMM[rnd_imm]
+            legacy_suffix = "f" if ty_tag == "f32" else "d"
+            needed_decls.setdefault((ty_tag, mods), set()).add(rnd)
+            return f"@llvm.nvvm.add.{rnd}{mods}.{legacy_suffix}({args})"
+
+        llir = _NVVM_FADD_CALL_RE.sub(_replace_call, llir)
+
+        def _replace_decl(m):
+            ret_ty, mods, ty_tag, attrs = m.groups()
+            legacy_suffix = "f" if ty_tag == "f32" else "d"
+            rnds = sorted(needed_decls.get((ty_tag, mods), ()))
+            return "\n".join(
+                f"declare {ret_ty} @llvm.nvvm.add.{rnd}{mods}.{legacy_suffix}({ret_ty}, {ret_ty}){attrs}"
+                for rnd in rnds)
+
+        llir = _NVVM_FADD_DECL_RE.sub(_replace_decl, llir)
+
+    if "/*" in llir:
+        llir = _LLVM_IMMARG_COMMENT_RE.sub("", llir)
+    return llir
+
+
 def llir_get_kernel_name(llir: str) -> str:
     '''
     Get kernel name from LLIR code.
@@ -474,7 +513,9 @@ class PPUBackend(BaseBackend):
             paths = [path for (name, path) in options.extern_libs]
             llvm.link_extern_libs(llvm_mod, paths)
 
-        llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, expand_masked_div_rem=True)
+        # Disable LLVM SLP vectorization to avoid generating wide <8 x half>/<8 x bfloat>
+        # vector arithmetic that downstream ppu-llc does not legalize properly.
+        llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, disable_slp_vectorizer=True, expand_masked_div_rem=True)
 
         # Get some metadata
         # warp-specialization mutates num_warps
@@ -489,7 +530,7 @@ class PPUBackend(BaseBackend):
         metadata["profile_scratch_align"] = src.get_int_attr("ttg.profile_scratch_memory_alignment") or 1
         if knobs.compilation.dump_ir:
             llvm.add_version_info(llvm_mod)
-        ret = str(llvm_mod)
+        ret = _downgrade_llvm_ir_for_ppu(str(llvm_mod))
         metadata["name"] = llir_get_kernel_name(ret)
         del llvm_mod
         del context

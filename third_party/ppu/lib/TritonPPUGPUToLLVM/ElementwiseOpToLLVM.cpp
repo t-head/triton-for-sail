@@ -926,6 +926,9 @@ void mlir::triton::ppu::populateElementwiseOpToLLVMPatterns(
 
   POPULATE_OP(arith::ExtFOp, LLVM::FPExtOp);
   POPULATE_OP(arith::TruncFOp, LLVM::FPTruncOp);
+  POPULATE_OP(arith::UIToFPOp, LLVM::UIToFPOp);
+  POPULATE_OP(math::SqrtOp, math::SqrtOp);
+  POPULATE_OP(math::RsqrtOp, math::RsqrtOp);
 
 #undef POPULATE_OP
 

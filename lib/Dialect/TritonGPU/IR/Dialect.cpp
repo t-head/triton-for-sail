@@ -4309,11 +4309,12 @@ struct TritonGPUVerifyTensorLayoutInterface
                        << "(e.g., swizzled warp bases or non-injective layout) "
                        << "is not supported on " << op->getName() << ".";
     }
-    // Only the AMD backend supports generic linear encodings.
+    // Only the AMD and PPU backends support generic linear encodings.
     if (isGenericLinearEncoding(layout)) {
       auto target = op->getParentOfType<ModuleOp>()->getAttrOfType<StringAttr>(
           AttrTargetName);
-      if (target && !target.getValue().starts_with("hip:"))
+      if (target && !target.getValue().starts_with("hip:") &&
+          !target.getValue().starts_with("ppu:"))
         return makeErr() << "Distributed layouts on non AMD targets should be "
                          << "permutation matrices with zero columns.";
     }

@@ -351,8 +351,8 @@ def test_typeconvert_e5m2_bf16_all_encodings(BLOCK_SIZE, device):
 ])
 @pytest.mark.parametrize("BLOCK_SIZE", [128, 1024])
 def test_typeconvert_e4m3_upcast_all_encodings(dst_dtype, dst_type, BLOCK_SIZE, device):
-    if is_cuda() and torch.cuda.get_device_capability(0) < (8, 9):
-        pytest.skip("E4M3 conversion requires CUDA capability 8.9 or newer")
+    if (is_cuda() or is_ppu()) and torch.cuda.get_device_capability(0) < (8, 9):
+        pytest.skip("E4M3 conversion requires capability 8.9 or newer")
     if is_hip() and not (is_hip_cdna3() or is_hip_cdna4() or is_hip_rdna3() or is_hip_rdna4m() or is_hip_rdna4()):
         pytest.skip("E4M3 upcasting is not supported in this architecture")
 

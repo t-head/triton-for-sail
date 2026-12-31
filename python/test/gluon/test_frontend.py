@@ -2536,7 +2536,7 @@ def generic_linear_layout_kernel():
 
 @pytest.mark.parametrize("target", ALL_TARGETS)
 def test_generic_linear_layout(target, capfd):
-    if target.backend != "hip":
+    if target.backend != "hip" and not (is_ppu() and target.backend == "cuda"):
         with pytest.raises(RuntimeError, match="error encountered during parsing"):
             run_parser(generic_linear_layout_kernel, target=target)
         assert "should be permutation matrices with zero columns" in "".join(capfd.readouterr())

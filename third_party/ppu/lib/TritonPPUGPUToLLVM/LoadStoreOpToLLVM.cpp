@@ -1192,6 +1192,15 @@ public:
         auto llvmAtomicBinOp = matchAtomicOp(atomicRmwAttr);
         auto llvmAtomicMemOrdering = getMemoryOrdering(op.getSem());
 
+        if (!pred) {
+          resultVals[i] =
+              LLVM::AtomicRMWOp::create(rewriter, loc, *llvmAtomicBinOp, rmwPtr,
+                                        valElements[i], *llvmAtomicMemOrdering,
+                                        StringRef("device"))
+                  .getResult();
+          continue;
+        }
+
         // Generate dominating undef
         Value undefVal = b.undef(valueElemTy);
 

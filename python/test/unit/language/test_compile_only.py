@@ -46,6 +46,7 @@ def test_topk_valid_k(k):
     triton.compile(src, target=GPUTarget("cuda", 90, 32))
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA targets are unsupported on PPU")
 @pytest.mark.parametrize("arch", [90, 100, 103])
 @pytest.mark.parametrize("rows", [2, 4096])
 def test_tensor_descriptor_template_compile_only(arch, rows):
@@ -169,6 +170,7 @@ define ptx_kernel void @abs_kernel(ptr addrspace(1) %input, ptr addrspace(1) %ou
         assert "and.b32" not in ptx
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA targets are unsupported on PPU")
 @pytest.mark.parametrize("dtype, suffix", [("half", "f16"), ("bfloat", "bf16")])
 @pytest.mark.parametrize("lanes", [1, 4])
 @pytest.mark.parametrize("instrumentation_mode", ["", "fpsan"])
@@ -354,6 +356,7 @@ def test_max_occupancy_invalid(max_occupancy):
         backend.parse_options({"max_occupancy": max_occupancy})
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA targets are unsupported on PPU")
 @pytest.mark.parametrize("num_ctas", [0, -2, 3])
 def test_num_ctas_invalid(num_ctas):
     from triton.backends.nvidia.compiler import CUDABackend

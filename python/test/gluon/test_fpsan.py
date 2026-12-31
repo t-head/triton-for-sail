@@ -1474,6 +1474,8 @@ def _extern_ternary_math_kernel(x_ptr, y_ptr, z_ptr, out_ptr, n_elements, OP: gl
     z = gl.load(z_ptr + offs, mask=mask, other=0.0)
     if OP == "fma_rz":
         out = gl.extra.libdevice.fma_rz(x, y, z)
+    elif OP == "fma":
+        out = gl.extra.libdevice.fma(x, y, z)
     else:
         gl.static_assert(False, "unsupported OP")
     gl.store(out_ptr + offs, out, mask=mask)
