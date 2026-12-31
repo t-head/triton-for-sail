@@ -2,6 +2,7 @@
 #include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
@@ -23,6 +24,7 @@
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
 #include "triton/Dialect/TritonGPU/Transforms/TritonGPUConversion.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include <deque>
 
 namespace mlir::triton::gpu {
@@ -760,6 +762,20 @@ Operation *LayoutPropagation::rewriteOp(Operation *op) {
   }
   llvm::report_fatal_error("unexpected op in rewrite");
   return nullptr;
+}
+
+// Heuristic: a ConvertLayoutOp whose source and target distribute elements
+// across warps differently requires a cross-warp shared-memory transfer, which
+// is prone to bank conflicts. Avoiding such a conversion can justify
+// rematerializing an expensive load that would otherwise be a fixed anchor.
+static bool isConflictProneConversion(ConvertLayoutOp convertOp) {
+  auto srcTy = dyn_cast<RankedTensorType>(convertOp.getSrc().getType());
+  auto dstTy = dyn_cast<RankedTensorType>(convertOp.getType());
+  if (!srcTy || !dstTy)
+    return false;
+  if (isa<DotOperandEncodingAttr>(dstTy.getEncoding()))
+    return false;
+  return getWarpsPerCTA(srcTy) != getWarpsPerCTA(dstTy);
 }
 
 bool canBeRemat(Operation *op) {
@@ -1643,6 +1659,244 @@ void hoistConvert(ModuleOp module) {
     layoutRemat.cleanup();
   });
 }
+
+class ReduceStoreLayoutPlan {
+public:
+  // Loop replacement moves the original body, so the block argument
+  // identifies the recurrence even when the scf.for operation changes.
+  using ShadowCache = DenseMap<std::pair<Value, Attribute>, BlockArgument>;
+
+  ReduceStoreLayoutPlan(triton::StoreOp store, ShadowCache &shadows)
+      : store(store), loop(dyn_cast<scf::ForOp>(store->getParentOp())),
+        shadows(shadows) {}
+
+  LogicalResult plan(Attribute encoding) {
+    // Rewriting the store and its dependencies can introduce new operations
+    // and loop results without corresponding warp-specialization partitions.
+    if (loop && (loop->hasAttr(kPartitionAttrName) ||
+                 loop->hasAttr(kPartitionOutputsAttrName) ||
+                 loop->hasAttr(kPartitionStagesAttrName) ||
+                 loop->hasAttr(kWarpSpecializeTagAttrName)))
+      return failure();
+    if (failed(planValue(store.getPtr(), encoding, store, storeGraph)) ||
+        (store.getMask() &&
+         failed(planValue(store.getMask(), encoding, store, storeGraph))))
+      return failure();
+    for (size_t i = 0; i < carried.size(); ++i) {
+      auto [arg, enc] = carried[i];
+      unsigned index = arg.getArgNumber() - loop.getNumInductionVars();
+      auto yield = cast<scf::YieldOp>(loop.getBody()->getTerminator());
+      if (failed(planValue(loop.getInitArgs()[index], enc, loop, initGraph)) ||
+          failed(planValue(yield.getOperand(index), enc, yield, yieldGraph)))
+        return failure();
+    }
+    return success();
+  }
+
+  void apply(Value reduced) {
+    OpBuilder builder(store);
+    if (!carried.empty()) {
+      builder.setInsertionPoint(loop);
+      IRMapping init = materialize(initGraph, builder);
+      SmallVector<Value> initArgs;
+      for (const auto &entry : carried)
+        initArgs.push_back(init.lookupOrDefault(
+            loop.getInitArgs()[entry.first.getArgNumber() -
+                               loop.getNumInductionVars()]));
+      unsigned originalArgs = loop.getNumRegionIterArgs();
+      unsigned inductionVars = loop.getNumInductionVars();
+      // Keep the original recurrence for users that still need its layout.
+      auto newLoop = replaceForOpWithNewSignature(builder, loop, initArgs);
+      for (auto [entry, arg] : llvm::zip(
+               carried, newLoop.getRegionIterArgs().drop_front(originalArgs))) {
+        shadows.try_emplace(entry, arg);
+      }
+      auto yield = cast<scf::YieldOp>(newLoop.getBody()->getTerminator());
+      builder.setInsertionPoint(yield);
+      IRMapping next = materialize(yieldGraph, builder);
+      auto operands = llvm::to_vector(yield.getOperands());
+      for (const auto &entry : carried)
+        operands.push_back(next.lookupOrDefault(
+            yield.getOperand(entry.first.getArgNumber() - inductionVars)));
+      scf::YieldOp::create(builder, yield.getLoc(), operands);
+      yield.erase();
+      loop.erase();
+    }
+    builder.setInsertionPoint(store);
+    IRMapping values = materialize(storeGraph, builder);
+    store.getPtrMutable().assign(values.lookupOrDefault(store.getPtr()));
+    if (store.getMask())
+      store.getMaskMutable().assign(values.lookupOrDefault(store.getMask()));
+    store.getValueMutable().assign(reduced);
+  }
+
+private:
+  struct Graph {
+    DenseMap<Value, Attribute> encodings;
+    SmallVector<Value> order;
+    SmallVector<BlockArgument> carriedArgs;
+  };
+
+  LogicalResult planValue(Value value, Attribute encoding, Operation *before,
+                          Graph &graph) {
+    if (!dominance.properlyDominates(value, before))
+      return failure();
+    auto type = dyn_cast<RankedTensorType>(value.getType());
+    if (!type)
+      return success(!isa<ShapedType>(value.getType()));
+    auto distributed = dyn_cast_or_null<DistributedEncodingTrait>(encoding);
+    if (!distributed || distributed.getRepOrder().size() != type.getRank())
+      return failure();
+    auto [position, inserted] = graph.encodings.try_emplace(value, encoding);
+    if (!inserted)
+      return success(position->second == encoding);
+    if (type.getEncoding() == encoding)
+      return success();
+
+    auto *interface =
+        encoding.getDialect()
+            .getRegisteredInterface<DialectVerifyTensorLayoutInterface>();
+    ScopedDiagnosticHandler diagnostics(store.getContext(),
+                                        [](Diagnostic &) { return success(); });
+    if (!interface || failed(interface->verifyTensorLayout(
+                          encoding, type.cloneWithEncoding(encoding), before,
+                          [&] { return emitError(before->getLoc()); })))
+      return failure();
+
+    if (auto arg = dyn_cast<BlockArgument>(value)) {
+      if (!loop || arg.getOwner() != loop.getBody() ||
+          arg.getArgNumber() < loop.getNumInductionVars())
+        return failure();
+      graph.carriedArgs.push_back(arg);
+      if (shadows.count({arg, encoding}))
+        return success();
+      auto [entry, added] = carriedEncodings.try_emplace(arg, encoding);
+      if (!added && entry->second != encoding)
+        return failure();
+      if (added)
+        carried.emplace_back(arg, encoding);
+      return success();
+    }
+
+    Operation *op = value.getDefiningOp();
+    if (op->getNumResults() != 1 || op->getNumRegions() || !isPure(op))
+      return failure();
+    if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+      if (!isa<DenseElementsAttr>(constant.getValue()))
+        return failure();
+    } else if (auto convert = dyn_cast<ConvertLayoutOp>(op)) {
+      if (failed(planValue(convert.getSrc(), encoding, before, graph)))
+        return failure();
+    } else if (isa<MakeRangeOp>(op)) {
+      if (type.getRank() != 1)
+        return failure();
+    } else {
+      bool expand = isa<ExpandDimsOp>(op);
+      bool splat = isa<SplatOp>(op);
+      bool broadcast = isa<BroadcastOp>(op);
+      bool elementwise = isa<AddPtrOp>(op) ||
+                         (op->getName().getDialectNamespace() == "arith" &&
+                          op->hasTrait<OpTrait::Elementwise>());
+      if (!expand && !splat && !broadcast && !elementwise)
+        return failure();
+      Attribute source = inferSrcEncoding(op, encoding);
+      if (!source || inferDstEncoding(op, source) != encoding)
+        return failure();
+      for (Value operand : op->getOperands()) {
+        auto operandTy = dyn_cast<RankedTensorType>(operand.getType());
+        if ((splat && operandTy) ||
+            (elementwise && operandTy &&
+             operandTy.getShape() != type.getShape()) ||
+            failed(planValue(operand, source, before, graph)))
+          return failure();
+      }
+    }
+    graph.order.push_back(value);
+    return success();
+  }
+
+  IRMapping materialize(const Graph &graph, OpBuilder &builder) const {
+    IRMapping mapping;
+    for (BlockArgument arg : graph.carriedArgs)
+      mapping.map(arg, shadows.lookup({arg, graph.encodings.lookup(arg)}));
+    for (Value value : graph.order) {
+      Operation *op = value.getDefiningOp();
+      auto newType = cast<RankedTensorType>(value.getType())
+                         .cloneWithEncoding(graph.encodings.lookup(value));
+      if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+        auto attr =
+            cast<DenseElementsAttr>(constant.getValue()).reshape(newType);
+        mapping.map(value, arith::ConstantOp::create(builder, op->getLoc(),
+                                                     newType, attr)
+                               .getResult());
+      } else if (auto convert = dyn_cast<ConvertLayoutOp>(op)) {
+        mapping.map(value, mapping.lookupOrDefault(convert.getSrc()));
+      } else {
+        Operation *clone = builder.clone(*op, mapping);
+        clone->getResult(0).setType(newType);
+      }
+    }
+    return mapping;
+  }
+
+  triton::StoreOp store;
+  scf::ForOp loop;
+  DominanceInfo dominance;
+  ShadowCache &shadows;
+  Graph storeGraph, initGraph, yieldGraph;
+  DenseMap<Value, Attribute> carriedEncodings;
+  SmallVector<std::pair<BlockArgument, Attribute>> carried;
+};
+
+// Shared operands can create exponentially many paths through the same DAG.
+// Visit each defining op once and stop at block arguments.
+static bool derivesFromReduce(Value value) {
+  SmallVector<Value> worklist{value};
+  llvm::SmallPtrSet<Operation *, 16> visited;
+  while (!worklist.empty()) {
+    Operation *op = worklist.pop_back_val().getDefiningOp();
+    if (!op || !visited.insert(op).second)
+      continue;
+    if (isa<ReduceOp>(op))
+      return true;
+    if (op->hasTrait<OpTrait::Elementwise>() ||
+        isa<arith::TruncFOp, arith::ExtFOp>(op))
+      llvm::append_range(worklist, llvm::reverse(op->getOperands()));
+  }
+  return false;
+}
+
+// Eliminate conflict-prone cross-warp reduce->store conversions: when a store
+// consumes a reduction's slice result through a slice->blocked convert_layout,
+// align the store pointer/mask chain to the slice layout so the store writes
+// the slice result directly, avoiding the shared-memory redistribution. The
+// store lowering handles slice replication via its redundant-thread predicate.
+void mergeReduceStoreConversions(ModuleOp module) {
+  module.walk([&](FuncOp funcOp) {
+    ReduceStoreLayoutPlan::ShadowCache shadows;
+    SmallVector<triton::StoreOp> stores;
+    funcOp.walk([&](triton::StoreOp s) { stores.push_back(s); });
+    for (triton::StoreOp store : stores) {
+      auto cvt = store.getValue().getDefiningOp<ConvertLayoutOp>();
+      if (!cvt)
+        continue;
+      auto srcTy = dyn_cast<RankedTensorType>(cvt.getSrc().getType());
+      auto dstTy = dyn_cast<RankedTensorType>(cvt.getType());
+      if (!srcTy || !dstTy)
+        continue;
+      auto sliceEnc = dyn_cast<SliceEncodingAttr>(srcTy.getEncoding());
+      if (!sliceEnc || !isa<BlockedEncodingAttr>(dstTy.getEncoding()))
+        continue;
+      if (!isConflictProneConversion(cvt))
+        continue;
+      if (!derivesFromReduce(cvt.getSrc()))
+        continue;
+      ReduceStoreLayoutPlan rewrite(store, shadows);
+      if (succeeded(rewrite.plan(sliceEnc)))
+        rewrite.apply(cvt.getSrc());
+    }
+  });
+}
 } // namespace
 
 class TritonGPURemoveLayoutConversionsPass
@@ -1704,6 +1958,14 @@ public:
     hoistConvert(m);
     LLVM_DEBUG({
       DBGS() << "Module after hoisting converts:\n";
+      m.dump();
+    });
+
+    // 3b. Merge conflict-prone reduce->store conversions by aligning the store
+    // pointer chain to the reduction's slice layout.
+    mergeReduceStoreConversions(m);
+    LLVM_DEBUG({
+      DBGS() << "Module after merging reduce->store conversions:\n";
       m.dump();
     });
 
