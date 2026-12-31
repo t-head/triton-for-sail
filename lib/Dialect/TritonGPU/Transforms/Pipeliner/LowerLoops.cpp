@@ -445,6 +445,8 @@ void createAIUAsyncCopy(scf::ForOp forOp, tt::AIULoadOp loadOp, Value alloc,
   Operation *copy = triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp::create(
       builder, src, loadOp.getIndices(), loadOp.getShape(), loadOp.getStrides(),
       view);
+  if (auto plan = loadOp->getAttr("ppu.aiu_plan"))
+    copy->setAttr("ppu.aiu_plan", plan);
   Operation *commit =
       ttg::AsyncCommitGroupOp::create(builder, copy->getResult(0));
 

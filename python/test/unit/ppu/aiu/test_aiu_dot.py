@@ -47,6 +47,35 @@ def matmul_kernel_aiu(
     tl.store(c_ptrs, c, mask=c_mask)
 
 
+@pytest.mark.parametrize("stages", [1, 3])
+def test_aiu_layout_plan_lowering(stages):
+    from triton._internal_testing import is_ppu_0015
+
+    if not is_ppu_0015():
+        pytest.skip("AIU layout planning requires PPU0015")
+    a = torch.randn((128, 512), device="cuda", dtype=torch.float16)
+    b = torch.randn((512, 256), device="cuda", dtype=torch.float16)
+    out = torch.empty((128, 256), device="cuda", dtype=torch.float16)
+
+    def launch(**opts):
+        out.fill_(float("nan"))
+        return matmul_kernel_aiu[(4, )](a, b, out, *a.stride(), *b.stride(), *out.stride(), 128, 256, 512, 64, 128, 64,
+                                        num_warps=4, num_stages=stages, **opts)
+
+    default = launch()
+    expected = out.clone()
+    torch.testing.assert_close(expected.cpu(), (a.cpu().float() @ b.cpu().float()).half(), atol=0.01, rtol=0.001)
+    assert "ppu.aiu_plan" not in default.asm["ttgir"]
+    planned = launch(aiu_layout_policy="planner_joint")
+    copies = [line for line in planned.asm["ttgir"].splitlines() if "async_aiu_copy_global_to_local" in line]
+    assert copies and all("ppu.aiu_plan" in line for line in copies)
+    torch.testing.assert_close(out, expected, atol=0, rtol=0)
+
+    manual = launch(aiu_layout_policy="planner_joint", aiu_plans="default,default")
+    assert "ppu.aiu_plan" not in manual.asm["ttgir"]
+    torch.testing.assert_close(out, expected, atol=0, rtol=0)
+
+
 @triton.jit
 def matmul_kernel_aiu_mixed_load(
     a_ptr,

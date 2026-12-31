@@ -70,7 +70,7 @@ public:
     SmallVector<int64_t> allocShape(tileShape);
     if (target && target.getValue() == "ppu:89") {
       auto sharedEncoding =
-          LLVM::PPU::getPPU0015SharedEncoding(tensorType, numWarps, order);
+          LLVM::PPU::getPPU0015SharedEncoding(op, tensorType, numWarps, order);
       if (failed(sharedEncoding)) {
         *encounteredInvalidLoad = true;
         return op.emitError("unsupported PPU0015 AIU shared-memory layout");
@@ -111,6 +111,8 @@ public:
     Operation *copy = triton::ppu_gpu::AsyncAIUCopyGlobalToLocalOp::create(
         rewriter, loc, op.getSrcPtr(), op.getIndices(), op.getShape(),
         op.getStrides(), logicalView);
+    if (auto plan = op->getAttr("ppu.aiu_plan"))
+      copy->setAttr("ppu.aiu_plan", plan);
 
     Operation *commmit = triton::gpu::AsyncCommitGroupOp::create(
         rewriter, loc, copy->getResult(0));

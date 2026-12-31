@@ -40,6 +40,21 @@ def TritonPPUGPUAccelerateMatmul
                            "mlir::triton::TritonDialect"];
 }
 
+def TritonPPUPlanAIULayouts
+    : Pass<"tritonppu-plan-aiu-layouts", "mlir::ModuleOp"> {
+  let summary = "Select PPU0015 AIU writers using the dot operand reader layout";
+  let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::triton::TritonDialect"];
+  let options = [
+    Option<"readerPlan", "reader-plan", "int32_t", "0",
+           "Bulk reader policy used by the LLVM lowering">,
+    Option<"strategy", "strategy", "std::string", [{"single"}],
+           "AIU selection strategy (single, writer, joint, pressure)">,
+    Option<"numStages", "num-stages", "int32_t", "3",
+           "Default loop pipeline depth for pressure estimates">
+  ];
+}
+
 def TritonPPUAIULoweringPass
     : Pass<"tritonppu-aiu-lowering", "mlir::ModuleOp"> {
   let summary = "ppu aiu lowering";

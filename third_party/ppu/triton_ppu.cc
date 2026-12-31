@@ -27,9 +27,10 @@
 #include "PPUGPUToLLVM/Passes.h"
 #include "TritonPPUGPUToLLVM/AIUUtility.h"
 #include "TritonPPUGPUToLLVM/Passes.h"
+#include "TritonPPUGPUToLLVM/SharedReaderPlan.h"
+#include "TritonPPUGPUTransforms/AIULayoutPlanner.h"
 #include "TritonPPUGPUTransforms/Passes.h"
 #include "acblas_instance.h"
-#include "lib/TritonPPUGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Dialect/NVVM/NVVMToLLVMIRTranslation.h"
 #include "passes.h"
@@ -91,6 +92,18 @@ createTritonPPUGPUProxyFenceInsertionWrapper(int32_t capability) {
 }
 
 void init_triton_ppu_passes_ttppugpuir(py::module_ &m) {
+  m.def(
+      "add_plan_aiu_layouts",
+      [](mlir::PassManager &pm, int32_t reader, const std::string &strategy,
+         int32_t stages) {
+        mlir::TritonPPUPlanAIULayoutsOptions options;
+        options.readerPlan = reader;
+        options.strategy = strategy;
+        options.numStages = stages;
+        pm.addPass(mlir::createTritonPPUPlanAIULayouts(options));
+      },
+      py::arg("pm"), py::arg("reader"), py::arg("strategy") = "single",
+      py::arg("num_stages") = 3);
   ADD_PASS_WRAPPER_0("add_plan_cta", mlir::createTritonPPUGPUPlanCTAPass);
   ADD_PASS_WRAPPER_1("add_fence_insertion",
                      createTritonPPUGPUFenceInsertionWrapper, int32_t);
@@ -166,16 +179,77 @@ static void checkMatmulConstraints(const std::string &A_dtype,
   }
 }
 
+static py::list exportAIUWriters(mlir::MLIRContext *ctx, unsigned numWarps,
+                                 llvm::ArrayRef<int64_t> shape, unsigned bits,
+                                 llvm::ArrayRef<int32_t> order) {
+  py::list result;
+  for (const auto &writer : mlir::triton::ppu::enumerateAIUWriters(
+           ctx, numWarps, shape, bits, order)) {
+    py::dict info;
+    info["code"] = writer.code;
+    info["layout"] = writer.layoutID;
+    info["active_warps"] = writer.activeWarps;
+    info["copy_rounds"] = writer.copyRounds;
+    info["interleaved_bits"] = writer.interleavedBits;
+    info["default"] = writer.isDefault;
+    result.append(info);
+  }
+  return result;
+}
+
 void init_triton_ppu(py::module_ &m) {
-  m.def("_inspect_shared_reader_plan",
-        [](mlir::Type source, mlir::Type target, uint64_t affineMask,
-           int32_t readerPlan) {
-          if (readerPlan != 0 && readerPlan != 1)
-            throw py::value_error("reader plan must be 0 or 1");
-          auto info = mlir::triton::ppu::inspectSharedReaderPlan(
-              source, target, affineMask, readerPlan);
-          return std::vector<unsigned>(info.begin(), info.end());
+  m.def("rank_aiu_writers", [](mlir::Operation &op, int32_t reader) {
+    py::list result;
+    for (const auto &r : mlir::triton::ppu::rankAIUWriters(&op, reader)) {
+      py::dict record;
+      record["code"] = r.writer.code;
+      record["layout"] = r.writer.layoutID;
+      record["default"] = r.writer.isDefault;
+      record["write_cost"] = r.writeCost;
+      record["read_cost"] = r.readCost;
+      result.append(record);
+    }
+    return result;
+  });
+  m.def("enumerate_aiu_writers",
+        [](unsigned numWarps, const std::vector<int64_t> &shape, unsigned bits,
+           const std::vector<int32_t> &order) {
+          mlir::MLIRContext ctx(mlir::MLIRContext::Threading::DISABLED);
+          ctx.getOrLoadDialect<mlir::triton::gpu::TritonGPUDialect>();
+          return exportAIUWriters(&ctx, numWarps, shape, bits, order);
         });
+  m.def("aiu_writers_for_load", [](mlir::Operation &op, unsigned numWarps) {
+    auto load = mlir::dyn_cast<mlir::triton::AIULoadOp>(&op);
+    if (!load)
+      throw py::value_error("Expected tt.aiu_load");
+    auto type = load.getResult().getType();
+    if (!type.getElementType().isIntOrFloat())
+      return py::list();
+    op.getContext()->getOrLoadDialect<mlir::triton::gpu::TritonGPUDialect>();
+    return exportAIUWriters(op.getContext(), numWarps, type.getShape(),
+                            type.getElementTypeBitWidth(), load.getOrder());
+  });
+  m.def(
+      "_inspect_shared_reader_plan",
+      [](mlir::Type source, mlir::Type target, uint64_t affineMask,
+         int32_t readerPlan, bool includeFootprint) {
+        if (readerPlan != 0 && readerPlan != 1)
+          throw py::value_error("reader plan must be 0 or 1");
+        auto info = mlir::triton::ppu::inspectSharedReaderPlan(
+            source, target, affineMask, readerPlan, includeFootprint);
+        if (!info)
+          return std::vector<unsigned>{};
+        std::vector<unsigned> result{info->alignment, info->packets,
+                                     info->actions, info->routed,
+                                     info->enabled};
+        if (includeFootprint) {
+          result.push_back(info->regions);
+          result.push_back(info->envelope);
+        }
+        return result;
+      },
+      py::arg("source"), py::arg("target"), py::arg("affine_mask"),
+      py::arg("reader_plan"), py::arg("include_footprint") = false);
   mlir::registerConSanPPUHooks();
   auto passes = m.def_submodule("passes");
   auto ppuws_m = passes.def_submodule("ppuws");

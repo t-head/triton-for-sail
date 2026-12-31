@@ -623,7 +623,7 @@ ttg::SharedEncodingTrait mlir::triton::getSharedEncoding(Operation *op) {
     int numWarps = ttg::lookupNumWarps(op);
     if (isPPU0015) {
       auto encoding =
-          LLVM::PPU::getPPU0015SharedEncoding(ty, numWarps, aiuOrder);
+          LLVM::PPU::getPPU0015SharedEncoding(op, ty, numWarps, aiuOrder);
       if (failed(encoding)) {
         op->emitError("unsupported PPU0015 AIU shared-memory layout");
         return {};

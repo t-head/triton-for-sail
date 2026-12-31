@@ -202,6 +202,10 @@ module attributes {{"ttg.num-warps" = 1 : i32, "ttg.num-ctas" = 1 : i32,
         load.get_result(0).get_type(), 0, reader_plan)
     assert info[:4] == [64, 2, 0, 0]
     assert info[4] == (reader_plan == 1 or alignment == 128)
+    footprint = ppu._inspect_shared_reader_plan(
+        load.get_operand(0).get_type(),
+        load.get_result(0).get_type(), 0, reader_plan, include_footprint=True)
+    assert footprint == info + [8, 8]
 
 
 @pytest.mark.parametrize("reader_plan", [0, 1])
