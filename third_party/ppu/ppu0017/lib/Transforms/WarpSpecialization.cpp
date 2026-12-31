@@ -81,14 +81,26 @@ public:
     if (numWarps != 4)
       return;
 
-    // FIXME: skip warpspec if there is else block. Need to improve
-    // CodePartitioning to correctly handle channels in else block.
-    bool hasElse = false;
+    // Skip warpspec only if an scf.if with an else block contains producer or
+    // channel-producing ops (loads/dots). Pure consumer arithmetic inside
+    // if/else (e.g., causal masking or conditional rescale) has no channels.
+    bool hasChannelElse = false;
     funcOp->walk([&](scf::IfOp ifOp) {
-      if (ifOp.elseBlock())
-        hasElse = true;
+      if (!ifOp.elseBlock())
+        return;
+      bool hasChanOp =
+          ifOp->walk([&](Operation *nested) {
+                if (isa<triton::LoadOp, triton::DescriptorLoadOp,
+                        triton::ppu_gpu::WarpGroupDotOp,
+                        triton::ppu_gpu::WarpGroupDotScaledOp>(nested))
+                  return WalkResult::interrupt();
+                return WalkResult::advance();
+              })
+              .wasInterrupted();
+      if (hasChanOp)
+        hasChannelElse = true;
     });
-    if (hasElse)
+    if (hasChannelElse)
       return;
 
     OpBuilder builder(funcOp);
