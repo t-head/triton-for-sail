@@ -80,6 +80,25 @@ void getTransitiveUsers(Value root,
           getTransitiveUsers(result, users);
         }
       }
+    } else if (auto forOp = dyn_cast<scf::ForOp>(userOp)) {
+      bool isInitArg = false;
+      for (OpOperand &operand : forOp.getInitArgsMutable()) {
+        if (operand.get() == root) {
+          unsigned initIdx =
+              operand.getOperandNumber() - forOp.getNumControlOperands();
+          getTransitiveUsers(forOp.getRegionIterArg(initIdx), users);
+          isInitArg = true;
+        }
+      }
+      if (!isInitArg) {
+        unsigned operandIndex = 0;
+        for (OpOperand &operand : userOp->getOpOperands()) {
+          if (operand.get() == root)
+            break;
+          operandIndex++;
+        }
+        users.insert({userOp, operandIndex});
+      }
     } else {
       // find operand index of root
       unsigned operandIndex = 0;
@@ -115,7 +134,12 @@ static void createChannel(Operation *producerOp, Operation *op,
         continue;
       // rule out users that are not dominated by op
       if (op->getBlock() != userOp->getBlock()) {
-        if (!dom.properlyDominates(op->getParentOp(), userOp)) {
+        Operation *domOp = op;
+        while (!dom.properlyDominates(domOp, userOp) && domOp->getParentOp() &&
+               !isa<triton::FuncOp>(domOp->getParentOp())) {
+          domOp = domOp->getParentOp();
+        }
+        if (!dom.properlyDominates(domOp, userOp)) {
           continue;
         }
       } else {

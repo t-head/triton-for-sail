@@ -109,8 +109,17 @@ void getAccumCntsPreOrder(Operation *ctrlOp,
 
 // Go through all the regions in opList and correctly add accumCnt. taskTopOps
 // will be updated if it is replaced in the process.
+static void updateChannelOps(const SmallVector<Channel *> &channels,
+                             Operation *oldOp, Operation *newOp) {
+  for (Channel *ch : channels) {
+    if (ch->op == oldOp)
+      ch->op = newOp;
+  }
+}
+
 Value updateAccumLoopCount(SmallVector<Operation *> &opList,
                            SmallVector<Operation *> &taskTopOps,
+                           const SmallVector<Channel *> &channels,
                            DenseSet<Operation *> &regionsWithChannels,
                            Value prevAccum);
 
@@ -118,10 +127,12 @@ Value updateAccumLoopCount(SmallVector<Operation *> &opList,
 // the forOp and insert accumCnt when necessary.
 scf::ForOp createNewLoopWrapper(scf::ForOp origForOp,
                                 SmallVector<Operation *> &taskTopOps,
+                                const SmallVector<Channel *> &channels,
                                 DenseSet<Operation *> &regionsWithChannels,
                                 Value prevAccum);
 
 scf::IfOp rewriteIfOp(scf::IfOp ifOp, SmallVector<Operation *> &taskTopOps,
+                      const SmallVector<Channel *> &channels,
                       DenseSet<Operation *> &regionsWithChannels,
                       Value prevAccum) {
   OpBuilderWithAsyncTaskIds ifBuilder(ifOp.getContext());
@@ -174,8 +185,8 @@ scf::IfOp rewriteIfOp(scf::IfOp ifOp, SmallVector<Operation *> &taskTopOps,
 
   // Go through region ops in the thenBlock. updateAccumLoopCount takes current
   // accumCnt value and returns the value at the end of the thenBlock.
-  Value endAccum =
-      updateAccumLoopCount(opList, taskTopOps, regionsWithChannels, prevAccum);
+  Value endAccum = updateAccumLoopCount(opList, taskTopOps, channels,
+                                        regionsWithChannels, prevAccum);
 
   SmallVector<Value> ifYieldOperands = newIfOp.thenYield().getOperands();
 
@@ -317,6 +328,7 @@ scf::IfOp rewriteIfOp(scf::IfOp ifOp, SmallVector<Operation *> &taskTopOps,
   for (auto result : ifOp.getResults()) {
     result.replaceAllUsesWith(newIfOp->getResult(resultIdx++));
   }
+  updateChannelOps(channels, ifOp.getOperation(), newIfOp.getOperation());
   ifOp.erase();
   return newIfOp;
 }
@@ -390,18 +402,19 @@ void collectRegionsWithChannels(const SmallVector<Channel *> &channels,
 // createNewLoopWrapper or rewriteIfOp.
 Value updateAccumLoopCount(SmallVector<Operation *> &opList,
                            SmallVector<Operation *> &taskTopOps,
+                           const SmallVector<Channel *> &channels,
                            DenseSet<Operation *> &regionsWithChannels,
                            Value prevAccum) {
   DenseMap<Operation *, Operation *> oldToNew;
   for (Operation *op : opList) {
     if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      auto newForOp = createNewLoopWrapper(forOp, taskTopOps,
+      auto newForOp = createNewLoopWrapper(forOp, taskTopOps, channels,
                                            regionsWithChannels, prevAccum);
       oldToNew[op] = newForOp.getOperation();
     } else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
       if (enclosingAChannel(ifOp.getOperation(), regionsWithChannels)) {
-        auto newIfOp =
-            rewriteIfOp(ifOp, taskTopOps, regionsWithChannels, prevAccum);
+        auto newIfOp = rewriteIfOp(ifOp, taskTopOps, channels,
+                                   regionsWithChannels, prevAccum);
         oldToNew[op] = newIfOp.getOperation();
 
         // Update prevAccum to be result of the new IfOp.
@@ -418,7 +431,7 @@ Value updateAccumLoopCount(SmallVector<Operation *> &opList,
           }
         });
         for (auto innerFor : innerForOps) {
-          auto newFor = createNewLoopWrapper(innerFor, taskTopOps,
+          auto newFor = createNewLoopWrapper(innerFor, taskTopOps, channels,
                                              regionsWithChannels, prevAccum);
           oldToNew[innerFor.getOperation()] = newFor.getOperation();
         }
@@ -435,6 +448,7 @@ Value updateAccumLoopCount(SmallVector<Operation *> &opList,
 
 scf::ForOp createNewLoopWrapper(scf::ForOp origForOp,
                                 SmallVector<Operation *> &taskTopOps,
+                                const SmallVector<Channel *> &channels,
                                 DenseSet<Operation *> &regionsWithChannels,
                                 Value prevAccum) {
   LLVM_DEBUG({
@@ -501,6 +515,7 @@ scf::ForOp createNewLoopWrapper(scf::ForOp origForOp,
   if (tmpIter3 != regionsWithChannels.end()) {
     *tmpIter3 = newForOp.getOperation();
   }
+  updateChannelOps(channels, origForOp.getOperation(), newForOp.getOperation());
 
   // Handle ops in loop body, only IfOps and ForOps.
   SmallVector<Operation *> opList;
@@ -510,8 +525,8 @@ scf::ForOp createNewLoopWrapper(scf::ForOp origForOp,
     if (auto tOp = dyn_cast<scf::IfOp>(&op))
       opList.push_back(&op);
   }
-  Value endAccum =
-      updateAccumLoopCount(opList, taskTopOps, regionsWithChannels, prevAccum);
+  Value endAccum = updateAccumLoopCount(opList, taskTopOps, channels,
+                                        regionsWithChannels, prevAccum);
   LLVM_DEBUG({
     LDBG("-- before replacing yieldOp ");
     newForOp.dump();
@@ -603,7 +618,7 @@ void appendAccumCntsForOps(SmallVector<Operation *> &taskTopOps,
   // Go through all the regions in opList and correctly add accumCnt. taskTopOps
   // will be updated if it is replaced in the process.
   // tmpAccumLoopCount is the current accumCnt;
-  updateAccumLoopCount(opList, taskTopOps, regionsWithChannels,
+  updateAccumLoopCount(opList, taskTopOps, channels, regionsWithChannels,
                        tmpAccumLoopCount);
 }
 

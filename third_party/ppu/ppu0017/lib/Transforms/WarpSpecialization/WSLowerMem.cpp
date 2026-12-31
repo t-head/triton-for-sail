@@ -260,9 +260,83 @@ Operation *optimizeTMALoads(OpBuilderWithAsyncTaskIds &builder,
         pipelineBuffer, pred);
   }
 
-  // Create a wait_barrier before the first consumer.
-  builder.setInsertionPoint(headConsumer);
-  builder.setAsyncTaskIdsFromOp(headConsumer);
+  // Sink wait_barrier to the first DotOpInterface consumer in the same block
+  // when all TMA loads only feed LocalAllocOp SMEM views and no intervening
+  // non-view SMEM access occurs. This lets independent ALU/softmax ops overlap
+  // with TMA transfers.
+  Operation *waitInsertPoint = headConsumer;
+  bool allLocalAlloc = !tmaLoads.empty();
+  for (auto &tmaLoad : tmaLoads) {
+    for (Operation *user : tmaLoad.getResult().getUsers()) {
+      if (!isa<ttg::LocalAllocOp>(user)) {
+        allLocalAlloc = false;
+        break;
+      }
+    }
+    if (!allLocalAlloc)
+      break;
+  }
+  SmallVector<Operation *> allocsToSink;
+  if (allLocalAlloc) {
+    auto headTasks = getAsyncTaskIds(headConsumer);
+    Operation *firstDot = nullptr;
+    bool safeToSink = true;
+    for (Operation *it = headConsumer; it != nullptr; it = it->getNextNode()) {
+      if (isa<triton::DotOpInterface>(it)) {
+        firstDot = it;
+        break;
+      }
+      if (it != headConsumer && isa<ttg::LocalLoadOp, ttg::LocalStoreOp>(it)) {
+        safeToSink = false;
+        break;
+      }
+    }
+    if (safeToSink && firstDot && getAsyncTaskIds(firstDot) == headTasks) {
+      // Ensure every LocalAllocOp user (and any memdesc view of it) can be
+      // legally sunk right before firstDot without violating def-use order.
+      Block *blk = headConsumer->getBlock();
+      for (auto &tmaLoad : tmaLoads) {
+        for (Operation *u : tmaLoad.getResult().getUsers()) {
+          if (u->getBlock() != blk || !u->isBeforeInBlock(firstDot)) {
+            safeToSink = false;
+            break;
+          }
+          allocsToSink.push_back(u);
+          for (Operation *vu : u->getUsers()) {
+            if (vu == firstDot)
+              continue;
+            if (isa<ttg::MemDescTransOp, ttg::MemDescSubsliceOp,
+                    ttg::MemDescReshapeOp>(vu) &&
+                vu->getBlock() == blk && vu->isBeforeInBlock(firstDot)) {
+              for (Operation *vvu : vu->getUsers()) {
+                if (vvu != firstDot && vvu->getBlock() == blk &&
+                    vvu->isBeforeInBlock(firstDot)) {
+                  safeToSink = false;
+                  break;
+                }
+              }
+              allocsToSink.push_back(vu);
+            } else if (vu->getBlock() == blk && vu->isBeforeInBlock(firstDot)) {
+              safeToSink = false;
+              break;
+            }
+          }
+          if (!safeToSink)
+            break;
+        }
+        if (!safeToSink)
+          break;
+      }
+      if (safeToSink)
+        waitInsertPoint = firstDot;
+      else
+        allocsToSink.clear();
+    }
+  }
+
+  // Create a wait_barrier before waitInsertPoint.
+  builder.setInsertionPoint(waitInsertPoint);
+  builder.setAsyncTaskIdsFromOp(waitInsertPoint);
   auto consBarrier =
       getBarrierForPipelineStage(builder, barrierAlloc, bufferIdxExtract);
   phase = builder.createWithAsyncTaskIds<arith::ExtSIOp>(
@@ -281,6 +355,8 @@ Operation *optimizeTMALoads(OpBuilderWithAsyncTaskIds &builder,
     tmaLoad.getResult().replaceAllUsesWith(sharedLoad.getResult());
     tmaLoad.erase();
   }
+  for (Operation *opToSink : allocsToSink)
+    opToSink->moveBefore(waitInsertPoint);
   return copy;
 }
 
@@ -318,9 +394,39 @@ void insertAsyncCopy(
         mutuallyNonDominatingChannels.insert(c);
     }
 
-    assert(mutuallyNonDominatingChannels.size() == 1 &&
-           "conditional consumers not supported");
-    auto domininatingChannel = *mutuallyNonDominatingChannels.begin();
+    Channel *domininatingChannel = nullptr;
+    if (mutuallyNonDominatingChannels.size() == 1) {
+      domininatingChannel = *mutuallyNonDominatingChannels.begin();
+    } else {
+      Operation *srcOpTmp = kv.getFirst()->getSrcOp();
+      Block *srcBlk = srcOpTmp->getBlock();
+      auto liftToSrcBlock = [&](Operation *op) -> Operation * {
+        Operation *cur = op;
+        while (cur && cur->getBlock() != srcBlk)
+          cur = cur->getParentOp();
+        return cur;
+      };
+      for (auto *c : mutuallyNonDominatingChannels) {
+        Operation *cTop = liftToSrcBlock(c->getDstOp());
+        if (!cTop)
+          continue;
+        bool domAll = true;
+        for (auto *other : mutuallyNonDominatingChannels) {
+          if (other == c)
+            continue;
+          Operation *oTop = liftToSrcBlock(other->getDstOp());
+          if (!oTop || (cTop != oTop && !dom.properlyDominates(cTop, oTop))) {
+            domAll = false;
+            break;
+          }
+        }
+        if (domAll) {
+          domininatingChannel = c;
+          break;
+        }
+      }
+      assert(domininatingChannel && "conditional consumers not supported");
+    }
     auto srcOp = kv.getFirst()->getSrcOp();
     LLVM_DEBUG({
       LDBG("insertAsyncCopy handle channel ");
