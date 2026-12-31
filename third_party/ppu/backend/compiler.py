@@ -149,6 +149,70 @@ _NVVM_FADD_DECL_RE = re.compile(
     r"^declare\s+(float|double)\s+@llvm\.nvvm\.fadd((?:\.ftz)?(?:\.sat)?)\.(f32|f64)"
     r"\([^\n]*\)(.*)$", re.MULTILINE)
 _LLVM_IMMARG_COMMENT_RE = re.compile(r"/\*\s*[a-zA-Z0-9_]+=[a-zA-Z0-9_.]+\s*\*/\s*")
+_LLVM_CLMUL_DECL_RE = re.compile(
+    r"^declare\s+[^\n]*@llvm\.clmul\.((?:v\d+)?i\d+)\([^\n]*\).*$", re.MULTILINE)
+_LLVM_CLMUL_CALL_RE = re.compile(r"@llvm\.clmul\.((?:v\d+)?i\d+)\(")
+
+
+def _emit_ppu_clmul_helper(sfx: str) -> str:
+    m = re.fullmatch(r"(?:v(\d+))?i(\d+)", sfx)
+    if not m:
+        raise RuntimeError(f"Unsupported llvm.clmul suffix: {sfx}")
+    vec_len_str, bits_str = m.groups()
+    bits = int(bits_str)
+    if vec_len_str is not None:
+        vec_len = int(vec_len_str)
+        ty = f"<{vec_len} x i{bits}>"
+        zero = "zeroinitializer"
+        one = "<" + ", ".join([f"i{bits} 1"] * vec_len) + ">"
+    else:
+        ty = f"i{bits}"
+        zero = "0"
+        one = "1"
+    if bits == 1:
+        return (f"define internal {ty} @__ppu_clmul_{sfx}({ty} %a, {ty} %b) alwaysinline {{\n"
+                f"entry:\n"
+                f"  %r = and {ty} %a, %b\n"
+                f"  ret {ty} %r\n"
+                f"}}")
+    return (f"define internal {ty} @__ppu_clmul_{sfx}({ty} %a, {ty} %b) alwaysinline {{\n"
+            f"entry:\n"
+            f"  br label %loop\n"
+            f"loop:\n"
+            f"  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]\n"
+            f"  %acc = phi {ty} [ {zero}, %entry ], [ %acc.next, %loop ]\n"
+            f"  %a.cur = phi {ty} [ %a, %entry ], [ %a.next, %loop ]\n"
+            f"  %b.cur = phi {ty} [ %b, %entry ], [ %b.next, %loop ]\n"
+            f"  %lsb = and {ty} %b.cur, {one}\n"
+            f"  %mask = sub {ty} {zero}, %lsb\n"
+            f"  %term = and {ty} %a.cur, %mask\n"
+            f"  %acc.next = xor {ty} %acc, %term\n"
+            f"  %a.next = shl {ty} %a.cur, {one}\n"
+            f"  %b.next = lshr {ty} %b.cur, {one}\n"
+            f"  %i.next = add nuw nsw i32 %i, 1\n"
+            f"  %cond = icmp ult i32 %i.next, {bits}\n"
+            f"  br i1 %cond, label %loop, label %exit\n"
+            f"exit:\n"
+            f"  ret {ty} %acc.next\n"
+            f"}}")
+
+
+def _lower_llvm_clmul_for_ppu(llir: str) -> str:
+    """Expand LLVM 21+ @llvm.clmul.* intrinsics for ppu-llc before hgbin codegen."""
+    if "@llvm.clmul." not in llir:
+        return llir
+    emitted = set()
+
+    def _replace_decl(m):
+        sfx = m.group(1)
+        if sfx in emitted:
+            return ""
+        emitted.add(sfx)
+        return _emit_ppu_clmul_helper(sfx)
+
+    llir = _LLVM_CLMUL_DECL_RE.sub(_replace_decl, llir)
+    llir = _LLVM_CLMUL_CALL_RE.sub(r"@__ppu_clmul_\1(", llir)
+    return llir
 
 
 def _downgrade_llvm_ir_for_ppu(llir: str) -> str:
@@ -543,6 +607,7 @@ class PPUBackend(BaseBackend):
         return ret
 
     def make_hgbin(self, src, metadata, opt, capability):
+        src = _lower_llvm_clmul_for_ppu(src)
         with tempfile.NamedTemporaryFile(delete=False, mode="w", suffix=".tix") as fsrc:
             fsrc.write(src)
             fsrc.flush()

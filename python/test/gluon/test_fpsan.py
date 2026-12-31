@@ -4158,8 +4158,9 @@ def _probability_roundtrip(X, Out, OrdinaryExp, DST: gl.constexpr, TAGGED: gl.co
 @pytest.mark.parametrize("dst, tag", [(gl.float8e5, 0x71b39a53), (gl.float8e4nv, 0x5b7a9d23)])
 def test_fpsan_probability_roundtrip(device, fresh_knobs, dst, tag):
     _require_cuda_backend(device)
-    if dst == gl.float8e4nv and is_cuda() and torch.cuda.get_device_capability()[0] < 9:
-        pytest.skip("E4M3 requires SM90 or newer")
+    if dst == gl.float8e4nv and ((is_cuda() and torch.cuda.get_device_capability()[0] < 9)
+                                 or (is_ppu() and torch.cuda.get_device_capability() < (8, 9))):
+        pytest.skip("E4M3 requires SM90 (or PPU 8.9) or newer")
     fresh_knobs.compilation.instrumentation_mode = "fpsan"
     scores = np.arange(-128, 128, dtype=np.int32)
     bits = _unmix_payload_to_float_bits(scores.astype(np.uint64), "f32")

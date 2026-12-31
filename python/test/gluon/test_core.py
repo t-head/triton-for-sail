@@ -92,6 +92,7 @@ HOPPER_TARGET = GPUTarget("cuda", 90, 32)
 BLACKWELL_TARGET = GPUTarget("cuda", 100, 32)
 
 
+@pytest.mark.skipif(is_ppu(), reason="CUDA-only hopper bulk copy codegen test")
 @pytest.mark.parametrize("target,mode", [(HOPPER_TARGET, "scalar"), (HOPPER_TARGET, "broadcast"),
                                          (BLACKWELL_TARGET, "per_range")])
 def test_bulk_prefetch_codegen(target, mode):
@@ -116,6 +117,7 @@ def test_bulk_prefetch_codegen(target, mode):
         assert not re.search(r"\bbar(?:rier)?\.sync\b", ptx)
 
 
+@pytest.mark.skipif(is_ppu(), reason="CUDA-only hopper bulk copy codegen test")
 def test_bulk_prefetch_noinline_consan():
 
     @gluon.jit(noinline=True)
@@ -157,6 +159,7 @@ def _bulk_codegen_kernel(src, out, pred):
     hopper.mbarrier.invalidate(bar)
 
 
+@pytest.mark.skipif(is_ppu(), reason="CUDA-only hopper bulk copy codegen test")
 @pytest.mark.parametrize("capability", [90, 100, 103])
 def test_bulk_async_load_codegen(capability):
     source = gluon.GluonASTSource(_bulk_codegen_kernel, {"src": "*i32", "out": "*i32", "pred": "i1"}, {})
@@ -167,6 +170,7 @@ def test_bulk_async_load_codegen(capability):
     assert "mbarrier.try_wait.parity" in ptx
 
 
+@pytest.mark.skipif(is_ppu(), reason="CUDA-only hopper bulk copy codegen test")
 @pytest.mark.parametrize("capability,ptx_version,message", [
     (80, 86, "compute capability 9.0"),
     (90, 85, "PTX 8.6"),
@@ -191,6 +195,7 @@ def test_bulk_async_load_requires_compile_time_count():
         triton.compile(source, target=GPUTarget("cuda", 90, 32))
 
 
+@pytest.mark.skipif(is_ppu(), reason="CUDA-only hopper bulk copy codegen test")
 @pytest.mark.parametrize("cga,multicast", [([[1]], False), ([[0]], True), ([[1], [0]], True), ([[0], [1]], False)])
 @pytest.mark.parametrize("num_elements", [128, 256])
 @pytest.mark.parametrize("pred", [False, True])
@@ -231,6 +236,7 @@ def _bulk_store_codegen_kernel(src, out, pred):
     hopper.bulk.store_wait(0, read_only=False, deps=[smem])
 
 
+@pytest.mark.skipif(is_ppu(), reason="CUDA-only hopper bulk copy codegen test")
 @pytest.mark.parametrize("capability,ptx_version", [(90, 80), (90, 86), (100, 86), (103, 88)])
 def test_bulk_async_store_codegen(capability, ptx_version):
     source = gluon.GluonASTSource(_bulk_store_codegen_kernel, {"src": "*i32", "out": "*i32", "pred": "i1"}, {})
@@ -272,6 +278,7 @@ def test_bulk_async_store_partial_cluster_rejected(cga):
         triton.compile(source, target=GPUTarget("cuda", 90, 32), options={"num_ctas": 2**len(cga)})
 
 
+@pytest.mark.skipif(is_ppu(), reason="CUDA-only hopper bulk copy codegen test")
 @pytest.mark.parametrize("capability,ptx_version,message", [(80, 80, "compute capability 9.0"), (90, 78, "PTX 8.0")])
 def test_bulk_async_store_unsupported_target(capability, ptx_version, message, capfd):
     source = gluon.GluonASTSource(_bulk_store_codegen_kernel, {"src": "*i32", "out": "*i32", "pred": "i1"}, {})

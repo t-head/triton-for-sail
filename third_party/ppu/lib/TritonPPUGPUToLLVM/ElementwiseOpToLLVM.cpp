@@ -726,8 +726,12 @@ struct ClampFOpConversion
       : ElementwiseOpConversionBase(typeConverter, axisAnalysisPass, benefit),
         computeCapability(computeCapability) {}
 
-  bool isClipPattern(ClampFOp op) const {
-    bool xorsignAbsAvailable = (computeCapability >= 90);
+  bool isClipPattern(ClampFOp op, Type elemTy) const {
+    if (computeCapability < 90 ||
+        !(elemTy.isF32() || elemTy.isF16() || elemTy.isBF16())) {
+      return false;
+    }
+    bool xorsignAbsAvailable = true;
     // Pattern matching the sequence of clamp(x, -limit, limit) to generate
     // more efficient TIX code. NOTE: This pattern matching is not general
     // enough, but it is sufficient. We detect only two cases here:
@@ -805,7 +809,7 @@ struct ClampFOpConversion
                                    ConversionPatternRewriter &rewriter,
                                    Type elemTy, MultipleOperandsRange operands,
                                    Location loc) const {
-    if (isClipPattern(op)) {
+    if (isClipPattern(op, elemTy)) {
       return emitOptimization(op, rewriter, elemTy, operands, loc);
     }
     return {};
