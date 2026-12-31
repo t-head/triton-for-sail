@@ -35,7 +35,7 @@ jobs:
         id: ppu-test
         uses: t-head/ci-infra/cluster-run@main
         with:
-          image: download.t-head.cn/docker_release/pytorch:sdk2.2.0-2.13.0-ubuntu24.04-hggcrt3-py312-20261005
+          image: download.t-head.cn/docker_release/pytorch:2.14.1-ubuntu24.04-hggcrt3-py312-sdk2.2.2
           nnodes: 0
           nproc_per_node: 1
           node_selector: "board-type=${{ matrix.runner }}"
@@ -133,7 +133,7 @@ jobs:
             --xml "$NAS_RESULT_DIR/test_result.xml" \
             --env-info "$NAS_RESULT_DIR/env_info.json" \
             --title "Triton PPU Test Results (${{ matrix.runner }})" \
-            --docker-image "download.t-head.cn/docker_release/pytorch:sdk2.2.0-2.13.0-ubuntu24.04-hggcrt3-py312-20261005" \
+            --docker-image "download.t-head.cn/docker_release/pytorch:2.14.1-ubuntu24.04-hggcrt3-py312-sdk2.2.2" \
             --run-number "${{ github.run_number }}" \
             --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
             --job-status "${{ steps.ppu-test.outputs.job_status }}" \
