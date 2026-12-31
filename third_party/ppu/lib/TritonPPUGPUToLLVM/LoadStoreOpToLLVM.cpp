@@ -960,8 +960,7 @@ struct AtomicCASOpConversion
   matchAndRewrite(triton::AtomicCASOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
-    insertAtomicOrderingBarriers(op, op.getSem(),
-                                 !atomicResultHasOrderingBarrier(op), rewriter,
+    insertAtomicOrderingBarriers(op, op.getSem(), op.getScope(), rewriter,
                                  targetInfo);
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     Value llPtr = adaptor.getPtr();
@@ -1008,8 +1007,8 @@ struct AtomicCASOpConversion
       resultVals[i] = tixBuilderAtomicCAS.launch(rewriter, loc, valueElemTy);
     }
 
-    finalizeAtomicResults(op, rewriter, resultVals, valueElemTy, b, threadPred,
-                          targetInfo, getTypeConverter());
+    finalizeAtomicResults(op, rewriter, resultVals, threadPred, targetInfo,
+                          getTypeConverter());
     return success();
   }
 };
@@ -1083,8 +1082,7 @@ public:
   matchAndRewrite(triton::AtomicRMWOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
-    insertAtomicOrderingBarriers(op, op.getSem(),
-                                 !atomicResultHasOrderingBarrier(op), rewriter,
+    insertAtomicOrderingBarriers(op, op.getSem(), op.getScope(), rewriter,
                                  targetInfo);
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     MLIRContext *ctx = rewriter.getContext();
@@ -1182,8 +1180,8 @@ public:
             ScopeMap[op.getScope()]);
 
         resultVals[i] = loadAcquireOp;
-        finalizeAtomicResults(op, rewriter, resultVals, valueElemTy, b, pred,
-                              targetInfo, getTypeConverter());
+        finalizeAtomicResults(op, rewriter, resultVals, pred, targetInfo,
+                              getTypeConverter());
         return success();
       }
 
@@ -1342,8 +1340,8 @@ public:
         resultPred = pred;
       }
     }
-    finalizeAtomicResults(op, rewriter, resultVals, valueElemTy, b, resultPred,
-                          targetInfo, getTypeConverter());
+    finalizeAtomicResults(op, rewriter, resultVals, resultPred, targetInfo,
+                          getTypeConverter());
     return success();
   }
 };
@@ -1533,7 +1531,7 @@ static LinearLayout
 getMsgToUnpackedOffsetLayout(const LinearLayout &packedLayout,
                              ttg::MemDescType ty) {
   auto isFp4Padded =
-      cast<NVMMASharedEncodingAttr>(ty.getEncoding()).getFp4Padded();
+      cast<NVMMASharedEncodingAttr>(ty.getEncoding()).isPaddedFp4();
   if (!isFp4Padded) {
     return packedLayout;
   }
@@ -1850,7 +1848,7 @@ static LogicalResult iterateGatherScatterIndices(
   auto enc = dyn_cast<NVMMASharedEncodingAttr>(smemType.getEncoding());
   if (!enc)
     return op->emitError("requires dst encoding NVMMASharedEncodingAttr");
-  if (enc.getFp4Padded())
+  if (enc.isPaddedFp4())
     yOffsetValue = b.mul(yOffsetValue, b.i32_val(2));
   Type llvmElemTy = typeConverter.convertType(smemType.getElementType());
   auto smemObj = LLVM::getSharedMemoryObjectFromStruct(loc, smemObjValue,

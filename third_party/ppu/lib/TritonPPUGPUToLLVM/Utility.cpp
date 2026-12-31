@@ -87,10 +87,25 @@ Value shuffleXor(Location loc, RewriterBase &rewriter, Value val, int i) {
                        b.i32_val(0x1f));
 }
 
-Value shuffleUp(Location loc, RewriterBase &rewriter, Value val, int i) {
+std::pair<Value, Value> shuffleUp(Location loc, RewriterBase &rewriter,
+                                  Value val, int delta) {
   auto b = TritonLLVMOpBuilder(loc, rewriter);
-  return shuffleCommon(loc, rewriter, val, b.i32_val(i), NVVM::ShflKind::up,
-                       b.i32_val(0x0));
+  auto [laneId, _] = getLaneAndWarpId(rewriter, loc);
+  Value sourceInBounds = b.icmp_sge(laneId, b.i32_val(delta));
+  Value res = shuffleCommon(loc, rewriter, val, b.i32_val(delta),
+                            NVVM::ShflKind::up, b.i32_val(0x0));
+  return {res, sourceInBounds};
+}
+
+std::pair<Value, Value> shuffleDown(Location loc, RewriterBase &rewriter,
+                                    Value val, int delta) {
+  auto b = TritonLLVMOpBuilder(loc, rewriter);
+  auto [laneId, _] = getLaneAndWarpId(rewriter, loc);
+  Value sourceInBounds =
+      b.icmp_ult(b.add(laneId, b.i32_val(delta)), b.i32_val(32));
+  Value res = shuffleCommon(loc, rewriter, val, b.i32_val(delta),
+                            NVVM::ShflKind::down, b.i32_val(0x1f));
+  return {res, sourceInBounds};
 }
 
 Value shuffleIdx(Location loc, RewriterBase &rewriter, Value val, int i) {

@@ -30,6 +30,9 @@ def PPUWS_Dialect : Dialect {
   let name = "ppuws";
   let cppNamespace = "::mlir::triton::ppuws";
 
+  // Preserve the existing attr-dict syntax for inherent attributes.
+  let useStrictPropertiesInAssemblyFormat = 0;
+
   let description = [{
     PPU Warp Specialization Dialect.
   }];

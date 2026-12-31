@@ -171,7 +171,7 @@ LogicalResult createTMADesc(Value tmaPtr, MakeTensorDescOp op,
   auto encoding = op.getType().getSharedLayout();
   auto mmaEncoding =
       llvm::dyn_cast_or_null<gpu::NVMMASharedEncodingAttr>(encoding);
-  bool fp4Padded = mmaEncoding && mmaEncoding.getFp4Padded();
+  bool fp4Padded = mmaEncoding && mmaEncoding.isPaddedFp4();
 
   auto shapePerCTA = gpu::getShapePerCTA(encoding, op.getType().getShape());
   // MakeTensorDescOp creates tiled descriptors (not im2col)

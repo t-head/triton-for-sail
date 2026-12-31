@@ -189,6 +189,7 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
   // Attempt to elide captures of trivial computations by hoisting them into the
   // header or rematerializing them into each partition.
   elideTrivialCaptures(func, wsOps);
+  bool direct = canDirectDispatch(wsOps);
 
   MLIRContext *ctx = func.getContext();
   TritonLLVMIRRewriter b(func.getLoc(), ctx);
@@ -254,7 +255,7 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
   };
 
   return lowerWarpSpecializeCommon(
-      func, wsOps, entry, header, switchLoop, wid, ctx, defaultNumWarps,
+      func, wsOps, direct, switchLoop, wid, defaultNumWarps,
       totalNumWarpsAttr.getInt(), targetInfo, callbacks, kSwitchLoopBarrierIdx);
 }
 

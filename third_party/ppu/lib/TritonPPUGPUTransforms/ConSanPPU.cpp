@@ -92,17 +92,16 @@ public:
     return std::nullopt;
   }
 
-  std::optional<WaitOpInfo>
-  getWaitOpInfo(Operation *op, const tti::AuxDataMap &) const override {
+  SmallVector<WaitOpInfo> getWaitOpInfo(Operation *op) const override {
     if (auto tmaStoreWaitOp = dyn_cast<ttpg::TMAStoreWaitOp>(op))
-      return WaitOpInfo{tti::CommitKind::TmaStore,
-                        static_cast<int>(tmaStoreWaitOp.getPendings()),
-                        /*transferWrites=*/false, /*transferReads=*/true};
+      return {WaitOpInfo{tti::CommitKind::TmaStore,
+                         static_cast<int>(tmaStoreWaitOp.getPendings()),
+                         /*transferWrites=*/false, /*transferReads=*/true}};
     if (auto wgmmaWaitOp = dyn_cast<ttpg::WarpGroupDotWaitOp>(op))
-      return WaitOpInfo{tti::CommitKind::Wgmma,
-                        static_cast<int>(wgmmaWaitOp.getPendings()),
-                        /*transferWrites=*/false, /*transferReads=*/true};
-    return std::nullopt;
+      return {WaitOpInfo{tti::CommitKind::Wgmma,
+                         static_cast<int>(wgmmaWaitOp.getPendings()),
+                         /*transferWrites=*/false, /*transferReads=*/true}};
+    return {};
   }
 
   SmallVector<Operation *>
@@ -203,8 +202,7 @@ public:
     return info;
   }
 
-  SmallVector<CommitKindDesc>
-  getOutstandingReadCommitKinds(const tti::AuxDataMap &) const override {
+  SmallVector<CommitKindDesc> getOutstandingReadCommitKinds() const override {
     return {{tti::CommitKind::Wgmma, "warpgroup_mma operand read"},
             {tti::CommitKind::TmaStore, "async_copy_shared_to_global"}};
   }
