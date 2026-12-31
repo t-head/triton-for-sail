@@ -195,7 +195,6 @@ LogicalResult lowerPPULdMatrix(
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   auto smemBase = smemObj.getBase();
   auto *ctx = tensorTy.getContext();
-  auto regL = toLinearLayout(tensorTy.getShape(), tensorTy.getEncoding());
   auto memL = toLinearLayout(memDescType.getShape(), memDescType.getEncoding());
   auto cvt = minimalCvtLayout(memDescType, tensorTy);
 
@@ -227,10 +226,6 @@ LogicalResult lowerPPULdMatrix(
     return failure();
 
   auto srcVals = SmallVector<Value>{};
-
-  // Remove broadcasting on the register dimension
-  auto removeBroadcast = actionRemoveBroadcastedRegs(cvt);
-  cvt = removeBroadcast.apply(cvt);
 
   std::optional<ColumnAction> maybePermutation;
   LinearLayout tile;
@@ -421,13 +416,9 @@ LogicalResult lowerPPULdMatrix(
     }
   }
   srcVals = permStrides.inverse().apply(srcVals);
+  if (maybePermutation)
+    srcVals = maybePermutation->inverse().apply(srcVals);
 
-  // Undo the permutation and the removeBroadcast
-  if (maybePermutation.has_value()) {
-    auto invPerm = maybePermutation.value().inverse();
-    srcVals = invPerm.apply(srcVals);
-  }
-  srcVals = broadcastAs(srcVals, regL);
   auto structTy = LLVM::LLVMStructType::getLiteral(
       ctx, SmallVector<Type>(srcVals.size(), llvmElemTy));
   src = packLLElements(loc, typeConverter, srcVals, rewriter, structTy);
