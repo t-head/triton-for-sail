@@ -512,9 +512,10 @@ class CompiledKernel:
         try:
             device = active_driver.get_current_device()
             launcher = active_driver.launcher_cls(self.src, self.metadata)
+            shared = getattr(launcher, "shared", self.metadata.shared)
             max_shared = active_driver.utils.get_device_properties(device)["max_shared_mem"]
-            if self.metadata.shared > max_shared:
-                raise_(OutOfResources(self.metadata.shared, max_shared, "shared memory"))
+            if shared > max_shared:
+                raise_(OutOfResources(shared, max_shared, "shared memory"))
             if hasattr(self.metadata, "tmem_size") and self.metadata.tmem_size is not None:
                 # Use blackwell max tmem size for now, this should be moved in device properties
                 max_tmem_size = 512  # tmem size in number of columns
@@ -529,8 +530,8 @@ class CompiledKernel:
             load_device = active_driver.get_current_device()
             if load_device != device:
                 max_shared = active_driver.utils.get_device_properties(load_device)["max_shared_mem"]
-                if self.metadata.shared > max_shared:
-                    raise_(OutOfResources(self.metadata.shared, max_shared, "shared memory"))
+                if shared > max_shared:
+                    raise_(OutOfResources(shared, max_shared, "shared memory"))
 
             def unload_module(module):
                 current_device = active_driver.get_current_device()
@@ -544,7 +545,7 @@ class CompiledKernel:
 
             self._unload_module = unload_module
             self.module, self.function, self.n_regs, self.n_spills, self.n_max_threads = active_driver.utils.load_binary(
-                self.name, self.kernel, self.metadata.shared, load_device)
+                self.name, self.kernel, shared, load_device)
             self._module_pid = os.getpid()
             warp_size = self.metadata.warp_size
             if self.metadata.num_warps * warp_size > self.n_max_threads:

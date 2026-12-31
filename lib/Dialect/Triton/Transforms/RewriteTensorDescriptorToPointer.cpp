@@ -218,6 +218,13 @@ Value generateOther(OpBuilder &builder, Location loc, Type scalarTy,
                     ArrayRef<int64_t> blockShape,
                     Value paddingOption = nullptr) {
   auto blockTy = RankedTensorType::get(blockShape, scalarTy);
+  if (isa<PackedFloat4E2M1Type, Float8E8M0FNUType>(scalarTy)) {
+    // Descriptor zero padding fills the encoded bytes with zero bits.
+    auto bitsTy = blockTy.clone(builder.getI8Type());
+    auto zero =
+        arith::ConstantOp::create(builder, loc, builder.getZeroAttr(bitsTy));
+    return BitcastOp::create(builder, loc, blockTy, zero);
+  }
   if (paddingOption && mlir::isa<FloatType>(scalarTy)) {
     auto floatTy = mlir::cast<FloatType>(scalarTy);
     auto nan = llvm::APFloat::getNaN(floatTy.getFloatSemantics());
@@ -292,6 +299,14 @@ SmallVector<mlir::Value> castToI64(OpBuilder &builder,
   });
 }
 
+SmallVector<mlir::Value> castUnsignedToI64(OpBuilder &builder,
+                                           mlir::ValueRange values) {
+  auto i64Type = builder.getI64Type();
+  return llvm::map_to_vector(values, [&](mlir::Value v) {
+    return builder.createOrFold<arith::ExtUIOp>(v.getLoc(), i64Type, v);
+  });
+}
+
 struct RewriteMakeTensorDesc : OpConversionPattern<triton::MakeTensorDescOp> {
   using OpConversionPattern<triton::MakeTensorDescOp>::OpConversionPattern;
 
@@ -301,7 +316,7 @@ struct RewriteMakeTensorDesc : OpConversionPattern<triton::MakeTensorDescOp> {
     SmallVector<mlir::Value> ptrShapeStridesPaddingOption;
     llvm::append_values(ptrShapeStridesPaddingOption, adaptor.getBase());
     llvm::append_range(ptrShapeStridesPaddingOption,
-                       castToI64(rewriter, adaptor.getShape()));
+                       castUnsignedToI64(rewriter, adaptor.getShape()));
     llvm::append_range(ptrShapeStridesPaddingOption, adaptor.getStrides());
     auto paddingOption = mlir::arith::ConstantOp::create(
         rewriter, op.getLoc(), rewriter.getI1Type(),
