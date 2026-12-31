@@ -210,6 +210,78 @@ public:
 
 } // anonymous namespace
 
+// Push #ttg.linear scale layouts from WarpGroupDotScaledOp backward into
+// triton::LoadOp before RemoveLayoutConversions runs, eliminating SMEM
+// convert_layout round-trips (tsm.st + 3x s.blksyn.defer + tsm.ld) per K-step.
+static void directLoadDotScaledScales(ModuleOp m) {
+  SmallVector<gpu::ConvertLayoutOp> candidates;
+  m.walk([&](gpu::ConvertLayoutOp cvt) {
+    auto dstTy = dyn_cast<RankedTensorType>(cvt.getType());
+    if (!dstTy || dstTy.getRank() != 2 ||
+        dstTy.getElementType().getIntOrFloatBitWidth() != 8)
+      return;
+    auto linEnc = dyn_cast<gpu::LinearEncodingAttr>(dstTy.getEncoding());
+    if (!linEnc)
+      return;
+    auto loadOp =
+        dyn_cast_or_null<triton::LoadOp>(cvt.getSrc().getDefiningOp());
+    if (!loadOp || !loadOp->hasOneUse())
+      return;
+    // Only apply when feeding WarpGroupDotScaledOp scale operands (a_scale /
+    // b_scale).
+    if (cvt.use_empty())
+      return;
+    bool allScaleUses = true;
+    for (OpOperand &use : cvt->getUses()) {
+      auto dot = dyn_cast<WarpGroupDotScaledOp>(use.getOwner());
+      if (!dot ||
+          (use.get() != dot.getAScale() && use.get() != dot.getBScale())) {
+        allScaleUses = false;
+        break;
+      }
+    }
+    if (!allScaleUses)
+      return;
+    // Verify innermost register bases are contiguous along dim 1 (>= 4 bytes
+    // per vector load, matching 32-bit vmem.ld.b32 for UE8M0 K=128 scales).
+    const auto &ll = linEnc.getLinearLayout();
+    auto kReg = StringAttr::get(m.getContext(), "register");
+    auto regBases = ll.getBases().lookup(kReg);
+    if (regBases.size() < 2)
+      return;
+    if (regBases[0] != std::vector<int32_t>{0, 1} ||
+        regBases[1] != std::vector<int32_t>{0, 2})
+      return;
+    candidates.push_back(cvt);
+  });
+
+  for (gpu::ConvertLayoutOp cvt : candidates) {
+    auto loadOp = cast<triton::LoadOp>(cvt.getSrc().getDefiningOp());
+    OpBuilder b(loadOp);
+    auto targetEnc = cast<RankedTensorType>(cvt.getType()).getEncoding();
+    auto convVal = [&](Value v) -> Value {
+      if (!v)
+        return v;
+      auto ty = dyn_cast<RankedTensorType>(v.getType());
+      if (!ty || ty.getEncoding() == targetEnc)
+        return v;
+      auto c = gpu::ConvertLayoutOp::create(b, loadOp.getLoc(),
+                                            ty.cloneWithEncoding(targetEnc), v);
+      if (auto attr = loadOp->getAttr("async_task_id"))
+        c->setAttr("async_task_id", attr);
+      return c.getResult();
+    };
+    loadOp.getPtrMutable().assign(convVal(loadOp.getPtr()));
+    if (loadOp.getMask())
+      loadOp.getMaskMutable().assign(convVal(loadOp.getMask()));
+    if (loadOp.getOther())
+      loadOp.getOtherMutable().assign(convVal(loadOp.getOther()));
+    loadOp.getResult().setType(cvt.getType());
+    cvt.replaceAllUsesWith(loadOp.getResult());
+    cvt.erase();
+  }
+}
+
 class TritonPPUGPUTMALoweringPass
     : public ::mlir::impl::TritonPPUGPUTMALoweringPassBase<
           TritonPPUGPUTMALoweringPass> {
@@ -224,6 +296,7 @@ public:
         context);
     if (applyPatternsGreedily(m, std::move(patterns)).failed())
       signalPassFailure();
+    directLoadDotScaledScales(m);
   }
 };
 
