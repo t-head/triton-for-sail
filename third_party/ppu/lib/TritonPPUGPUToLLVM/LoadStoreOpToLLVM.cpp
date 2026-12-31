@@ -1498,13 +1498,24 @@ struct AsyncCopyGlobalToLocalOpConversion
       return emitError(loc,
                        "cp.async does not support non-trivial block dimension");
     }
-    auto affineOffset = smemObj.getShmemOffset(loc, rewriter, dstTy);
-    auto maskSpanAffineOffset = SharedMemoryObject::getMaskSpanOffsets(dstTy);
-    auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
-    lowerLdSt(loc, ctx, cvt, vals, resElemTy, smemObj.getBase(),
-              /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
-              /*affineBlockOffset=*/Value(), /*maskSpanAffineBlock=*/0, laneId,
-              warpId, rewriter, targetInfo, maxVec, emitCpAsync);
+    if (isa<ttg::PPUAIUSharedEncodingAttr>(dstTy.getEncoding())) {
+      auto [vec, ptrs] = LLVM::PPU::getAIUSwizzledSharedPtrs(
+          loc, targetInfo, srcTy, dstTy, smemObj, rewriter, maxVec);
+      if (vec * resElemTy.getIntOrFloatBitWidth() < 32)
+        return emitError(loc, "cp.async requires at least 4 contiguous bytes "
+                              "in AIU shared memory");
+      for (auto [i, ptr] : llvm::enumerate(ptrs))
+        emitCpAsync(rewriter, loc, vals, ptr, i * vec, vec_ty(resElemTy, vec),
+                    Value());
+    } else {
+      auto affineOffset = smemObj.getShmemOffset(loc, rewriter, dstTy);
+      auto maskSpanAffineOffset = SharedMemoryObject::getMaskSpanOffsets(dstTy);
+      auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
+      lowerLdSt(loc, ctx, cvt, vals, resElemTy, smemObj.getBase(),
+                /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
+                /*affineBlockOffset=*/Value(), /*maskSpanAffineBlock=*/0,
+                laneId, warpId, rewriter, targetInfo, maxVec, emitCpAsync);
+    }
 
     // Drop the result token.
     Value zero = LLVM::ConstantOp::create(rewriter, op.getLoc(),
