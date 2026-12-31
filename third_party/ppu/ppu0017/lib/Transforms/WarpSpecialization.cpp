@@ -70,10 +70,23 @@ public:
       return;
 
     for (scf::ForOp loop : loops) {
-      bool hasRegularLoad =
-          loop->walk([&](triton::LoadOp) { return WalkResult::interrupt(); })
+      bool hasDescriptorLoad = loop->walk([&](triton::DescriptorLoadOp) {
+                                     return WalkResult::interrupt();
+                                   })
+                                   .wasInterrupted();
+      if (!hasDescriptorLoad)
+        return;
+      // Allow scalar triton::LoadOp inside warp-specialized loops (e.g., page
+      // table or indirect index loads feeding TMA descriptor coordinates); keep
+      // tensor regular loads on the regular software pipeliner.
+      bool hasTensorRegularLoad =
+          loop->walk([&](triton::LoadOp loadOp) {
+                if (isa<RankedTensorType>(loadOp.getType()))
+                  return WalkResult::interrupt();
+                return WalkResult::advance();
+              })
               .wasInterrupted();
-      if (hasRegularLoad)
+      if (hasTensorRegularLoad)
         return;
     }
 

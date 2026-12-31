@@ -96,10 +96,11 @@ void doTaskPartition(triton::FuncOp &funcOp, unsigned numWarpGroups) {
     Value opB = dotOp ? Value(dotOp.getB()) : Value(dotScaledOp.getB());
     (void)getBackwardSlice(opA, &backwardSlice, opt);
     (void)getBackwardSlice(opB, &backwardSlice, opt);
+    // PPU0017 warp specialization only supports TMA (DescriptorLoadOp)
+    // producer commits; keep non-TMA LoadOps (e.g., masked Q or metadata loads)
+    // on the consumer side so hybrid TMA+Load kernels warp-specialize cleanly.
     for (auto depOp : backwardSlice) {
       if (isa<tt::DescriptorLoadOp>(depOp)) {
-        producerOps.insert(depOp);
-      } else if (isa<tt::LoadOp>(depOp) && isExpensiveLoadOrStore(depOp)) {
         producerOps.insert(depOp);
       }
     }
