@@ -291,7 +291,7 @@ bool CTAPlanner::processReduce(triton::FuncOp &funcOp) {
     auto rank = srcShape.size();
     auto order = ttg::getOrder(srcTy);
     auto sizePerThread = ttg::getContigPerThread(srcTy);
-    auto CTAOrder = ttg::getCTAOrder(srcLayout);
+    auto CTAOrder = ttg::getCGALayout(srcLayout).getCTAOrder();
 
     llvm::SmallVector<unsigned> CTAsPerCGA(rank, 0);
     unsigned remainingCTAs = numCTAs;

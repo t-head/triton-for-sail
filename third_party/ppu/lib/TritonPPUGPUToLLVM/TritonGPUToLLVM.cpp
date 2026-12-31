@@ -272,7 +272,8 @@ struct ConvertTritonGPUToLLVMPPU
                  targetInfo));
     ModuleMembarAnalysis membarPass(
         allocation, [](Operation *before, Operation *after, bool beforeIsRead,
-                       bool afterIsRead, Allocation *allocation) {
+                       bool afterIsRead, Allocation *allocation,
+                       const AllocationSlice &, const AllocationSlice &) {
           return canSkipBarSync(before, after, beforeIsRead, afterIsRead,
                                 allocation);
         });

@@ -43,6 +43,22 @@ using namespace mlir::triton;
 using namespace mlir::triton::gpu;
 using mlir::LLVM::PPU::lowerLdStMatrix;
 
+// PPU still lowers cross-CTA conversions through distributed shared memory.
+static bool shouldUseDistSmem(Attribute srcLayout, Attribute dstLayout) {
+  assert(getNumCTAs(srcLayout) == getNumCTAs(dstLayout));
+  if (getNumCTAs(srcLayout) == 1)
+    return false;
+
+  auto slicesAcrossCTAs = [](Attribute layout) {
+    auto slice = dyn_cast<SliceEncodingAttr>(layout);
+    return slice && getCTAsPerCGA(slice.getParent())[slice.getDim()] != 1;
+  };
+  if (slicesAcrossCTAs(srcLayout))
+    llvm::report_fatal_error("PPU cannot convert a source sliced across CTAs");
+  return slicesAcrossCTAs(dstLayout) ||
+         getCGALayout(srcLayout) != getCGALayout(dstLayout);
+}
+
 constexpr int kPtrBitWidth = 64;
 struct ConvertLayoutOpSwizzlingConversion
     : public ConvertOpToLLVMPattern<triton::gpu::ConvertLayoutOp> {
@@ -371,7 +387,7 @@ private:
     auto dstLayout = dstTy.getEncoding();
     auto srcShapePerCTA = getShapePerCTA(srcTy);
     auto srcCTAsPerCGA = triton::gpu::getCTAsPerCGA(srcLayout);
-    auto srcCTAOrder = triton::gpu::getCTAOrder(srcLayout);
+    auto srcCTAOrder = triton::gpu::getCGALayout(srcLayout).getCTAOrder();
     unsigned rank = srcShapePerCTA.size();
 
     auto llvmElemTy = typeConverter->convertType(dstTy.getElementType());
