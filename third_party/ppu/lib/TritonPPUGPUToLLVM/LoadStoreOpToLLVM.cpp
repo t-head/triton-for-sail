@@ -725,9 +725,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
         loc, adaptor.getResult(), llvmElemTy, rewriter);
     // Possible origins need a separate proof: addition need not preserve
     // swizzle.
-    auto [offsetMask, blockMask] =
-        LLVM::SharedMemoryObject::getMaskSpanOffsetsAndBlocks(tensorType);
-    if (offsetMask != 0 || blockMask != 0) {
+    auto masks = ttg::getSharedSubviewMasks(tensorType);
+    if (masks.offset != 0 || masks.block != 0) {
       auto offsets = dstMemObj.getOffsets();
       auto inRootOffsets =
           ttg::dropPipeliningDim(ArrayRef(offsets), tensorType.getEncoding());
@@ -1502,7 +1501,7 @@ struct AsyncCopyGlobalToLocalOpConversion
                        "cp.async does not support non-trivial block dimension");
     }
     auto affineOffset = smemObj.getShmemOffset(loc, rewriter, dstTy);
-    auto maskSpanAffineOffset = SharedMemoryObject::getMaskSpanOffsets(dstTy);
+    auto maskSpanAffineOffset = ttg::getSharedSubviewMasks(dstTy).offset;
     auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
     lowerLdSt(loc, ctx, cvt, vals, resElemTy, smemObj.getBase(),
               /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
@@ -1862,8 +1861,7 @@ static LogicalResult iterateGatherScatterIndices(
   Type llvmElemTy = typeConverter.convertType(smemType.getElementType());
   auto smemObj = LLVM::getSharedMemoryObjectFromStruct(loc, smemObjValue,
                                                        llvmElemTy, rewriter);
-  bool crossCTA =
-      LLVM::SharedMemoryObject::getMaskSpanOffsetsAndBlocks(smemType).second;
+  bool crossCTA = ttg::getSharedSubviewMasks(smemType).block != 0;
 
   unsigned threadsPerWarp = xCoordsLayout.getInDimSize(kLane);
 

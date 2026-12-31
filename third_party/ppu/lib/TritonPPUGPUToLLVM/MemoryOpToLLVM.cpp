@@ -137,7 +137,8 @@ LogicalResult lowerLdStMatrix(
   cvt = maybeSublayout.value();
   auto smemBase = smemObj.getBase();
   auto affineOffset = smemObj.getShmemOffset(loc, rewriter, memDescType);
-  auto maskSpanAffineOffset = smemObj.getMaskSpanOffsets(memDescType);
+  auto maskSpanAffineOffset =
+      triton::gpu::getSharedSubviewMasks(memDescType).offset;
   auto llvmElemTy = typeConverter->convertType(memDescType.getElementType());
   for (bool transpose : {false, true}) {
     auto result = LLVM::PPU::lowerLdStMatrix(
@@ -583,7 +584,8 @@ lowerPPUBulkMatrix(Location loc, RankedTensorType tensorTy,
   unsigned step = 4 * elementsPerWord;
   if (addresses.getInDimSize(lane) != 32 || addresses.getInDimSize(reg) % step)
     return failure();
-  uint64_t affineMask = smemObj.getMaskSpanOffsets(memDescType) * elemBytes;
+  uint64_t affineMask =
+      triton::gpu::getSharedSubviewMasks(memDescType).offset * elemBytes;
   auto planned = planPPUSharedBulkRead(
       addresses, elemBytes, affineMask, shared.getAlignment(),
       triton::gpu::getOrder(memDescType).front(), readerPlan);
@@ -951,7 +953,8 @@ LogicalResult lowerPPU0010LdMatrix(
       reps.reshapeOuts({{kOffset, reps.getOutDimSize(kOffset)}, {kBlock, 1}});
   dynamicAddrLayout = dynamicAddrLayout.reshapeOuts(reps.getOutDims());
   auto [nAdditive, permStrides] = actionAdditiveStrides(
-      reps, dynamicAddrLayout, smemObj.getMaskSpanOffsets(memDescType),
+      reps, dynamicAddrLayout,
+      triton::gpu::getSharedSubviewMasks(memDescType).offset,
       /*maskSpanBlocks=*/0, step);
   reps = permStrides.apply(reps);
   for (int i = 0; i < cvt.getInDimSize(kReg); i += nAdditive) {

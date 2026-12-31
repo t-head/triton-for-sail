@@ -269,12 +269,13 @@ struct ConvertLayoutOpSwizzlingConversion
                     laneId, warpId, rewriter, targetInfo,
                     /*maybeMaxVecElems=*/{}, emitStore);
         } else {
-          lowerLdSt(loc, ctx, storeCvt, tileInVals, llvmElemTy, smemBase,
-                    /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
-                    /*affineBlockOffset=*/Value(), /*maskSpanAffineBlock=*/0,
-                    laneId, warpId, rewriter, targetInfo,
-                    /*maybeMaxVecElems=*/{},
-                    makeSharedStoreEmitter(targetInfo, b.true_val()));
+          lowerLdSt(
+              loc, ctx, storeCvt, tileInVals, llvmElemTy, smemBase,
+              /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
+              /*affineBlockOffset=*/Value(), /*maskSpanAffineBlock=*/0, laneId,
+              warpId, rewriter, targetInfo, /*maybeMaxVecElems=*/{},
+              makeSharedStoreEmitter(targetInfo, b.true_val(),
+                                     mayHaveRedundantWriters(storeCvt)));
         }
       } else {
         assert(idxSrc == 1 || idxSrc == 2);

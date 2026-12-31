@@ -53,13 +53,13 @@ void MembarAnalysis::update(Operation *op, MembarInfo *membarInfo,
     auto joins = effects.threads.joins;
     if (isa<cf::CondBranchOp, scf::IfOp>(op) &&
         op->getOperand(0).getDefiningOp<triton::gpu::ThreadPredicateOp>())
-      joins |= ThreadEffects::Completions | ThreadEffects::PeerWait;
+      joins |= ThreadEffects::Completions | ThreadEffects::BeforeNotify;
     if ((pending.threads.pending & joins) ||
         pending.isIntersected(effects, filter, allocation))
       insertBarrier(op, *builder, *membarInfo);
   };
   if (shared.getBufferIndexAnalysis().entersLoop(op) &&
-      (pending.threads.pending & ThreadEffects::FullCompletion))
+      (pending.threads.pending & ThreadEffects::GlobalCompletion))
     insertBarrier(op, *builder, *membarInfo);
 
   if (auto call = dyn_cast<CallOpInterface>(op)) {

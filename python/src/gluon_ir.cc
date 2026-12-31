@@ -1127,7 +1127,9 @@ void init_gluon_ir(py::module_ &m) {
       .def("create_ppu_mbarrier_wait",
            [](GluonOpBuilder &self, Value memDesc, Value phase, Value pred,
               std::vector<Value> &deps) {
-             self.create<ttng::WaitBarrierOp>(memDesc, phase, pred, deps);
+             self.create<ttng::WaitBarrierOp>(
+                 memDesc, phase, pred, ttng::MBarrierPhaseType::PRIMARY, deps,
+                 tt::MemSemanticAttr{}, ttng::MBarrierScopeAttr{});
            })
       .def("create_ppu_mbarrier_arrive",
            [](GluonOpBuilder &self, Value memDesc, uint32_t count, Value pred) {

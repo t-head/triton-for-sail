@@ -148,7 +148,9 @@ public:
         info.emplace();
       info->trackingKind = MemEffectsOpInfo::TrackingKind::Barrier;
       info->pred = loadOp.getPred();
-      int txCount = tti::getMemDescLength(loadOp.getResult());
+      auto resultTy = cast<ttg::MemDescType>(loadOp.getResult().getType());
+      int txCount = product(ttg::getShapePerCTA(resultTy)) *
+                    resultTy.getElementTypeBitWidth() / 8;
       info->barriers.push_back(
           {loadOp.getBarrier(), nullptr, /*count=*/0,
            MemEffectsOpInfo::BarrierTrackingMode::EffectWrites,
