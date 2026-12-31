@@ -54,3 +54,24 @@ def test_int8_dot_exact_accumulation(K, BLOCK_K, fill, init):
     matmul_kernel_int8_initc[(M // 16, N // 64)](A, B, C_tri, C_init, M, N, K, BLOCK_SIZE_M=16, BLOCK_SIZE_N=64,
                                                  BLOCK_SIZE_K=BLOCK_K, num_warps=4)
     assert torch.equal(C_ref, C_tri.cpu())
+
+
+# M=64 per CTA so the emulated fp16 dot takes the WGMMA path, not per-warp MMA.
+@pytest.mark.parametrize("init", ["one", "int32max"])
+@requires_cap90
+def test_int8_dot_wgmma_exact_accumulation(init):
+    device = "cuda"
+    torch.manual_seed(0)
+    M, N, K, BLOCK_K = 64, 64, 4096, 128
+    A = torch.full((M, K), -128, dtype=torch.int8, device=device)
+    B = torch.full((K, N), -128, dtype=torch.int8, device=device)
+    if init == "one":
+        C_init = torch.ones((M, N), dtype=torch.int32, device=device)
+    else:
+        C_init = torch.full((M, N), 2**31 - 1, dtype=torch.int32, device=device)
+    C_ref = (A.cpu().to(torch.int64) @ B.cpu().to(torch.int64) + C_init.cpu().to(torch.int64)).to(torch.int32)
+    C_tri = torch.empty((M, N), dtype=torch.int32, device=device)
+    k = matmul_kernel_int8_initc[(M // 64, N // 64)](A, B, C_tri, C_init, M, N, K, BLOCK_SIZE_M=64, BLOCK_SIZE_N=64,
+                                                     BLOCK_SIZE_K=BLOCK_K, num_warps=4)
+    assert "warp_group_dot" in k.asm["ttgir"]
+    assert torch.equal(C_ref, C_tri.cpu())

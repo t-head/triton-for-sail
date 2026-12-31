@@ -1290,10 +1290,9 @@ static void emulateInt8Dots(ModuleOp m, int computeCapability) {
     if (getMMAVersionSafe(computeCapability, dotOp) != 0)
       return;
     // Exactness gate: the fp32 tile partial must stay strictly below 2^24.
+    // Operands are signless i8; the frontend only accepts tl.int8.
     int64_t k = aTy.getShape().back();
-    int64_t maxA = ae.isUnsignedInteger() ? 255 : 128;
-    int64_t maxB = be.isUnsignedInteger() ? 255 : 128;
-    if (k * maxA * maxB >= (int64_t(1) << 24))
+    if (k * 128 * 128 >= (int64_t(1) << 24))
       return;
     toEmulate.push_back(dotOp);
   });
@@ -1308,16 +1307,8 @@ static void emulateInt8Dots(ModuleOp m, int computeCapability) {
     auto aF16Ty = RankedTensorType::get(aTy.getShape(), f16, aTy.getEncoding());
     auto bF16Ty = RankedTensorType::get(bTy.getShape(), f16, bTy.getEncoding());
     auto dF32Ty = RankedTensorType::get(dTy.getShape(), f32, dTy.getEncoding());
-    Value aF16;
-    if (aTy.getElementType().isUnsignedInteger())
-      aF16 = arith::UIToFPOp::create(builder, loc, aF16Ty, dotOp.getA());
-    else
-      aF16 = arith::SIToFPOp::create(builder, loc, aF16Ty, dotOp.getA());
-    Value bF16;
-    if (bTy.getElementType().isUnsignedInteger())
-      bF16 = arith::UIToFPOp::create(builder, loc, bF16Ty, dotOp.getB());
-    else
-      bF16 = arith::SIToFPOp::create(builder, loc, bF16Ty, dotOp.getB());
+    Value aF16 = arith::SIToFPOp::create(builder, loc, aF16Ty, dotOp.getA());
+    Value bF16 = arith::SIToFPOp::create(builder, loc, bF16Ty, dotOp.getB());
     auto zeroAttr = DenseElementsAttr::get(dF32Ty, 0.0f);
     Value zeroC = arith::ConstantOp::create(builder, loc, dF32Ty, zeroAttr);
     auto tileDot =
