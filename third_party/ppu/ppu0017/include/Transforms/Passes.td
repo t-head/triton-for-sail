@@ -41,6 +41,7 @@ def PPUGPUWarpSpecialization
   }];
 
   let dependentDialects = ["mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::NVVM::NVVMDialect",
                            "mlir::triton::TritonDialect",
                            "mlir::triton::ppu_gpu::TritonPPUGPUDialect",
                            "mlir::triton::ppuws::PPUWSDialect"];

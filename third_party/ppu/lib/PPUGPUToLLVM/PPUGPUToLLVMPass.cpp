@@ -413,6 +413,19 @@ public:
 
   LogicalResult matchAndRewrite(ttn::WGMMAWaitGroupOp op,
                                 PatternRewriter &rewriter) const override {
+    if (op.getPendings() > 0) {
+      auto loc = op.getLoc();
+      std::string asmStr = "wgmma.wait_group.sync.aligned " +
+                           std::to_string(op.getPendings()) + ";";
+      auto asmDialectAttr = LLVM::AsmDialectAttr::get(rewriter.getContext(),
+                                                      LLVM::AsmDialect::AD_ATT);
+      LLVM::InlineAsmOp::create(
+          rewriter, loc, TypeRange{}, ValueRange{}, asmStr, "",
+          /*has_side_effects=*/true, /*is_align_stack=*/false,
+          LLVM::TailCallKind::None, asmDialectAttr, ArrayAttr{});
+      rewriter.replaceOp(op, op.getInput());
+      return success();
+    }
     return rewriteAsTixAsm(op, rewriter, getTixAsm(op),
                            getOperandsAndConstraints(op),
                            getOutputConstraints(op));
