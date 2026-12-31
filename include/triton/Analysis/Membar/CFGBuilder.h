@@ -22,7 +22,10 @@ enum class SyncKind {
   CTAProxyFence,
   ClusterProxyFence,
   ClusterBarrier,
-  ClusterFenceMbarInit
+  ClusterFenceMbarInit,
+  ClusterTMemBarrier, // Drain native TMEM transfers before joining the cluster.
+  TMemRelease,
+  TMemAcquire,
 };
 
 constexpr unsigned bit(SyncKind kind) { return 1u << unsigned(kind); }
@@ -33,6 +36,8 @@ constexpr unsigned coverage(SyncKind action) {
     return bit(action) | bit(SyncKind::WarpBarrier);
   case SyncKind::ClusterProxyFence:
     return bit(action) | bit(SyncKind::CTAProxyFence);
+  case SyncKind::ClusterTMemBarrier:
+    return bit(action) | coverage(SyncKind::ClusterBarrier);
   case SyncKind::ClusterBarrier:
     return bit(action) | bit(SyncKind::ClusterFenceMbarInit);
   default:
@@ -51,23 +56,21 @@ struct OpModel {
   SMemData shared;
   TMemData tensor;
   ArrivalMode arrivalMode = ArrivalMode::Scalar;
+  // Paired deallocation must synchronize after this access or completion wait.
+  bool mayObserveTMem = false;
 
   bool operator==(const OpModel &) const = default;
 };
 
-enum class WarpEdge { None, EnterWorker, ExitWorker };
-
 struct Edge {
   unsigned to;
   bool invalidatesIteration = false;
-  WarpEdge warp = WarpEdge::None;
+  bool exitsWorker = false;
 
   // A worker exports its own effects. An effect inherited at launch follows
   // the default warps to the continuation, including on later loop iterations.
   bool follow(bool &mayExitWorker) const {
-    if (warp != WarpEdge::ExitWorker)
-      return true;
-    return std::exchange(mayExitWorker, false);
+    return !exitsWorker || std::exchange(mayExitWorker, false);
   }
 };
 
@@ -97,7 +100,7 @@ struct FixedSync {
 // │   └── [j]                       Edge
 // │       ├── to                    unsigned    Successor point
 // │       ├── invalidatesIteration  bool        Can rebind SSA values
-// │       └── warp                  WarpEdge    None | EnterWorker | ExitWorker
+// │       └── exitsWorker           bool        Returns to the default warps
 // │
 // │   # Sync Info
 // ├── fixed                         FixedSync   Synchronization provided by op
@@ -132,6 +135,16 @@ template <typename Facts> struct MembarCFG {
   // Assume multiple warps unless the count is known to be one.
   bool multiWarp = true;
 
+  // In a one-warp region a warp barrier joins every lane, including the
+  // issuer of a scalar notification. Completion waits are independent.
+  unsigned requiredMask(unsigned mask) const {
+    if (!multiWarp && (mask & bit(SyncKind::RegionBarrier)))
+      return (mask & ~bit(SyncKind::RegionBarrier)) | warpBarrier;
+    return mask;
+  }
+
+  unsigned requiredMask(SyncKind kind) const { return requiredMask(bit(kind)); }
+
   // A callee entry or loop backedge can rebind SSA values in its own body.
   bool invalidatesIteration(Edge edge, unsigned source) const {
     return edge.invalidatesIteration &&
@@ -142,23 +155,19 @@ template <typename Facts> struct MembarCFG {
 class MembarModel {
 public:
   using Facts = OpModel;
-  MembarModel(std::map<Operation *, SMemModel> &models,
-              BufferRegionAnalysis &regions, TMemModel *tmem)
-      : models(models), regions(regions), tmem(tmem) {}
+  MembarModel(ModuleAllocation &allocation, BufferRegionAnalysis &regions,
+              SMemModel::Mode mode, TMemModel *tmem = nullptr);
 
   const BufferIndexAnalysis &getIndices(FunctionOpInterface function);
 
   /// Record the operation's effects and fixed synchronization on the node.
   void describe(Node<Facts> &node);
 
-  /// For a cf.cond_br on ttg.thread_predicate, record the true block's
-  /// effects on the branch node.
-  void describeThreadPredicate(Node<Facts> &node, Block &block);
-
 private:
-  std::map<Operation *, SMemModel> &models;
+  std::map<Operation *, SMemModel> models;
   BufferRegionAnalysis &regions;
   TMemModel *tmem;
+  bool trackPairedTMem;
 };
 
 template <typename Model> class MembarCFGBuilder {

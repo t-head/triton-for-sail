@@ -18,6 +18,7 @@ import os
 import time
 import copy
 import uuid
+import threading
 
 # - ^\s*tt\.func\s+ : match the start of the string, any leading whitespace, the keyword func,
 #    and any following whitespace
@@ -480,6 +481,8 @@ class CompiledKernel:
         self._run = None
         self._unload_module = None
         self._module_state = "unloaded"
+        self._init_lock = threading.RLock()
+        self._launcher = None
 
     def __del__(self):
         if getattr(self, "_module_state", "unloaded") != "loaded":
@@ -506,11 +509,29 @@ class CompiledKernel:
                 self._module_state = "unloaded"
 
     def _init_handles(self):
-        if self._module_state == "loaded":
-            return
-        if self._module_state != "unloaded":
-            raise RuntimeError("kernel module lifecycle is already active")
-        self._module_state = "loading"
+        if self._run is not None:
+            return self._run
+        with self._init_lock:
+            if self._run is not None:
+                return self._run
+            # A load hook on the initializing thread can inspect the launcher.
+            if self._launcher is not None:
+                return self._launcher
+            self._launcher = driver.active.launcher_cls(self.src, self.metadata)
+            try:
+                # If the end hook failed, retry it without loading another module.
+                if self.module is None:
+                    self._load_handles()
+                if knobs.runtime.kernel_load_end_hook is not None:
+                    knobs.runtime.kernel_load_end_hook(self.module, self.function, self.name, self.metadata_group,
+                                                       self.hash)
+                self._run = self._launcher
+                self._module_state = "loaded"
+            finally:
+                self._launcher = None
+            return self._run
+
+    def _load_handles(self):
 
         def raise_(err):
             # clone the exception object so that the one saved in the closure
@@ -524,11 +545,13 @@ class CompiledKernel:
 
         active_driver = driver.active
         unload_module = None
+        self._module_state = "loading"
         try:
             device = active_driver.get_current_device()
-            launcher = active_driver.launcher_cls(self.src, self.metadata)
-            shared = getattr(launcher, "shared", self.metadata.shared)
-            max_shared = active_driver.utils.get_device_properties(device)["max_shared_mem"]
+            # Backends may reserve additional shared memory at launch time.
+            shared = getattr(self._launcher, "shared", self.metadata.shared)
+            # not enough shared memory to run the kernel
+            max_shared = max_shared_mem(device)
             if shared > max_shared:
                 raise_(OutOfResources(shared, max_shared, "shared memory"))
             if hasattr(self.metadata, "tmem_size") and self.metadata.tmem_size is not None:
@@ -544,7 +567,7 @@ class CompiledKernel:
 
             load_device = active_driver.get_current_device()
             if load_device != device:
-                max_shared = active_driver.utils.get_device_properties(load_device)["max_shared_mem"]
+                max_shared = max_shared_mem(load_device)
                 if shared > max_shared:
                     raise_(OutOfResources(shared, max_shared, "shared memory"))
 
@@ -559,15 +582,13 @@ class CompiledKernel:
                         active_driver.set_current_device(current_device)
 
             self._unload_module = unload_module
+            # TODO: n_regs, n_spills should be metadata generated when calling `ptxas`
             self.module, self.function, self.n_regs, self.n_spills, self.n_max_threads = active_driver.utils.load_binary(
                 self.name, self.kernel, shared, load_device)
             self._module_pid = os.getpid()
             warp_size = self.metadata.warp_size
             if self.metadata.num_warps * warp_size > self.n_max_threads:
                 raise_(OutOfResources(self.metadata.num_warps * warp_size, self.n_max_threads, "threads"))
-            if knobs.runtime.kernel_load_end_hook is not None:
-                knobs.runtime.kernel_load_end_hook(self.module, self.function, self.name, self.metadata_group,
-                                                   self.hash)
         except BaseException:
             module = self.module
             self.module = None
@@ -580,17 +601,15 @@ class CompiledKernel:
                 self._module_pid = None
                 self._module_state = "unloaded"
             raise
-        self._run = launcher
-        self._module_state = "loaded"
 
     @property
     def run(self):
         if self._run is None:
-            self._init_handles()
+            return self._init_handles()
         return self._run
 
     def launch_metadata(self, grid, stream, *args):
-        if knobs.runtime.launch_enter_hook is None:
+        if not knobs.runtime.launch_enter_hook.calls and not knobs.runtime.launch_exit_hook.calls:
             return None
         self._init_handles()
         ret = LazyDict({"name": self.name, "function": self.function, "stream": stream})

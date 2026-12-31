@@ -615,8 +615,7 @@ struct DirectToLdsLoadConversionBase : public LoadStoreConversionBase {
     auto smemObj = LLVM::getSharedMemoryObjectFromStruct(loc, llShared,
                                                          resElemTy, rewriter);
     auto affineOffset = smemObj.getShmemOffset(loc, rewriter, sharedTy);
-    auto maskSpanAffineOffset =
-        SharedMemoryObject::getMaskSpanOffsets(sharedTy);
+    auto maskSpanAffineOffset = getSharedSubviewMasks(sharedTy).offset;
 
     auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
 
@@ -800,7 +799,9 @@ struct BufferLoadOpConversion
       return failure();
     auto loc = op->getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
-    LLVM::AMD::BufferEmitter bufferEmitter(rewriter, loc, targetInfo);
+    LLVM::AMD::BufferEmitter bufferEmitter(
+        rewriter, loc, targetInfo,
+        isa<triton::PointerType>(op.getPtr().getType()));
 
     // original values
     Value ptr = op.getPtr();
@@ -913,7 +914,9 @@ struct BufferLoadToLocalOpConversion
       return failure();
     auto loc = op->getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
-    LLVM::AMD::BufferEmitter bufferEmitter(rewriter, loc, targetInfo);
+    LLVM::AMD::BufferEmitter bufferEmitter(
+        rewriter, loc, targetInfo,
+        isa<triton::PointerType>(op.getPtr().getType()));
 
     // Original values
     Value ptr = op.getPtr();
@@ -2221,7 +2224,9 @@ struct BufferAtomicLoadOpConversion
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     auto sem = op.getSem();
     insertAtomicOrderingBarriers(op, sem, op.getScope(), rewriter, targetInfo);
-    LLVM::AMD::BufferEmitter bufferEmitter(rewriter, loc, targetInfo);
+    LLVM::AMD::BufferEmitter bufferEmitter(
+        rewriter, loc, targetInfo,
+        isa<triton::PointerType>(op.getPtr().getType()));
 
     Type resultTy = op.getType();
     Type valueElemTy =
@@ -2288,7 +2293,9 @@ struct BufferAtomicStoreOpConversion
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     insertAtomicOrderingBarriers(op, op.getSem(), op.getScope(), rewriter,
                                  targetInfo);
-    LLVM::AMD::BufferEmitter bufferEmitter(rewriter, loc, targetInfo);
+    LLVM::AMD::BufferEmitter bufferEmitter(
+        rewriter, loc, targetInfo,
+        isa<triton::PointerType>(op.getPtr().getType()));
 
     Type valueTy = op.getValue().getType();
     Type valueElemTy =
@@ -2349,7 +2356,9 @@ struct BufferStoreOpConversion
       return failure();
     auto loc = op->getLoc();
     auto b = TritonLLVMOpBuilder(loc, rewriter);
-    LLVM::AMD::BufferEmitter bufferEmitter(rewriter, loc, targetInfo);
+    LLVM::AMD::BufferEmitter bufferEmitter(
+        rewriter, loc, targetInfo,
+        isa<triton::PointerType>(op.getPtr().getType()));
 
     // original values
     Value ptr = op.getPtr();
@@ -2561,15 +2570,8 @@ struct AtomicRMWOpConversion
     auto b = TritonLLVMOpBuilder(loc, rewriter);
 
     Type atomicElementType = getElementTypeOrSelf(op.getVal().getType());
-    auto binOp = matchAtomicOp(op.getAtomicRmwOp());
-    // MAX/MIN normally denote signed integer atomics. Float-typed Triton IR
-    // uses the same RMW enum values, so select LLVM's floating operations.
-    if (isa<FloatType>(atomicElementType)) {
-      if (op.getAtomicRmwOp() == RMWOp::MAX)
-        binOp = LLVM::AtomicBinOp::fmax;
-      else if (op.getAtomicRmwOp() == RMWOp::MIN)
-        binOp = LLVM::AtomicBinOp::fmin;
-    }
+    auto binOp = LLVM::AMD::matchAtomicOpForElemType(op.getAtomicRmwOp(),
+                                                     atomicElementType);
     if (!binOp)
       return rewriter.notifyMatchFailure(op, "Unsupported RMW operation");
 
@@ -2626,12 +2628,13 @@ struct AtomicRMWOpConversion
       vec = std::min<unsigned>(vec, getMaskAlignment(op.getMask()));
     }
 
-    // CDNA3/CDNA4 arch allows to accelerate its atomics with LDS reduction
-    // algorithm, which is only applicable for atomics with no return. Otherwise
-    // we have to deal with an additional overhead.
+    // CDNA3/CDNA4/CDNA5 accelerate their atomics with LDS reduction algorithm,
+    // which is only applicable for atomics with no return. Otherwise we have to
+    // deal with an additional overhead.
     bool enableIntraWaveReduce =
-        llvm::is_contained({ISAFamily::CDNA3, ISAFamily::CDNA4},
-                           targetInfo.getISAFamily()) &&
+        llvm::is_contained(
+            {ISAFamily::CDNA3, ISAFamily::CDNA4, ISAFamily::CDNA5},
+            targetInfo.getISAFamily()) &&
         tensorTy && opResult.use_empty();
 
     // TODO: support data types less than 32 bits
@@ -2868,7 +2871,8 @@ struct TDMPrefetchConversion
     auto b = TritonLLVMOpBuilder(loc, rewriter);
 
     auto tdescType = op.getDesc().getType();
-    SmallVector<int64_t> blockShape = llvm::to_vector(tdescType.getShape());
+    SmallVector<int64_t> prefetchShape =
+        triton::amdgpu::getTDMPrefetchShape(tdescType);
     Type elementType =
         getTypeConverter()->convertType(tdescType.getElementType());
     SmallVector<Value> desc =
@@ -2882,11 +2886,12 @@ struct TDMPrefetchConversion
 
     auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
     auto ctaId = targetInfo.getClusterCTAId(rewriter, loc);
+    Attribute issueEncoding = triton::amdgpu::getTDMPrefetchIssueEncoding(
+        op.getContext(), tdescType, numWarps, threadsPerWarp, numCTAs);
 
     auto offsets = mlir::LLVM::AMD::emitTDMPrefetch(
-        rewriter, loc, desc, blockShape, threadsPerWarp, numWarps, numCTAs,
-        offset, op.getPred(), elementType, laneId, warpId, ctaId,
-        op.getSpeculative());
+        rewriter, loc, desc, prefetchShape, issueEncoding, offset, op.getPred(),
+        elementType, laneId, warpId, ctaId, op.getSpeculative());
 
     // If the op has no results, just erase it
     if (op->getNumResults() == 0) {

@@ -213,7 +213,7 @@ findZeroInitOp(Value accUse, scf::ForOp forOp, bool &loopArgIsZero) {
     return std::nullopt;
 
   auto defOp = v.getDefiningOp();
-  if (!defOp) {
+  if (!defOp || defOp->getBlock() != forOp.getBody()) {
     return std::nullopt;
   }
   if (auto selOp = dyn_cast<arith::SelectOp>(defOp)) {
