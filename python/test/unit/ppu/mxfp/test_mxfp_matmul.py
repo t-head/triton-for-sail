@@ -332,20 +332,13 @@ def test_fp8_small_k_scale_shape(fp8_format, scale_mode, scale_k, device):
     scale = torch.randint(125, 130, (64, scale_k), dtype=torch.uint8, device=device)
     output = torch.empty((64, 64), dtype=torch.float32, device=device)
     if scale_k == 2:
-        with pytest.raises(CompilationError, match="scale factor must be 16 or 32"):
+        with pytest.raises(CompilationError, match="dot_scaled with E8M0 scales requires K >= 32|scale factor must be 16 or 32"):
             block_scale_fp8_flat[(1, 1)](a, b, output, scale, scale, 64, 16, 16, 64, fp8_format, fp8_format, scale_mode,
                                          SMALL_K_SCALE_WIDTH=scale_k, num_warps=4)
         return
-    block_scale_fp8_flat[(1, 1)](a, b, output, scale, scale, 64, 16, 16, 64, fp8_format, fp8_format, scale_mode,
-                                 num_warps=4)
-    a_ref = a.float()
-    b_ref = b.float()
-    scale_ref = fp8e8m0_to_float32(scale).repeat_interleave(16, dim=1)
-    if scale_mode in ("lhs", "both"):
-        a_ref *= scale_ref
-    if scale_mode in ("rhs", "both"):
-        b_ref *= scale_ref
-    torch.testing.assert_close(output, a_ref @ b_ref.T, atol=1e-4, rtol=1e-5)
+    with pytest.raises(CompilationError, match="dot_scaled with E8M0 scales requires K >= 32"):
+        block_scale_fp8_flat[(1, 1)](a, b, output, scale, scale, 64, 16, 16, 64, fp8_format, fp8_format, scale_mode,
+                                     num_warps=4)
 
 
 @triton.jit

@@ -26,6 +26,7 @@
 #include "TritonPPUGPUToLLVM/TIXAsmFormat.h"
 #include "Utility.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/NVVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Support/LLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVMBase.h"
@@ -540,6 +541,41 @@ private:
   int computeCapability;
 };
 
+struct FmaOpConversion
+    : ElementwiseOpConversionBase<math::FmaOp, FmaOpConversion> {
+  using Base = ElementwiseOpConversionBase<math::FmaOp, FmaOpConversion>;
+  using Base::Base;
+  using Adaptor = typename Base::OpAdaptor;
+
+  SmallVector<Value> createDestOps(math::FmaOp op, OpAdaptor adaptor,
+                                   ConversionPatternRewriter &rewriter,
+                                   Type elemTy, MultipleOperandsRange operands,
+                                   Location loc) const {
+    std::optional<arith::RoundingMode> rounding = op.getRoundingmode();
+    if (!rounding.has_value() ||
+        rounding.value() == arith::RoundingMode::to_nearest_even) {
+      return {LLVM::FMAOp::create(rewriter, loc, elemTy, operands[0][0],
+                                  operands[0][1], operands[0][2])};
+    }
+    NVVM::FPRoundingMode nvvmRounding;
+    switch (rounding.value()) {
+    case arith::RoundingMode::toward_zero:
+      nvvmRounding = NVVM::FPRoundingMode::RZ;
+      break;
+    case arith::RoundingMode::downward:
+      nvvmRounding = NVVM::FPRoundingMode::RM;
+      break;
+    case arith::RoundingMode::upward:
+      nvvmRounding = NVVM::FPRoundingMode::RP;
+      break;
+    default:
+      return {};
+    }
+    return {NVVM::FmaOp::create(rewriter, loc, elemTy, operands[0][0],
+                                operands[0][1], operands[0][2], nvvmRounding)};
+  }
+};
+
 struct FDivOpConversion
     : ElementwiseOpConversionBase<arith::DivFOp, FDivOpConversion> {
   using Base = ElementwiseOpConversionBase<arith::DivFOp, FDivOpConversion>;
@@ -944,6 +980,8 @@ void mlir::triton::ppu::populateElementwiseOpToLLVMPatterns(
   patterns.add<ApproxDivFOpConversion>(typeConverter, axisInfoAnalysis,
                                        benefit);
   patterns.add<FDivOpConversion>(typeConverter, axisInfoAnalysis, benefit);
+  patterns.add<FmaOpConversion>(typeConverter, axisInfoAnalysis,
+                                benefit.getBenefit() + 1);
   patterns.add<FPToSIOpConversion>(typeConverter, axisInfoAnalysis, benefit);
   patterns.add<SIToFPOpConversion>(typeConverter, axisInfoAnalysis,
                                    computeCapability, benefit);

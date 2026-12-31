@@ -526,7 +526,6 @@ class CompiledKernel:
                     knobs.runtime.kernel_load_end_hook(self.module, self.function, self.name, self.metadata_group,
                                                        self.hash)
                 self._run = self._launcher
-                self._module_state = "loaded"
             finally:
                 self._launcher = None
             return self._run
@@ -589,6 +588,7 @@ class CompiledKernel:
             warp_size = self.metadata.warp_size
             if self.metadata.num_warps * warp_size > self.n_max_threads:
                 raise_(OutOfResources(self.metadata.num_warps * warp_size, self.n_max_threads, "threads"))
+            self._module_state = "loaded"
         except BaseException:
             module = self.module
             self.module = None

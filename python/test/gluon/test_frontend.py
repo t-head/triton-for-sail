@@ -2667,6 +2667,8 @@ def test_reduction_in_thread_policy(policy, op, axis, keep_dims):
 @pytest.mark.parametrize("policy", ["tree", "sequential"])
 @pytest.mark.parametrize("target", [HOPPER_TARGET, RUBIN_TARGET, HIP_TARGET_CDNA3, HIP_TARGET_CDNA4, HIP_TARGET_RDNA4])
 def test_reduction_in_thread_policy_compile_only(policy, target):
+    if is_ppu() and target.backend == "cuda" and target.arch not in (80, 89, 90):
+        pytest.skip(f"PPU backend does not support compute capability {target.arch}")
 
     @gluon.jit
     def combine(a, b):
