@@ -69,7 +69,7 @@ class TestResult:
 # 默认测试配置 — directory-level batch architecture aligned with main.
 # ---------------------------------------------------------------------------
 # From 136 singleton TestConfigs to ~12 directory/file-level batches.
-# Each batch runs one pytest process, using -n 2 (xdist) where safe.
+# Each batch uses a separate pytest invocation with its own xdist settings.
 # 仅修改 CI harness, 不修改任何测试源码.
 # ---------------------------------------------------------------------------
 
@@ -97,7 +97,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         "language/test_conversions.py",     # config #5 (3.6 unique)
         "ppu",                             # configs #9-#12
     ]
-    main_args = ["--tb=short", "-n", "2"]
+    main_args = ["--tb=short", "-n", "6"]
     for rel in main_ignored:
         main_args.append(f"--ignore={os.path.join(unit, rel)}")
     # CI-level deselects: SM90/AMD/cross-backend tests that always fail on PPU
@@ -175,7 +175,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # ==============================================================
         TestConfig(
             file_path=os.path.join(lang, "test_subprocess.py"),
-            extra_args=["--tb=short", "-n", "2"],
+            extra_args=["--tb=short", "-n", "4"],
         ),
 
         # ==============================================================
@@ -183,15 +183,15 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # ==============================================================
         TestConfig(
             file_path=os.path.join(unit, "test_debug.py"),
-            extra_args=["--tb=short", "-n", "2"] + _test_debug_deselects,
+            extra_args=["--tb=short", "-n", "4"] + _test_debug_deselects,
         ),
 
         # ==============================================================
-        # 4) test_line_info.py — serial, needs TRITON_DISABLE_LINE_INFO=0
+        # 4) test_line_info.py — needs TRITON_DISABLE_LINE_INFO=0
         # ==============================================================
         TestConfig(
             file_path=os.path.join(lang, "test_line_info.py"),
-            extra_args=["--tb=short"],
+            extra_args=["--tb=short", "-n", "6"],
             env={"TRITON_DISABLE_LINE_INFO": "0"},
         ),
 
@@ -209,7 +209,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         TestConfig(
             file_path=os.path.join(lang, "test_matmul.py"),
             extra_args=[
-                "--tb=short", "-n", "2",
+                "--tb=short", "-n", "6",
                 "-k", _matmul_k_filter,
             ],
         ),
@@ -219,7 +219,7 @@ def get_default_test_configs(test_dir: str) -> List[TestConfig]:
         # ==============================================================
         TestConfig(
             file_path=regression,
-            extra_args=["--tb=short", "-n", "2"],
+            extra_args=["--tb=short", "-n", "6"],
         ),
 
         # ==============================================================

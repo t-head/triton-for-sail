@@ -283,12 +283,17 @@ public:
                           getOperands(op, vecSize) + ";")
                              .str();
 
-    OperandsAndConstraints operandAndConstraints =
-        getOperandsAndConstraints(op, vecSize);
     Constraints outputConstraints = getOutputConstraints(op, vecSize);
 
-    return rewriteAsTixAsm(op, rewriter, tixAsm, operandAndConstraints,
-                           outputConstraints);
+    TIXBuilder tixBuilder;
+    auto operands = getTixOutputs(outputConstraints, tixBuilder);
+    operands.push_back(tixBuilder.newOperand(op.getAddr(), "r"));
+    auto &tixInstr = *tixBuilder.create(tixAsm);
+    tixInstr(operands, /*onlyAttachMLIRArgs=*/true);
+    auto res = tixBuilder.launch(rewriter, op.getLoc(), op.getType(),
+                                 /*hasSideEffect=*/true);
+    rewriter.replaceOp(op, res);
+    return success();
   }
 
 protected:
@@ -341,11 +346,6 @@ protected:
     return (llvm::Twine(getTixRegOperands(0, vecSize)) + ", " +
             getTixAddrOperand(vecSize))
         .str();
-  }
-
-  OperandsAndConstraints getOperandsAndConstraints(ttn::PPULoadMatrixOp op,
-                                                   unsigned vecSize) const {
-    return {{op.getAddr(), "r"}};
   }
 
   Constraints getOutputConstraints(ttn::PPULoadMatrixOp op,
