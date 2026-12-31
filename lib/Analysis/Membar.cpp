@@ -225,6 +225,22 @@ void MembarAnalysis::update(Operation *op, BlockInfo *blockInfo,
       curBlockInfo.syncWriteIntervals[allIntervals].insert(op);
       curBlockInfo.syncReadIntervals[allIntervals].insert(op);
     }
+    // Async WGMMA SMEM operands remain read in hardware until retired by
+    // `warp_group_dot_wait`. Re-record their read intervals at the wait op so
+    // an intervening CTA barrier while the dot was in flight cannot drop the
+    // read dependency before post-wait SMEM reuse on multi-warpgroup CTAs.
+    if (auto waitOp = dyn_cast<triton::ppu_gpu::WarpGroupDotWaitOp>(op)) {
+      for (Value operand : waitOp.getInputs()) {
+        if (!isa<triton::gpu::MemDescType>(operand.getType()))
+          continue;
+        for (auto bufferId : allocation->getBufferIds(operand)) {
+          if (bufferId != Allocation::InvalidBufferId)
+            curBlockInfo
+                .syncReadIntervals[allocation->getAllocatedInterval(bufferId)]
+                .insert(op);
+        }
+      }
+    }
     scratchBufferId = allocation->getBufferId(op);
   }
 

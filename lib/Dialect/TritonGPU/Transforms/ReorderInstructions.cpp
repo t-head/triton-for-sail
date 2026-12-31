@@ -1,5 +1,8 @@
 #include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
+#include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
@@ -132,6 +135,19 @@ public:
       // pressure for no benefits.
       if (isa<arith::ConstantOp, triton::SplatOp>(argOp))
         return;
+      // Don't hoist LocalAllocOp across an async dot wait, dealloc, or barrier,
+      // which would extend its SMEM lifetime and defeat overlap SMEM caps.
+      Operation *scanStart = argOp->getBlock() == op->getBlock()
+                                 ? argOp->getNextNode()
+                                 : &op->getBlock()->front();
+      for (Operation *cur = scanStart; cur && cur != op.getOperation();
+           cur = cur->getNextNode()) {
+        if (isa<triton::nvidia_gpu::WarpGroupDotWaitOp,
+                triton::ppu_gpu::WarpGroupDotWaitOp,
+                triton::gpu::LocalDeallocOp, triton::gpu::LocalBarrierOp,
+                mlir::gpu::BarrierOp, triton::gpu::AsyncWaitOp>(cur))
+          return;
+      }
       moveAfter(op, argOp);
     });
     // Move transpositions just after their definition

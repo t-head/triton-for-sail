@@ -299,12 +299,16 @@ SmallVector<Value> LayoutPropagation::propagateToUsers(Value value,
     if (auto dotWaitOp = dyn_cast<nvidia_gpu::WarpGroupDotWaitOp>(user)) {
       unsigned opIndex = use.getOperandNumber();
       Value result = dotWaitOp->getResult(opIndex);
+      if (result.use_empty())
+        continue;
       setEncoding(result, info, changed, user);
       continue;
     }
     if (auto dotWaitOp = dyn_cast<ppu_gpu::WarpGroupDotWaitOp>(user)) {
       unsigned opIndex = use.getOperandNumber();
       Value result = dotWaitOp->getResult(opIndex);
+      if (result.use_empty())
+        continue;
       setEncoding(result, info, changed, user);
       continue;
     }
@@ -698,12 +702,15 @@ Value LayoutPropagation::getValueAs(Value value, Attribute encoding) {
     if (cast<RankedTensorType>(rewrittenValue.getType()).getEncoding() ==
         encoding)
       return rewrittenValue;
+    if (auto it = rewriteMapping.find({value, encoding});
+        it != rewriteMapping.end())
+      return it->second;
     OpBuilder rewriter(value.getContext());
     rewriter.setInsertionPointAfterValue(rewrittenValue);
     auto tmpType = tensorType.cloneWithEncoding(encoding);
     Value converted = ConvertLayoutOp::create(rewriter, value.getLoc(), tmpType,
                                               rewrittenValue);
-    // TODO: we could cache the conversion.
+    rewriteMapping[{value, encoding}] = converted;
     return converted;
   }
   return value;
