@@ -1,0 +1,235 @@
+name: PPU model_op performance (disabled until deployment approval)
+
+on:
+  # 调试路径：推送到专用 feature 分支即自动跑一轮（OLD=上次push，NEW=本次push；
+  # 首推 fail-closed，需二次 push 起可比）。结果入 Step Summary 与 artifact；
+  # 若该分支存在 head 与本次 push 一致的同仓 open PR（base=main），同时把结果标注为调试数据发到该 PR。
+  push:
+    branches: [feature/model-op-perf-ci]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: 完整 40 位 main 历史 base SHA
+        required: true
+        type: string
+      head_sha:
+        description: 完整 40 位 main 历史或同仓已批准 PR head SHA
+        required: true
+        type: string
+      pr_number:
+        description: 可选同仓 open PR 正整数编号；显式提供时始终绑定该 PR
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# 测量镜像直接固定（不需要 repo var）。升级镜像时改此一处即可。
+# 注：tag 可被 registry 重新指向，代际可比性弱于 digest pin；接受 tag 与 digest 两种形式。
+env:
+  MODEL_OP_IMAGE: download.t-head.cn/docker_release/pytorch:2.14.1-ubuntu24.04-hggcrt3-py312-sdk2.2.2
+
+concurrency:
+  group: model-op-perf-${{ (github.event.issue.number && format('pr-{0}', github.event.issue.number)) || (inputs.pr_number && format('pr-{0}', inputs.pr_number)) || (github.event_name == 'push' && format('push-{0}', github.ref)) || format('manual-{0}', inputs.head_sha || github.run_id) }}
+  cancel-in-progress: false
+
+# 源码收录已获授权；正式入口无默认启用值或镜像 tag fallback。push 调试路径免双 vars
+# 门禁但仍要求镜像 digest；正式部署仍须静态验证、镜像401/digest核验与单卡 pilot。
+jobs:
+  resolve:
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/feature/model-op-perf-ci') ||
+      (github.event_name != 'push' &&
+       github.ref == 'refs/heads/main' &&
+       vars.MODEL_OP_PERF_ENABLED == 'true' &&
+       vars.MODEL_OP_DEPLOYMENT_CONFIRMED == 'true' &&
+       (github.event_name == 'workflow_dispatch' ||
+        (github.event.issue.pull_request && startsWith(github.event.comment.body, '@ppu-regression '))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      control_sha: ${{ steps.resolve.outputs.control_sha }}
+      request_id: ${{ steps.resolve.outputs.request_id }}
+      freeze_attempt: ${{ steps.resolve.outputs.freeze_attempt }}
+      request_artifact_id: ${{ steps.request-artifact.outputs.artifact-id }}
+    steps:
+      - name: Checkout trusted workflow main SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve immutable approval
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL_OP_PERF_ENABLED: ${{ vars.MODEL_OP_PERF_ENABLED }}
+          MODEL_OP_DEPLOYMENT_CONFIRMED: ${{ vars.MODEL_OP_DEPLOYMENT_CONFIRMED }}
+        run: python3 .github/ppu-ci/model_op_perf.py resolve --repository "$GITHUB_WORKSPACE" --output request.json
+      - name: Upload frozen request
+        id: request-artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: model-op-request-${{ github.run_id }}-${{ github.run_attempt }}
+          path: request.json
+          if-no-files-found: error
+          retention-days: 14
+
+  compare:
+    needs: resolve
+    runs-on: k8s-runner-group-cpu-thead
+    # 该 runner 组强制要求 job container（无 container 的 job 在 Set up job 即被拒）。
+    # 与 triton-build-matrix.yml / integration-tests-ppu.yml 同镜像：python3 + git 可用，
+    # runner 会自动把宿主 /wl_nas 挂进容器，report 步骤可直接读 NAS 结果目录。
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.report-artifact.outputs.artifact-id }}
+    steps:
+      - name: Checkout frozen trusted controller
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.resolve.outputs.control_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reject reused resolver outputs from an earlier attempt
+        env:
+          FREEZE_ATTEMPT: ${{ needs.resolve.outputs.freeze_attempt }}
+          REQUEST_ARTIFACT_ID: ${{ needs.resolve.outputs.request_artifact_id }}
+        run: >-
+          python3 .github/ppu-ci/model_op_perf.py check-binding
+          --freeze-attempt "$FREEZE_ATTEMPT" --artifact-id "$REQUEST_ARTIFACT_ID"
+      - name: Download frozen request from this attempt
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.resolve.outputs.request_artifact_id }}
+          merge-multiple: true
+          path: frozen-request
+      - name: Verify current attempt frozen request before staging
+        id: request-verified
+        env:
+          EXPECTED_REQUEST_ID: ${{ needs.resolve.outputs.request_id }}
+        run: >-
+          python3 .github/ppu-ci/model_op_perf.py verify-request
+          --repository "$GITHUB_WORKSPACE" --request frozen-request/request.json
+      - name: Stage raw source archives and base-only suite
+        run: >-
+          python3 .github/ppu-ci/model_op_perf.py prepare
+          --repository "$GITHUB_WORKSPACE"
+          --request frozen-request/request.json --output frozen-staging
+      - name: Pre-create the run-scoped results directory from the runner side
+        # 与 integration-tests-ppu.yml 相同的交接形态：交接目录由 runner 侧预建，pod 只往其中写文件。
+        # pod 自建的子目录在 runner 的 NAS 视图里曾四次 run 持续不可见（report 读到空目录）。
+        run: mkdir -p /wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/ZW-M890P
+      - name: Single Pod single PPU serial comparison
+        id: cluster
+        uses: t-head/ci-infra/cluster-run@main
+        with:
+          image: ${{ env.MODEL_OP_IMAGE }}
+          launch_mode: each-node
+          nnodes: 0
+          nproc_per_node: 1
+          node_selector: board-type=ZW-M890P
+          namespace: ppu-sched
+          timeout_minutes: 300
+          source_dir: /workspace/source
+          dmesg_policy: never
+          cleanup_policy: always
+          # 仅明确授权的本 run/attempt hand-off 目录可写：ZW-M890P/ 是测量结果目录（controller 校验此路径）。
+          host_volumes: /wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}:/mnt/wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}:rw
+          extra_env: BOARD_TYPE=ZW-M890P,MODEL_OP_IMAGE=${{ env.MODEL_OP_IMAGE }}
+          # 与 integration-tests-ppu.yml 一致：不指定 log_dir，pod 内输出直接进入 job 日志。
+          command: |
+            set -euo pipefail
+            cd /workspace/source
+            # 镜像内置的 pip index 与 git 内网重定向指向不可达的内部服务。
+            unset PIP_INDEX_URL
+            git config --global --unset-all url.https://ai-gerrit.eng.t-head.cn/Public/Github/.insteadOf 2>/dev/null || true
+            source /usr/local/PPU_SDK/envsetup.sh
+            python3 /workspace/source/.github/ppu-ci/model_op_perf.py execute \
+              --repository /workspace/source \
+              --staging /workspace/source/frozen-staging \
+              --results /mnt/wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/ZW-M890P
+      - name: Bounded trusted CPU report and partial collection
+        if: ${{ always() && steps.request-verified.outcome == 'success' }}
+        env:
+          CLUSTER_STATUS: ${{ steps.cluster.outputs.job_status || 'failed' }}
+        run: >-
+          python3 .github/ppu-ci/model_op_perf.py report
+          --repository "$GITHUB_WORKSPACE"
+          --request frozen-request/request.json
+          --results /wl_nas/devops/model-op-perf/${{ github.run_id }}/${{ github.run_attempt }}/ZW-M890P
+          --output model-op-report --cluster-status "$CLUSTER_STATUS"
+      - name: Upload CPU regenerated report and valid partial raw records
+        id: report-artifact
+        if: ${{ always() && steps.request-verified.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: model-op-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: model-op-report/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [resolve, compare]
+    if: ${{ always() && needs.resolve.result == 'success' && needs.compare.outputs.artifact_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      # 在 PR 会话上创建/更新评论（issues 评论接口）需要同时具备 issues 与 pull-requests 写权限，
+      # 否则 GitHub 以 403 "Resource not accessible by integration" 拒绝。
+      pull-requests: write
+      actions: read
+    steps:
+      - name: Checkout frozen trusted publisher
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.resolve.outputs.control_sha }}
+          persist-credentials: false
+      - name: Reject reused approval or missing report artifact binding
+        env:
+          FREEZE_ATTEMPT: ${{ needs.resolve.outputs.freeze_attempt }}
+          REQUEST_ARTIFACT_ID: ${{ needs.resolve.outputs.request_artifact_id }}
+          REPORT_ARTIFACT_ID: ${{ needs.compare.outputs.artifact_id }}
+        run: |
+          python3 .github/ppu-ci/model_op_perf.py check-binding --freeze-attempt "$FREEZE_ATTEMPT" --artifact-id "$REQUEST_ARTIFACT_ID"
+          python3 .github/ppu-ci/model_op_perf.py check-binding --freeze-attempt "$FREEZE_ATTEMPT" --artifact-id "$REPORT_ARTIFACT_ID"
+      - name: Download frozen approval
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.resolve.outputs.request_artifact_id }}
+          merge-multiple: true
+          path: frozen-request
+      - name: Verify publisher current attempt frozen request
+        env:
+          EXPECTED_REQUEST_ID: ${{ needs.resolve.outputs.request_id }}
+        run: >-
+          python3 .github/ppu-ci/model_op_perf.py verify-request
+          --repository "$GITHUB_WORKSPACE" --request frozen-request/request.json
+      - name: Download CPU report from this attempt
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.compare.outputs.artifact_id }}
+          merge-multiple: true
+          path: model-op-report
+      - name: Revalidate approval and reject stale publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPARE_RESULT: ${{ needs.compare.result }}
+          REQUEST_ARTIFACT_ID: ${{ needs.resolve.outputs.request_artifact_id }}
+          REPORT_ARTIFACT_ID: ${{ needs.compare.outputs.artifact_id }}
+        run: >-
+          python3 .github/ppu-ci/model_op_perf.py publish
+          --repository "$GITHUB_WORKSPACE" --request frozen-request/request.json --report model-op-report
+          --compare-result "$COMPARE_RESULT"
