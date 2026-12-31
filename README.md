@@ -257,14 +257,14 @@ After building from source, check the import and version with `python -c "import
 
 Then you can run the examples in the AIU section for end-to-end verification.
 
-
 ### 5.4 Environment variables
 
 For general environment variables, see the [upstream Triton README](README.triton.md). In particular, floating-point fusion is disabled by default:
 
 - `TRITON_DEFAULT_FP_FUSION` overrides the default behavior of disabling fp fusion (mul+add->fma).
-- `TRITON_FORCE_DISABLE_FP_FUSION=1` disables implicit fp fusion even when a kernel
-  requests `enable_fp_fusion=True`. Explicit fused operations such as `tl.fma` are unchanged.
+- `TRITON_ALLOW_FP_FUSION=1` allows kernels to control implicit fp fusion through
+  `enable_fp_fusion`. Without this opt-in, implicit fusion is disabled. Explicit
+  fused operations such as `tl.fma` are unchanged.
 
 The additional PPU-specific environment variables are:
 
