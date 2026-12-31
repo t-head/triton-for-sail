@@ -845,6 +845,61 @@ struct OpToExternCallConversion
 private:
   StringRef funcName;
 };
+
+struct PPUExternElementwiseOpConversion
+    : public ElementwiseOpConversionBase<ExternElementwiseOp,
+                                         PPUExternElementwiseOpConversion> {
+  using Base = ElementwiseOpConversionBase<ExternElementwiseOp,
+                                           PPUExternElementwiseOpConversion>;
+  using Base::Base;
+  using Adaptor = typename Base::OpAdaptor;
+
+  SmallVector<Value> createDestOps(ExternElementwiseOp op, OpAdaptor adaptor,
+                                   ConversionPatternRewriter &rewriter,
+                                   Type elemTy, MultipleOperandsRange operands,
+                                   Location loc) const {
+    StringRef funcName = op.getSymbol();
+    if (!elemTy.isF32())
+      return {};
+
+    if (operands[0].size() == 1 && operands[0][0].getType().isF32() &&
+        (funcName == "llvm.nvvm.f2tf32.rn" ||
+         funcName == "llvm.nvvm.f2tf32.rna")) {
+      TIXBuilder builder;
+      auto &cvtOp = *builder.create(funcName == "llvm.nvvm.f2tf32.rn"
+                                        ? "cvt.rn.tf32.f32"
+                                        : "cvt.rna.tf32.f32");
+      auto res = builder.newOperand("=r");
+      auto src = builder.newOperand(operands[0][0], "r");
+      cvtOp(res, src);
+      return {builder.launch(rewriter, loc, elemTy, false)};
+    }
+
+    if (operands[0].size() == 2 && operands[0][0].getType().isF32() &&
+        operands[0][1].getType().isF32()) {
+      StringRef instr;
+      if (funcName == "llvm.nvvm.fmin.nan.xorsign.abs.f")
+        instr = "min.NaN.xorsign.abs.f32";
+      else if (funcName == "llvm.nvvm.fmin.xorsign.abs.f")
+        instr = "min.xorsign.abs.f32";
+      else if (funcName == "llvm.nvvm.fmax.nan.xorsign.abs.f")
+        instr = "max.NaN.xorsign.abs.f32";
+      else if (funcName == "llvm.nvvm.fmax.xorsign.abs.f")
+        instr = "max.xorsign.abs.f32";
+      if (!instr.empty()) {
+        TIXBuilder builder;
+        auto &mmOp = *builder.create(instr.str());
+        auto res = builder.newOperand("=r");
+        auto lhs = builder.newOperand(operands[0][0], "r");
+        auto rhs = builder.newOperand(operands[0][1], "r");
+        mmOp(res, lhs, rhs);
+        return {builder.launch(rewriter, loc, elemTy, false)};
+      }
+    }
+
+    return {};
+  }
+};
 } // namespace
 } // namespace gpu
 
@@ -858,6 +913,8 @@ void mlir::triton::ppu::populateElementwiseOpToLLVMPatterns(
 
   mlir::triton::populateElementwiseOpToLLVMPatterns(typeConverter, patterns,
                                                     axisInfoAnalysis, benefit);
+  patterns.add<PPUExternElementwiseOpConversion>(
+      typeConverter, axisInfoAnalysis, PatternBenefit(benefit.getBenefit() + 1));
 
 #define POPULATE_OP(SRC_OP, DST_OP)                                            \
   patterns.add<ElementwiseOpConversion<SRC_OP, DST_OP>>(                       \

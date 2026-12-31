@@ -1002,7 +1002,6 @@ def _reduce_layouts():
         ttgl.NVMMADistributedLayout(version=[3, 0], warps_per_cta=[4, 1], instr_shape=[16, 16, 16]),
         ttgl.ppu.PPUMMADistributedLayout(version=[1, 0], warps_per_cta=[4, 1], instr_shape=[16, 16], vec_size=1),
         ttgl.ppu.PPUMMADistributedLayout(version=[2, 0], warps_per_cta=[4, 1], instr_shape=[16, 16]),
-        ttgl.amd.AMDMFMALayout(version=1, instr_shape=[32, 32, 8], transposed=True, warps_per_cta=[1, 4]),
         ttgl.amd.AMDMFMALayout(version=2, instr_shape=[32, 32, 8], transposed=True, warps_per_cta=[1, 4]),
         ttgl.amd.AMDMFMALayout(version=3, instr_shape=[32, 32, 8], transposed=True, warps_per_cta=[1, 4]),
         ttgl.amd.AMDMFMALayout(version=4, instr_shape=[32, 32, 16], transposed=True, warps_per_cta=[1, 4]),

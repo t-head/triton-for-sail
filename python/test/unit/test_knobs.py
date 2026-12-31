@@ -482,7 +482,7 @@ exit:
     return backend, source
 
 
-@pytest.mark.skipif(is_hip(), reason="NVPTX code generation is unavailable on AMD")
+@pytest.mark.skipif(is_hip() or is_ppu(), reason="NVPTX code generation is unavailable on AMD and PPU")
 def test_nvidia_lsr_hook():
     backend, source = _loop_strength_reduction_kernel()
     default_options = backend.parse_options({"ptx_version": 80})
@@ -497,7 +497,7 @@ def test_nvidia_lsr_hook():
     assert backend.make_ptx(source, {}, default_options, 90) == enabled
 
 
-@pytest.mark.skipif(is_hip(), reason="NVPTX code generation is unavailable on AMD")
+@pytest.mark.skipif(is_hip() or is_ppu(), reason="NVPTX code generation is unavailable on AMD and PPU")
 def test_nvidia_lsr_concurrent():
     backend, source = _loop_strength_reduction_kernel()
 

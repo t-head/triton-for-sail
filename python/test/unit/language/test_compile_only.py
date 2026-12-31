@@ -78,6 +78,7 @@ def test_compile_only_sm100() -> None:
     assert k.asm["cubin"] != b""
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA targets are unsupported on PPU")
 @pytest.mark.parametrize("seed_type, dtype", [("u32", tl.uint32), ("u64", tl.uint32), ("u64", tl.uint64)])
 def test_umulhi_truncated_input(seed_type, dtype):
     from triton._C.libtriton import ir
@@ -116,6 +117,7 @@ def test_umulhi_truncated_input(seed_type, dtype):
         pytest.fail("PTX stage not found")
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA targets are unsupported on PPU")
 @pytest.mark.parametrize("instrumentation_mode", ["", "fpsan"])
 def test_compile_only_nvptx_fabs_preserves_nan_payload(instrumentation_mode):
     from triton._C.libtriton import llvm
@@ -260,6 +262,7 @@ def test_maxnreg_instrumentation_mode(instrumentation_mode, monkeypatch, fresh_t
         assert ".maxnreg 42" in compiled.asm["ptx"]
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA targets are unsupported on PPU")
 @pytest.mark.parametrize("max_occupancy", [None, 1, 4])
 def test_max_occupancy_compile_only(max_occupancy, monkeypatch, fresh_triton_cache):
 
@@ -281,6 +284,7 @@ def test_max_occupancy_compile_only(max_occupancy, monkeypatch, fresh_triton_cac
     assert compiled.metadata.shared == 0
 
 
+@pytest.mark.skipif(is_ppu(), reason="Explicit CUDA targets are unsupported on PPU")
 @pytest.mark.parametrize("max_occupancy", [0, -1, 1.5, True, "2"])
 def test_max_occupancy_invalid(max_occupancy):
     from triton.backends.nvidia.compiler import CUDABackend

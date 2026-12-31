@@ -767,7 +767,25 @@ SCALAR_FLOAT_VALUES = {
 
 
 def gen_scalar_float_test_bin(dir, block, alpha, exe="test_scalar_float"):
-    if is_cuda():
+    if is_ppu():
+        sync, memcpy_dtoh = "hgStreamSynchronize", "hgMemcpyDtoH"
+        prologue = """
+  HGdevice dev;
+  HGcontext ctx;
+  HGstream stream;
+  HGdeviceptr Out;
+  CHECK(hgInit(0));
+  CHECK(hgDeviceGet(&dev, 0));
+  CHECK(hgCtxCreate_v2(&ctx, 0, dev));
+  CHECK(hgMemAlloc(&Out, sizeof(hOut)));
+  CHECK(hgStreamCreate(&stream, 0));
+"""
+        epilogue = """
+  CHECK(hgStreamDestroy(stream));
+  CHECK(hgMemFree(Out));
+  CHECK(hgCtxDestroy(ctx));
+"""
+    elif is_cuda():
         sync, memcpy_dtoh = "cuStreamSynchronize", "cuMemcpyDtoH"
         prologue = """
   CUdevice dev;
