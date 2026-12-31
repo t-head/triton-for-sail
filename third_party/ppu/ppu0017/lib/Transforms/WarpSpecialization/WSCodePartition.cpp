@@ -291,6 +291,17 @@ void groupChannels(
     Operation *dst1 = c1->getDstOp(), *dst2 = c2->getDstOp();
     if (dst1 == dst2)
       return true;
+    // Fuse all TMA channels in the same producer & consumer blocks with
+    // matching ring-buffer depth into a single stage barrier (1 full + 1
+    // empty).
+    if (isa<tt::DescriptorLoadOp>(c1->getSrcOp()) &&
+        isa<tt::DescriptorLoadOp>(c2->getSrcOp()) &&
+        c1->getSrcOp()->getBlock() == c2->getSrcOp()->getBlock() &&
+        dst1->getBlock() == dst2->getBlock() &&
+        c1->numBuffers == c2->numBuffers &&
+        getAsyncTaskIds(c1->getSrcOp()) == getAsyncTaskIds(c2->getSrcOp())) {
+      return true;
+    }
     // We only have one CommChannel for channels in channelsGroupedByConsumers.
     // A CommChannel can have multiple tokens, one for each consumer taskId.
     // Consider the case where channel v is between producer
@@ -573,27 +584,51 @@ void createToken(
           createBarrierAlloc(funcOp, channel->numBuffers);
     }
 
-    for (auto consumerAsyncTaskId : channel->relation.second) {
-      // It is possible that this channel has two consumer taskIds.
-      ttppuws::TokenLoadType tokenLoadType;
-      auto copyOp = copyOpMap.find(channel)->second.first;
-      if (isa<ttg::AsyncCopyGlobalToLocalOp>(copyOp)) {
-        tokenLoadType = ttppuws::TokenLoadType::AsyncLoadOp;
-      } else if (isa<tt::DescriptorLoadOp>(copyOp)) {
-        tokenLoadType = ttppuws::TokenLoadType::TMALoadOp;
-      } else if (isa<ttg::LocalStoreOp>(copyOp)) {
-        tokenLoadType = ttppuws::TokenLoadType::LocalStoreOp;
-      } else {
-        llvm_unreachable("Unexpected load type");
+    SmallVector<AsyncTaskId> allConsumerTasks;
+    for (auto *c : it->second) {
+      for (auto tid : c->relation.second) {
+        if (!llvm::is_contained(allConsumerTasks, tid))
+          allConsumerTasks.push_back(tid);
       }
-      Value v;
+    }
+    llvm::sort(allConsumerTasks);
+
+    if (isa<tt::DescriptorLoadOp>(producerOp) && allConsumerTasks.size() > 1) {
+      Value sharedToken;
       if (it->second.front()->getSrcOp()->getParentOfType<scf::ForOp>())
-        v = ttppuws::CreateTokenOp::create(builder, funcOp.getLoc(),
-                                           channel->numBuffers, tokenLoadType);
+        sharedToken = ttppuws::CreateTokenOp::create(
+            builder, funcOp.getLoc(), channel->numBuffers,
+            ttppuws::TokenLoadType::TMALoadOp);
       else
-        v = ttppuws::CreateTokenOp::create(builder, funcOp.getLoc(), 1,
-                                           tokenLoadType);
-      commChannel.tokens[consumerAsyncTaskId] = v;
+        sharedToken = ttppuws::CreateTokenOp::create(
+            builder, funcOp.getLoc(), 1, ttppuws::TokenLoadType::TMALoadOp);
+      sharedToken.getDefiningOp()->setAttr(
+          "ppu.num_consumers",
+          builder.getI32IntegerAttr(allConsumerTasks.size()));
+      for (auto tid : allConsumerTasks)
+        commChannel.tokens[tid] = sharedToken;
+    } else {
+      for (auto consumerAsyncTaskId : allConsumerTasks) {
+        ttppuws::TokenLoadType tokenLoadType;
+        auto copyOp = copyOpMap.find(channel)->second.first;
+        if (isa<ttg::AsyncCopyGlobalToLocalOp>(copyOp)) {
+          tokenLoadType = ttppuws::TokenLoadType::AsyncLoadOp;
+        } else if (isa<tt::DescriptorLoadOp>(copyOp)) {
+          tokenLoadType = ttppuws::TokenLoadType::TMALoadOp;
+        } else if (isa<ttg::LocalStoreOp>(copyOp)) {
+          tokenLoadType = ttppuws::TokenLoadType::LocalStoreOp;
+        } else {
+          llvm_unreachable("Unexpected load type");
+        }
+        Value v;
+        if (it->second.front()->getSrcOp()->getParentOfType<scf::ForOp>())
+          v = ttppuws::CreateTokenOp::create(
+              builder, funcOp.getLoc(), channel->numBuffers, tokenLoadType);
+        else
+          v = ttppuws::CreateTokenOp::create(builder, funcOp.getLoc(), 1,
+                                             tokenLoadType);
+        commChannel.tokens[consumerAsyncTaskId] = v;
+      }
     }
 
     // Channels in the group share the same set of tokens.
@@ -848,7 +883,14 @@ void insertAsyncComm(
 
     SmallVector<AsyncTaskId> asyncTaskP;
     asyncTaskP.push_back(masterChannel->relation.first);
-    SmallVector<AsyncTaskId> &asyncTaskC = masterChannel->relation.second;
+    SmallVector<AsyncTaskId> asyncTaskC;
+    for (auto *c : kv.second) {
+      for (auto tid : c->relation.second) {
+        if (!llvm::is_contained(asyncTaskC, tid))
+          asyncTaskC.push_back(tid);
+      }
+    }
+    llvm::sort(asyncTaskC);
     SmallVector<AsyncTaskId> asyncTasksPC = asyncTaskP;
     asyncTasksPC.insert(asyncTasksPC.end(), asyncTaskC.begin(),
                         asyncTaskC.end());
@@ -908,15 +950,15 @@ void insertAsyncComm(
 
     builder.setAsynTaskIdsFromArray(masterChannel->relation.first);
 
+    DenseSet<Value> emittedProdTokens;
     for (const auto &token : commChannel.tokens) {
-      // Insert ProducerAcquireOp before the producer.
+      if (!emittedProdTokens.insert(token.second).second)
+        continue;
       auto producerAcquirePoint = getSameLevelOp(headConsumer, headProducer);
       builder.setInsertionPoint(producerAcquirePoint);
       builder.createWithAsyncTaskIds<ttppuws::ProducerAcquireOp>(
           headProducer->getLoc(), token.second, bufferIdx, phase);
 
-      // Insert ProducerCommitOp if producer is not TMA. For TMA, TMA lowering
-      // will handle the ProducerCommit.
       if (!commChannel.producerBarrier) {
         Operation *producerCommitPoint =
             getSameLevelOp(headConsumer, tailProducer);
@@ -928,7 +970,6 @@ void insertAsyncComm(
 
     for (const auto &token : commChannel.tokens) {
       builder.setAsynTaskIdsFromArray(token.first);
-      // Insert ConsumerWaitOp
       if (!commChannel.producerBarrier) {
         auto consumerWaitPoint = getSameLevelOp(headProducer, headConsumer);
         builder.setInsertionPoint(consumerWaitPoint);
@@ -936,9 +977,16 @@ void insertAsyncComm(
             headConsumer->getLoc(), token.second, bufferIdx, phase);
       }
 
-      // Insert ConsumerReleaseOp.
+      // Find the last consumer op belonging to this consumer task.
+      Operation *tailForTask = tailConsumer;
+      for (auto &op : reverse(consumerBlock->getOperations())) {
+        if (consumerOps.count(&op) && hasAsyncTaskId(&op, token.first)) {
+          tailForTask = &op;
+          break;
+        }
+      }
       auto consumerReleasePoint =
-          consumerReleaseHeuristic(tailProducer, tailConsumer, token.first);
+          consumerReleaseHeuristic(tailProducer, tailForTask, token.first);
       builder.setInsertionPointAfter(consumerReleasePoint);
       builder.createWithAsyncTaskIds<ttppuws::ConsumerReleaseOp>(
           consumerReleasePoint->getLoc(), token.second, bufferIdx);

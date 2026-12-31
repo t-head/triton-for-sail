@@ -234,6 +234,39 @@ struct ArriveBarrierOpConversion
   LogicalResult
   matchAndRewrite(triton::ppu_gpu::ArriveBarrierOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    TritonLLVMOpBuilder b(op.getLoc(), rewriter);
+    auto smemObj = LLVM::getSharedMemoryObjectFromStruct(
+        op.getLoc(), adaptor.getAlloc(),
+        typeConverter->convertType(op.getAlloc().getType().getElementType()),
+        rewriter);
+    Value id = getThreadId(rewriter, op.getLoc());
+
+    if (auto clusterAttr =
+            op->getAttrOfType<IntegerAttr>("ppu.cluster_arrive")) {
+      int numCTAs = clusterAttr.getInt();
+      Value pred = b.icmp_ult(id, b.i32_val(numCTAs));
+      if (op.getPred())
+        pred = b.and_(pred, adaptor.getPred());
+      Value rank = b.and_(id, b.i32_val(numCTAs - 1));
+      std::stringstream tixAsm;
+      tixAsm << "{\n\t.reg .u32 remAddr;\n"
+             << "\tmapa.shared::cluster.u32 remAddr, $1, $2;\n"
+             << "\t@$0 mbarrier.arrive.shared::cluster.b64 _, [remAddr]";
+      if (op.getCount() > 1)
+        tixAsm << ", " << op.getCount();
+      tixAsm << ";\n}";
+      TIXBuilder tixBuilder;
+      SmallVector<TIXBuilder::Operand *, 3> operands = {
+          tixBuilder.newOperand(pred, "b"),
+          tixBuilder.newOperand(smemObj.getBase(), "r"),
+          tixBuilder.newOperand(rank, "r")};
+      auto arriveOp = *tixBuilder.create(tixAsm.str());
+      arriveOp(operands, /*onlyAttachMLIRArgs=*/true);
+      tixBuilder.launch(rewriter, op.getLoc(), void_ty(getContext()));
+      rewriter.eraseOp(op);
+      return success();
+    }
+
     // TODO: Add phase result as needed.
     std::stringstream tixAsm;
     tixAsm << "@$0 mbarrier.arrive.shared::cta.b64 _, [$1]";
@@ -242,12 +275,6 @@ struct ArriveBarrierOpConversion
     }
     tixAsm << ";";
 
-    TritonLLVMOpBuilder b(op.getLoc(), rewriter);
-    auto smemObj = LLVM::getSharedMemoryObjectFromStruct(
-        op.getLoc(), adaptor.getAlloc(),
-        typeConverter->convertType(op.getAlloc().getType().getElementType()),
-        rewriter);
-    Value id = getThreadId(rewriter, op.getLoc());
     Value pred = b.icmp_eq(id, b.i32_val(0));
     if (op.getPred())
       pred = b.and_(pred, adaptor.getPred());

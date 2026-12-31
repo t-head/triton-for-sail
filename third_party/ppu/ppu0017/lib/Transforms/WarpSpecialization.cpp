@@ -274,7 +274,8 @@ public:
     auto moduleOp = funcOp->getParentOfType<ModuleOp>();
     // Keep the regular pipeline for multi-CTA kernels; remote-CTA token
     // lowering is not supported.
-    if (mlir::triton::gpu::TritonGPUDialect::getNumCTAs(moduleOp) != 1)
+    int numCTAs = mlir::triton::gpu::TritonGPUDialect::getNumCTAs(moduleOp);
+    if (numCTAs < 1 || (numCTAs & (numCTAs - 1)) != 0)
       return;
 
     SmallVector<scf::ForOp> loops;
@@ -396,6 +397,12 @@ public:
     ppu::doTokenLowering(funcOp, numWarpGroups - 1);
     ppu::invalidateWarpSpecializeBarriers(funcOp);
     pipelineConsumerWGMMA(funcOp, numStages);
+    if (numCTAs > 1) {
+      funcOp.walk([&](triton::ReturnOp retOp) {
+        OpBuilder b(retOp);
+        mlir::triton::ppu_gpu::ClusterBarrierOp::create(b, retOp.getLoc());
+      });
+    }
     // Clear num_stages to disable SWP.
     funcOp->walk([&](scf::ForOp forOp) {
       forOp->setAttr(mlir::triton::kNumStagesAttrName,

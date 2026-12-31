@@ -152,3 +152,25 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+#bar_mc = #ttg.swizzled_shared<{vec = 1, perPhase = 1, maxPhase = 1, order = [0], CGALayout = [[1]]}>
+#shared_mc = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 8, CGALayout = [[0, 0]]}>
+#smem_mc = #ttg.shared_memory
+module attributes {"ttg.num-ctas" = 2 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: llvm.func @tma_multicast_and_cluster_arrive
+  // CHECK: cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes.multicast::cluster
+  // CHECK: mapa.shared::cluster.u32
+  // CHECK: mbarrier.arrive.shared::cluster.b64
+  tt.func @tma_multicast_and_cluster_arrive(
+      %desc: !tt.tensordesc<64x128xf8E4M3FN, #shared_mc>,
+      %bar: !ttg.memdesc<2xi64, #bar_mc, #smem_mc, mutable>,
+      %dst: !ttg.memdesc<64x128xf8E4M3FN, #shared_mc, #smem_mc, mutable>,
+      %pred: i1) {
+    %c0 = arith.constant 0 : i32
+    ttpg.async_tma_copy_global_to_local %desc[%c0, %c0] %dst, %bar, %pred {ppu.tma_multicast} : !tt.tensordesc<64x128xf8E4M3FN, #shared_mc>, !ttg.memdesc<2xi64, #bar_mc, #smem_mc, mutable> -> !ttg.memdesc<64x128xf8E4M3FN, #shared_mc, #smem_mc, mutable>
+    ttpg.arrive_barrier %bar, 128 {ppu.cluster_arrive = 2 : i32} : !ttg.memdesc<2xi64, #bar_mc, #smem_mc, mutable>
+    tt.return
+  }
+}

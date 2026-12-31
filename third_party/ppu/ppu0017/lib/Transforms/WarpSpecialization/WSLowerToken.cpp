@@ -117,11 +117,13 @@ void processConsumerWaitOp(OpBuilder &builder, ttppuws::ConsumerWaitOp op,
 }
 
 void processConsumerReleaseOp(OpBuilder &builder, ttppuws::ConsumerReleaseOp op,
-                              Value bufferEmpty, int numCTAs,
-                              unsigned emptyCnt) {
+                              Value bufferEmpty, int numCTAs) {
   auto loc = op.getLoc();
-  auto arriveOp =
-      ttpg::ArriveBarrierOp::create(builder, loc, bufferEmpty, emptyCnt);
+  auto arriveOp = ttpg::ArriveBarrierOp::create(builder, loc, bufferEmpty,
+                                                THREADS_PER_TASK);
+  if (numCTAs > 1) {
+    arriveOp->setAttr("ppu.cluster_arrive", builder.getI32IntegerAttr(numCTAs));
+  }
   assert(op.getOperation()->hasAttr("async_task_id"));
   setAsyncTaskIds(arriveOp, getAsyncTaskIds(op.getOperation()));
 }
@@ -133,6 +135,8 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
   DenseSet<Operation *> warpSpecOps;
   DenseMap<Operation *, Value> tokenToFull;
   DenseMap<Operation *, Value> tokenToEmpty;
+  DenseMap<Block *, std::pair<OpBuilder::InsertPoint, Location>>
+      lastInitInsertions;
   parentOp->walk([&](ttppuws::CreateTokenOp createTokenOp) {
     ttppuws::TokenLoadType loadType = createTokenOp.getLoadType();
     MLIRContext *context = createTokenOp.getContext();
@@ -165,7 +169,11 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
 
     unsigned bufferFullCount =
         loadType == ttppuws::TokenLoadType::TMALoadOp ? 1 : THREADS_PER_TASK;
-    unsigned bufferEmptyCount = THREADS_PER_TASK;
+    unsigned numConsumers = 1;
+    if (auto attr =
+            createTokenOp->getAttrOfType<IntegerAttr>("ppu.num_consumers"))
+      numConsumers = attr.getInt();
+    unsigned bufferEmptyCount = THREADS_PER_TASK * numCTAs * numConsumers;
     for (unsigned i = 0; i < createTokenOp.getNumBuffers(); i++) {
       Value idx = arith::ConstantIntOp::create(builder, loc, i, 32);
       Value barrierFullView = ttg::MemDescIndexOp::create(
@@ -181,8 +189,9 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
                                   bufferEmptyCount);
     }
 
-    assert(numCTAs == 1 && "remote CTA is not supported yet");
-    mlir::gpu::BarrierOp::create(builder, loc);
+    lastInitInsertions.insert_or_assign(
+        builder.getInsertionBlock(),
+        std::make_pair(builder.saveInsertionPoint(), loc));
 
     // Helper function for extracting one index from bufferFullArray.
     auto extractBufferFull = [&](Location loc, Value idx) -> Value {
@@ -226,8 +235,7 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
         Value bufferEmpty = extractBufferEmpty(loc, op.getIdx());
         assert(user->hasAttr("async_task_id"));
         setAsyncTaskIds(bufferEmpty.getDefiningOp(), getAsyncTaskIds(user));
-        processConsumerReleaseOp(builder, op, bufferEmpty, numCTAs,
-                                 bufferEmptyCount);
+        processConsumerReleaseOp(builder, op, bufferEmpty, numCTAs);
         deprecatedOps.push_back(user);
         return true;
       }
@@ -261,6 +269,18 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
 
     deprecatedTokenOps.push_back(createTokenOp);
   });
+  for (const auto &entry : lastInitInsertions) {
+    OpBuilder syncBuilder(parentOp->getContext());
+    syncBuilder.restoreInsertionPoint(entry.second.first);
+    Location syncLoc = entry.second.second;
+    if (numCTAs > 1) {
+      ttpg::FenceAsyncSharedOp::create(syncBuilder, syncLoc,
+                                       /*bCluster=*/true);
+      ttpg::ClusterBarrierOp::create(syncBuilder, syncLoc);
+    } else {
+      mlir::gpu::BarrierOp::create(syncBuilder, syncLoc);
+    }
+  }
   for (auto op : deprecatedOps) {
     LLVM_DEBUG({
       LDBG("erasing deprecatedOps");
@@ -322,7 +342,6 @@ void lowerTokenOperations(Operation *parentOp, int numCTAs,
     op->erase();
   }
 
-  assert(numCTAs == 1 && "remote CTA is not supported yet");
   LLVM_DEBUG({
     LDBG("after lowering");
     parentOp->dump();
