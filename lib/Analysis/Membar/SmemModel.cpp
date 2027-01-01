@@ -25,9 +25,8 @@ bool mayCrossCTA(Operation *op, const MemoryAccess &access) {
   using namespace nvidia_gpu;
   // Init, inval and wait execute on the CTA that owns the mbarrier.
   if (gpu::lookupNumCTAs(op) == 1 ||
-      isa<InitBarrierOp, InvalBarrierOp, WaitBarrierOp,
-          ppu_gpu::InitBarrierOp, ppu_gpu::InvalBarrierOp,
-          ppu_gpu::WaitBarrierOp>(op))
+      isa<InitBarrierOp, InvalBarrierOp, WaitBarrierOp, ppu_gpu::InitBarrierOp,
+          ppu_gpu::InvalBarrierOp, ppu_gpu::WaitBarrierOp>(op))
     return false;
   if (access.isShared(gpu::SharedKind::Barrier))
     return hasCrossCTAMBarrierUse(cast<gpu::MBarrierOpInterface>(op)) ||
@@ -128,9 +127,8 @@ uint8_t payloadIssuer(Operation *op) {
   // Each issuing CTA elects a lane in its partition's warp zero.
   // Init and inval use thread zero before SM90.
   if (isa<ttng::InitBarrierOp, ttng::InvalBarrierOp, ppu_gpu::InitBarrierOp,
-          ppu_gpu::InvalBarrierOp, ttng::TMEMCopyOp,
-          ttng::CLCTryCancelOp, ttng::FenceMBarrierInitReleaseClusterOp,
-          ttng::MMAv5OpInterface>(op))
+          ppu_gpu::InvalBarrierOp, ttng::TMEMCopyOp, ttng::CLCTryCancelOp,
+          ttng::FenceMBarrierInitReleaseClusterOp, ttng::MMAv5OpInterface>(op))
     return ThreadEffects::Warp0Leader;
   return ThreadEffects::AnyIssuer;
 }

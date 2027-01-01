@@ -1482,7 +1482,8 @@ def test_reduce_partitioned(size, group_bit, broadcast_bits, op, dtype_str, prop
                     assert line.strip().startswith("redux.sync.")
             # LLVM may materialize the constant member mask in a PTX register.
             redux_calls = [
-                line for line in compiled.asm["llir"].splitlines() if "call" in line and "@llvm.nvvm.redux.sync." in line
+                line for line in compiled.asm["llir"].splitlines()
+                if "call" in line and "@llvm.nvvm.redux.sync." in line
             ]
             assert len(redux_calls) == expected_count
             assert all("i32 -1)" in line for line in redux_calls)

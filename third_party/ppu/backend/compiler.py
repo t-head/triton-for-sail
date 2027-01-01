@@ -142,15 +142,13 @@ def ppu_arch_from_capability(capability: int):
 
 
 _NVVM_FPRND_IMM = {"0": "rz", "1": "rn", "2": "rp", "3": "rm"}
-_NVVM_FADD_CALL_RE = re.compile(
-    r"@llvm\.nvvm\.fadd((?:\.ftz)?(?:\.sat)?)\.(f32|f64)"
-    r"\(([^,]+,\s*[^,]+),\s*(?:/\*\s*rnd=(r[nzpm])\s*\*/\s*)?i32\s+([0-3])\)")
+_NVVM_FADD_CALL_RE = re.compile(r"@llvm\.nvvm\.fadd((?:\.ftz)?(?:\.sat)?)\.(f32|f64)"
+                                r"\(([^,]+,\s*[^,]+),\s*(?:/\*\s*rnd=(r[nzpm])\s*\*/\s*)?i32\s+([0-3])\)")
 _NVVM_FADD_DECL_RE = re.compile(
     r"^declare\s+(float|double)\s+@llvm\.nvvm\.fadd((?:\.ftz)?(?:\.sat)?)\.(f32|f64)"
     r"\([^\n]*\)(.*)$", re.MULTILINE)
 _LLVM_IMMARG_COMMENT_RE = re.compile(r"/\*\s*[a-zA-Z0-9_]+=[a-zA-Z0-9_.]+\s*\*/\s*")
-_LLVM_CLMUL_DECL_RE = re.compile(
-    r"^declare\s+[^\n]*@llvm\.clmul\.((?:v\d+)?i\d+)\([^\n]*\).*$", re.MULTILINE)
+_LLVM_CLMUL_DECL_RE = re.compile(r"^declare\s+[^\n]*@llvm\.clmul\.((?:v\d+)?i\d+)\([^\n]*\).*$", re.MULTILINE)
 _LLVM_CLMUL_CALL_RE = re.compile(r"@llvm\.clmul\.((?:v\d+)?i\d+)\(")
 
 
@@ -233,9 +231,8 @@ def _downgrade_llvm_ir_for_ppu(llir: str) -> str:
             ret_ty, mods, ty_tag, attrs = m.groups()
             legacy_suffix = "f" if ty_tag == "f32" else "d"
             rnds = sorted(needed_decls.get((ty_tag, mods), ()))
-            return "\n".join(
-                f"declare {ret_ty} @llvm.nvvm.add.{rnd}{mods}.{legacy_suffix}({ret_ty}, {ret_ty}){attrs}"
-                for rnd in rnds)
+            return "\n".join(f"declare {ret_ty} @llvm.nvvm.add.{rnd}{mods}.{legacy_suffix}({ret_ty}, {ret_ty}){attrs}"
+                             for rnd in rnds)
 
         llir = _NVVM_FADD_DECL_RE.sub(_replace_decl, llir)
 

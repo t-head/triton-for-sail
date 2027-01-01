@@ -1,7 +1,6 @@
 import pytest
 import re
 import torch
-from types import SimpleNamespace
 
 import triton
 import triton.language as tl

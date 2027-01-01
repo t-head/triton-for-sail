@@ -955,7 +955,8 @@ void mlir::triton::ppu::populateElementwiseOpToLLVMPatterns(
   mlir::triton::populateElementwiseOpToLLVMPatterns(typeConverter, patterns,
                                                     axisInfoAnalysis, benefit);
   patterns.add<PPUExternElementwiseOpConversion>(
-      typeConverter, axisInfoAnalysis, PatternBenefit(benefit.getBenefit() + 1));
+      typeConverter, axisInfoAnalysis,
+      PatternBenefit(benefit.getBenefit() + 1));
 
 #define POPULATE_OP(SRC_OP, DST_OP)                                            \
   patterns.add<ElementwiseOpConversion<SRC_OP, DST_OP>>(                       \

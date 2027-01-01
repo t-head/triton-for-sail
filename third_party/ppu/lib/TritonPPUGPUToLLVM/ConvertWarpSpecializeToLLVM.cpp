@@ -221,6 +221,14 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
     createRegRealloc(b, maxnreg.getInt(), defRegs);
 
   WarpSpecializeCallbacks callbacks;
+  if (auto regs = wsOps.front().getActualRegisters(); direct && regs) {
+    // AllocateWarpGroups assigns a single limit to each hardware warpgroup.
+    llvm::DenseMap<int, int> representatives;
+    representatives.try_emplace(lowRegs, -1);
+    for (auto [i, cap] : llvm::enumerate(regs->drop_front()))
+      callbacks.workerRegisterPartitions.push_back(
+          representatives.try_emplace(std::min(256, cap), i).first->second);
+  }
   callbacks.createAllBarrier = [](TritonLLVMIRRewriter &b, unsigned barIdx) {
     createAllBarrier(b, barIdx);
   };

@@ -61,9 +61,9 @@ struct ProxyFenceInsertionPass
         Operation *before = node.op;
         membar::SyncKind action = actions[id % actions.size()];
         OpBuilder opBuilder(before);
-        FenceAsyncSharedOp::create(
-            opBuilder, before->getLoc(),
-            action == membar::SyncKind::ClusterProxyFence);
+        FenceAsyncSharedOp::create(opBuilder, before->getLoc(),
+                                   action ==
+                                       membar::SyncKind::ClusterProxyFence);
       }
     }
   }

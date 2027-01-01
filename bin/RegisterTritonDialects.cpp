@@ -199,16 +199,15 @@ void registerTritonDialects(mlir::DialectRegistry &registry) {
     plugin.registerDialects(registry);
   }
 
-  registry.insert<mlir::triton::TritonDialect, mlir::cf::ControlFlowDialect,
-                  mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect,
-                  mlir::triton::ppu_gpu::TritonPPUGPUDialect,
-                  mlir::triton::ppugpu::PPUGPUDialect,
-                  mlir::triton::ppuws::PPUWSDialect,
-                  mlir::triton::gpu::TritonGPUDialect,
-                  mlir::triton::instrument::TritonInstrumentDialect,
-                  mlir::math::MathDialect, mlir::arith::ArithDialect,
-                  mlir::scf::SCFDialect, mlir::gpu::GPUDialect,
-                  mlir::LLVM::LLVMDialect>();
+  registry.insert<
+      mlir::triton::TritonDialect, mlir::cf::ControlFlowDialect,
+      mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect,
+      mlir::triton::ppu_gpu::TritonPPUGPUDialect,
+      mlir::triton::ppugpu::PPUGPUDialect, mlir::triton::ppuws::PPUWSDialect,
+      mlir::triton::gpu::TritonGPUDialect,
+      mlir::triton::instrument::TritonInstrumentDialect,
+      mlir::math::MathDialect, mlir::arith::ArithDialect, mlir::scf::SCFDialect,
+      mlir::gpu::GPUDialect, mlir::LLVM::LLVMDialect>();
   mlir::triton::NVIDIA::registerNVVMDialect(registry);
   registry.insert<mlir::triton::nvgpu::NVGPUDialect,
                   mlir::triton::nvws::NVWSDialect,

@@ -208,13 +208,15 @@ std::optional<PPUBulkMatrixPlan> validatePPUBulkMatrixPacket(
         for (unsigned h = 0; h < elementsPerWord; ++h) {
           int64_t offset;
           if (transpose && elemBytes == 4) {
-            offset = (laneId % 4 + 4 * (word / 2)) * swizzleBytes +
-                     (laneId / 4 + 8 * (word % 2)) * 4;
+            offset = static_cast<int64_t>(laneId % 4 + 4 * (word / 2)) *
+                         swizzleBytes +
+                     static_cast<int64_t>(laneId / 4 + 8 * (word % 2)) * 4;
           } else {
             unsigned row = transpose ? 2 * (laneId % 4) + h : laneId / 4;
             unsigned col =
                 transpose ? 2 * (laneId / 4) : 4 * (laneId % 4) + h * elemBytes;
-            offset = heads[word] + row * swizzleBytes + col;
+            offset =
+                heads[word] + static_cast<int64_t>(row) * swizzleBytes + col;
           }
           int64_t expected = warpFrame + swizzlePPUMatrixOffset(
                                              warpColumn + offset, swizzleBytes);

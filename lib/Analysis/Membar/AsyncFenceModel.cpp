@@ -57,8 +57,7 @@ void AsyncFenceModel::describe(Node<AsyncFenceFacts> &node) {
                  dyn_cast<nvidia_gpu::AsyncCopyMbarrierArriveOp>(op)) {
     facts.event = Event::CopyArrival;
     facts.completionBarrier = getFootprint(arrive.getBarrier());
-  } else if (isa<nvidia_gpu::WaitBarrierOp,
-                 nvidia_gpu::BarrierTestWaitReportOp,
+  } else if (isa<nvidia_gpu::WaitBarrierOp, nvidia_gpu::BarrierTestWaitReportOp,
                  ppu_gpu::WaitBarrierOp>(op)) {
     facts.event = Event::WaitBarrier;
     facts.completionBarrier =
