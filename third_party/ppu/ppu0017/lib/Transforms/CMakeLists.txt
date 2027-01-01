@@ -23,4 +23,5 @@ add_triton_library(PPU0017Transforms
   TritonGPUIR
   TritonPPUGPUIR
   MLIRTransformUtils
+  MLIRNVVMDialect
 )
