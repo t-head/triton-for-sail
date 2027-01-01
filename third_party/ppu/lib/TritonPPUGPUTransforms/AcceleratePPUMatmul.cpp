@@ -25,6 +25,7 @@
 #include "TritonPPUGPUTransforms/Passes.h"
 #include "TritonPPUGPUTransforms/Utility.h"
 #include "mlir/Analysis/SliceAnalysis.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/TypeUtilities.h"
@@ -1270,6 +1271,56 @@ static void transposeDots(ModuleOp m) {
   }
 }
 
+// PPU0017 has fp16 WGMMA but no int8 MMA. Emulate int8 dots with fp16 inputs:
+// int8 is exact in fp16 and fp32 tile sums are exact below 2^24, so flushing
+// each K-tile to int32 (gated below) keeps the result exact for any K.
+static void emulateInt8Dots(ModuleOp m, int computeCapability) {
+  SmallVector<DotOp> toEmulate;
+  m.walk([&](DotOp dotOp) {
+    auto aTy = dyn_cast<RankedTensorType>(dotOp.getA().getType());
+    auto bTy = dyn_cast<RankedTensorType>(dotOp.getB().getType());
+    auto dTy = dyn_cast<RankedTensorType>(dotOp.getD().getType());
+    if (!aTy || !bTy || !dTy)
+      return;
+    Type ae = aTy.getElementType(), be = bTy.getElementType();
+    if (!ae.isInteger(8) || !be.isInteger(8) ||
+        !dTy.getElementType().isInteger(32))
+      return;
+    // Only emulate when no native MMA version supports this int8 dot.
+    if (getMMAVersionSafe(computeCapability, dotOp) != 0)
+      return;
+    // Exactness gate: the fp32 tile partial must stay strictly below 2^24.
+    // Operands are signless i8; the frontend only accepts tl.int8.
+    int64_t k = aTy.getShape().back();
+    if (k * 128 * 128 >= (int64_t(1) << 24))
+      return;
+    toEmulate.push_back(dotOp);
+  });
+  for (DotOp dotOp : toEmulate) {
+    OpBuilder builder(dotOp);
+    Location loc = dotOp.getLoc();
+    auto aTy = cast<RankedTensorType>(dotOp.getA().getType());
+    auto bTy = cast<RankedTensorType>(dotOp.getB().getType());
+    auto dTy = cast<RankedTensorType>(dotOp.getD().getType());
+    Type f16 = builder.getF16Type();
+    Type f32 = builder.getF32Type();
+    auto aF16Ty = RankedTensorType::get(aTy.getShape(), f16, aTy.getEncoding());
+    auto bF16Ty = RankedTensorType::get(bTy.getShape(), f16, bTy.getEncoding());
+    auto dF32Ty = RankedTensorType::get(dTy.getShape(), f32, dTy.getEncoding());
+    Value aF16 = arith::SIToFPOp::create(builder, loc, aF16Ty, dotOp.getA());
+    Value bF16 = arith::SIToFPOp::create(builder, loc, bF16Ty, dotOp.getB());
+    auto zeroAttr = DenseElementsAttr::get(dF32Ty, 0.0f);
+    Value zeroC = arith::ConstantOp::create(builder, loc, dF32Ty, zeroAttr);
+    auto tileDot =
+        DotOp::create(builder, loc, dF32Ty, aF16, bF16, zeroC,
+                      dotOp.getInputPrecision(), dotOp.getMaxNumImpreciseAcc());
+    Value tileI32 = arith::FPToSIOp::create(builder, loc, dTy, tileDot.getD());
+    Value res = arith::AddIOp::create(builder, loc, dotOp.getC(), tileI32);
+    dotOp.replaceAllUsesWith(res);
+    dotOp.erase();
+  }
+}
+
 } // namespace gpu
 } // namespace triton
 
@@ -1288,6 +1339,8 @@ public:
     mlir::ModuleOp m = getOperation();
 
     auto computeCapability = getPPUComputeCapability(m);
+    // Run before MMA selection so the emulated fp16 dots get accelerated.
+    mlir::triton::gpu::emulateInt8Dots(m, computeCapability);
     // We could do this generically if we manage to improve the heuristics
     // reverted in these two PRs https://github.com/triton-lang/triton/pull/5834
     // https://github.com/triton-lang/triton/pull/5837
