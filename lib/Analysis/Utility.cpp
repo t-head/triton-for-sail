@@ -1,7 +1,6 @@
 #include "triton/Analysis/Utility.h"
 
 #include <deque>
-#include <numeric>
 
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
@@ -18,6 +17,7 @@
 #include "triton/Tools/LinearLayout.h"
 #include "triton/Tools/Sys/GetEnv.hpp"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/bit.h"
 
 namespace mlir {
 
@@ -132,37 +132,78 @@ bool ReduceOpHelper::shouldPadScratch() {
       }))
     return false;
 
-  // Across 32 x 4-byte shared-memory banks (128B cycle), active writer lanes
-  // (multiDimLaneId[axis] == 0) step by `baseBytes * W` (unpadded) vs
-  // `baseBytes * (W + 1)` (padded) along each non-axis dim. Pad only when `+1`
-  // strictly increases the distinct bank count (avoiding futile padding when
-  // `baseBytes % 128 == 0`, which hurts 1-barrier vectorized loads).
+  // Enumerate the actual active writer lane bases from the LinearLayout
+  // (representative lanes with multiDimLaneId[axis] == 0) to compare distinct
+  // 4-byte SMEM banks (32-bank / 128B cycle) between unpadded stride W and
+  // padded stride W + 1. This avoids mispredicting bank counts for
+  // non-contiguous lane layouts.
+  auto *ctx = srcEncoding.getContext();
+  auto ll = toLinearLayout(srcTy);
+  auto kLane = StringAttr::get(ctx, "lane");
+  if (!ll.hasInDim(kLane))
+    return false;
+  const auto &laneBases = ll.getBases().lookup(kLane);
+  if (laneBases.size() > 6)
+    return false;
+  int32_t freeVarMask = ll.getFreeVariableMasks()[kLane];
+  size_t rank = srcShape.size();
+
+  SmallVector<ArrayRef<int32_t>, 6> activeLaneBases;
+  for (size_t bit = 0; bit < laneBases.size(); ++bit) {
+    if (freeVarMask & (1u << bit))
+      continue;
+    ArrayRef<int32_t> basis = laneBases[bit];
+    bool hasNonAxis = false;
+    for (size_t d = 0; d < rank; ++d)
+      if (d != axis && basis[d] != 0)
+        hasNonAxis = true;
+    if (basis[axis] != 0) {
+      // Conservatively skip padding if a lane bit mixes axis and non-axis dims.
+      if (hasNonAxis)
+        return false;
+      continue;
+    }
+    if (hasNonAxis)
+      activeLaneBases.push_back(basis);
+  }
+  if (activeLaneBases.empty())
+    return false;
+
   auto smemShape = getScratchRepShape();
   auto smemOrder = getOrderWithAxisAtBeginning();
-  auto threadsPerWarp = getThreadsPerWarp(srcEncoding, srcShape);
-  auto contigPerThread = getContigPerThread(srcTy);
-  constexpr uint64_t kBankCycleBytes = 128;
-  uint64_t prefixMod = 1;
-  for (size_t i = 1; i < smemOrder.size(); ++i) {
-    unsigned d = smemOrder[i];
-    uint64_t lanes = threadsPerWarp[d];
-    if (lanes > 1) {
-      uint64_t contigMod =
-          std::max<uint64_t>(1, contigPerThread[d]) % kBankCycleBytes;
-      for (Type ty : srcElementTypes) {
-        uint64_t elemBytes = ceil<unsigned>(ty.getIntOrFloatBitWidth(), 8);
-        uint64_t baseMod =
-            (contigMod * prefixMod * elemBytes) % kBankCycleBytes;
-        auto distinctBanks = [&](uint64_t stride) {
-          return std::min(lanes,
-                          kBankCycleBytes /
-                              std::gcd(baseMod * stride, kBankCycleBytes));
-        };
-        if (distinctBanks(sizeInterWarps + 1) > distinctBanks(sizeInterWarps))
-          return true;
+  size_t numActiveLanes = size_t{1} << activeLaneBases.size();
+  SmallVector<uint64_t, 64> nonAxisOffsets;
+  nonAxisOffsets.reserve(numActiveLanes);
+  for (size_t mask = 0; mask < numActiveLanes; ++mask) {
+    SmallVector<unsigned, 4> coords(rank, 0);
+    for (size_t bit = 0; bit < activeLaneBases.size(); ++bit) {
+      if (mask & (size_t{1} << bit)) {
+        for (size_t d = 0; d < rank; ++d)
+          coords[d] ^= static_cast<unsigned>(activeLaneBases[bit][d]);
       }
     }
-    prefixMod = (prefixMod * (smemShape[d] % kBankCycleBytes)) % kBankCycleBytes;
+    uint64_t nonAxisLinear = 0;
+    for (size_t i = smemOrder.size(); i-- > 1;) {
+      unsigned d = smemOrder[i];
+      nonAxisLinear = nonAxisLinear * smemShape[d] + coords[d];
+    }
+    nonAxisOffsets.push_back(nonAxisLinear);
+  }
+
+  constexpr unsigned kNumBanks = 32;
+  auto distinctBanks = [&](uint64_t stride, uint64_t elemBytes) {
+    uint32_t bankMask = 0;
+    for (uint64_t nonAxisOff : nonAxisOffsets) {
+      uint64_t byteOff = nonAxisOff * stride * elemBytes;
+      bankMask |= uint32_t{1} << ((byteOff / 4) % kNumBanks);
+    }
+    return llvm::popcount(bankMask);
+  };
+  for (Type ty : srcElementTypes) {
+    uint64_t elemBytes = ceil<unsigned>(ty.getIntOrFloatBitWidth(), 8);
+    if (distinctBanks(sizeInterWarps + 1, elemBytes) >
+        distinctBanks(sizeInterWarps, elemBytes))
+      return true;
   }
   return false;
 }

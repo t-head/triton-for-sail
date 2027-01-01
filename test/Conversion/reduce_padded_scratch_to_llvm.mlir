@@ -281,3 +281,59 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 8 : i32, "ttg.thr
     tt.return %0 : tensor<32x32xf32, #ttg.slice<{dim = 0, parent = #blocked_3d_mod128}>>
   }
 }
+
+// -----
+
+// Case 10 (Review reproducer): non-contiguous lane bases (`lane` skips 16 and
+// jumps to 32) on 2x64 f32 axis-0 reduction. Columns 0..15 and 32..47 alias
+// modulo 32 for both W=2 and W+1=3 (16 distinct banks in both cases). Must
+// stay unpadded at 512B and preserve vectorized 1-barrier loads (vector<2xi32>).
+#linear_noncontig_2w = #ttg.linear<{register = [[0, 16]], lane = [[0, 1], [0, 2], [0, 4], [0, 8], [0, 32]], warp = [[1, 0]], block = []}>
+// CHECK: module attributes {{{.*}}ttg.shared = 512 : i32
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 2 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @reduce_noncontiguous_lane_linear_2w_unpadded
+  // CHECK: st.shared
+  // CHECK: nvvm.barrier0
+  // CHECK: llvm.load {{.*}} : !llvm.ptr<3> -> vector<2xi32>
+  // CHECK-NOT: nvvm.barrier0
+  // CHECK: llvm.return
+  tt.func private @reduce_noncontiguous_lane_linear_2w_unpadded(%arg0: tensor<2x64xf32, #linear_noncontig_2w>) -> tensor<64xf32, #ttg.slice<{dim = 0, parent = #linear_noncontig_2w}>> {
+    %0 = "tt.reduce"(%arg0) <{axis = 0 : i32}> ({
+    ^bb0(%arg1: f32, %arg2: f32):
+      %1 = arith.addf %arg1, %arg2 : f32
+      tt.reduce.return %1 : f32
+    }) : (tensor<2x64xf32, #linear_noncontig_2w>) -> tensor<64xf32, #ttg.slice<{dim = 0, parent = #linear_noncontig_2w}>>
+    tt.return %0 : tensor<64xf32, #ttg.slice<{dim = 0, parent = #linear_noncontig_2w}>>
+  }
+}
+
+// -----
+
+// Case 11: Same non-contiguous lane bases with 4 warps (4x64 f32, W=4).
+// W=4 collapses the 16 unique columns mod 32 into 8 banks, while W+1=5
+// restores all 16 banks (16 > 8), so padding to stride 5 (1280B) IS applied.
+#linear_noncontig_4w = #ttg.linear<{register = [[0, 16]], lane = [[0, 1], [0, 2], [0, 4], [0, 8], [0, 32]], warp = [[1, 0], [2, 0]], block = []}>
+// CHECK: module attributes {{{.*}}ttg.shared = 1280 : i32
+module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: @reduce_noncontiguous_lane_linear_4w_padded
+  // CHECK: st.shared
+  // CHECK: nvvm.barrier0
+  // CHECK: llvm.xor
+  // CHECK: %[[C5_LD:.*]] = llvm.mlir.constant(5 : i32) : i32
+  // CHECK-NEXT: %[[LD_MUL:.*]] = llvm.mul {{.*}}, %[[C5_LD]] : i32
+  // CHECK-NEXT: %[[LD_OFF:.*]] = llvm.add %[[LD_MUL]], {{.*}} : i32
+  // CHECK-NEXT: %[[LD_PTR:.*]] = llvm.getelementptr {{.*}}[%[[LD_OFF]]] : (!llvm.ptr<3>, i32) -> !llvm.ptr<3>, f32
+  // CHECK-NOT: vector<4xi32>
+  // CHECK-NOT: vector<2xi32>
+  // CHECK: llvm.load %[[LD_PTR]] : !llvm.ptr<3> -> f32
+  // CHECK-NOT: nvvm.barrier0
+  // CHECK: llvm.return
+  tt.func private @reduce_noncontiguous_lane_linear_4w_padded(%arg0: tensor<4x64xf32, #linear_noncontig_4w>) -> tensor<64xf32, #ttg.slice<{dim = 0, parent = #linear_noncontig_4w}>> {
+    %0 = "tt.reduce"(%arg0) <{axis = 0 : i32}> ({
+    ^bb0(%arg1: f32, %arg2: f32):
+      %1 = arith.addf %arg1, %arg2 : f32
+      tt.reduce.return %1 : f32
+    }) : (tensor<4x64xf32, #linear_noncontig_4w>) -> tensor<64xf32, #ttg.slice<{dim = 0, parent = #linear_noncontig_4w}>>
+    tt.return %0 : tensor<64xf32, #ttg.slice<{dim = 0, parent = #linear_noncontig_4w}>>
+  }
+}
