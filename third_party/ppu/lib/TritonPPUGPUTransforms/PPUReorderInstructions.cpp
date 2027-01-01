@@ -14,6 +14,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 #include "mlir/Transforms/RegionUtils.h"
+#include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
@@ -340,6 +341,145 @@ public:
       }
     });
     dumpIR("Stage6: move LocalLoad right after previous DotOp");
+
+    // Stage7: Hoist multi-buffered TMA prefetch ops (BarrierExpect +
+    // AsyncTMACopyGlobalToLocal) right after the last warp_group_dot_wait(0)
+    // preceding a trailing async WarpGroupDotOp, when TMA targets a distinct
+    // stage buffer index. Overlaps next-stage TMA with Softmax + trailing
+    // WGMMA.
+    m.walk([&](scf::ForOp forOp) {
+      namespace ttpg = mlir::triton::ppu_gpu;
+      Block *body = forOp.getBody();
+      ttpg::WarpGroupDotWaitOp wait0Op = nullptr;
+      SmallVector<Operation *> tmaGroup;
+      SmallVector<ttpg::AsyncTMACopyGlobalToLocalOp> tmaCopies;
+      SmallVector<ttpg::BarrierExpectOp> expectOps;
+      SmallVector<ttpg::WaitBarrierOp> waitBars;
+      bool hasDotAfterWait0 = false;
+
+      // Pass 1: find the last wait(0) before the first trailing TMA op that has
+      // at least one WarpGroupDotOp between that wait(0) and the TMA op.
+      SmallVector<ttpg::WarpGroupDotWaitOp> allWait0s;
+      Operation *firstTmaOp = nullptr;
+      for (Operation &op : body->without_terminator()) {
+        if (auto wb = dyn_cast<ttpg::WaitBarrierOp>(&op))
+          waitBars.push_back(wb);
+        if (auto w = dyn_cast<ttpg::WarpGroupDotWaitOp>(&op)) {
+          if (w.getPendings() == 0 && !firstTmaOp)
+            allWait0s.push_back(w);
+        } else if (isa<ttpg::AsyncTMACopyGlobalToLocalOp>(&op)) {
+          if (!firstTmaOp)
+            firstTmaOp = &op;
+        }
+      }
+      if (allWait0s.empty() || !firstTmaOp || waitBars.empty())
+        return;
+      wait0Op = allWait0s.back();
+
+      for (Operation *cur = wait0Op->getNextNode();
+           cur && cur != body->getTerminator(); cur = cur->getNextNode()) {
+        if (isa<ttpg::WarpGroupDotOp, ttpg::WarpGroupDotScaledOp>(cur)) {
+          if (tmaCopies.empty())
+            hasDotAfterWait0 = true;
+        } else if (auto expOp = dyn_cast<ttpg::BarrierExpectOp>(cur)) {
+          expectOps.push_back(expOp);
+          tmaGroup.push_back(cur);
+        } else if (auto tmaOp =
+                       dyn_cast<ttpg::AsyncTMACopyGlobalToLocalOp>(cur)) {
+          tmaCopies.push_back(tmaOp);
+          tmaGroup.push_back(cur);
+        }
+      }
+      if (!hasDotAfterWait0 || tmaCopies.empty())
+        return;
+
+      DenseSet<Value> writeIndices;
+      DenseSet<Value> writeAllocs;
+      for (auto tmaOp : tmaCopies) {
+        auto idxOp =
+            tmaOp.getResult().getDefiningOp<triton::gpu::MemDescIndexOp>();
+        if (!idxOp)
+          return;
+        auto srcTy = idxOp.getSrc().getType();
+        if (srcTy.getRank() < 2 || srcTy.getShape()[0] < 2)
+          return;
+        writeIndices.insert(idxOp.getIndex());
+        writeAllocs.insert(idxOp.getSrc());
+      }
+      for (auto expOp : expectOps) {
+        auto idxOp =
+            expOp.getAlloc().getDefiningOp<triton::gpu::MemDescIndexOp>();
+        if (!idxOp)
+          return;
+        auto srcTy = idxOp.getSrc().getType();
+        if (srcTy.getRank() < 2 || srcTy.getShape()[0] < 2)
+          return;
+        writeIndices.insert(idxOp.getIndex());
+      }
+      for (auto wb : waitBars) {
+        auto idxOp = wb.getAlloc().getDefiningOp<triton::gpu::MemDescIndexOp>();
+        if (!idxOp || writeIndices.contains(idxOp.getIndex()))
+          return;
+      }
+
+      Operation *firstTmaAnchor = tmaGroup.front();
+      for (Operation *cur = wait0Op->getNextNode();
+           cur && cur != firstTmaAnchor; cur = cur->getNextNode()) {
+        if (auto idxOp = dyn_cast<triton::gpu::MemDescIndexOp>(cur)) {
+          if (writeAllocs.contains(idxOp.getSrc()) &&
+              writeIndices.contains(idxOp.getIndex())) {
+            bool onlyUsedByTma =
+                llvm::all_of(idxOp->getUsers(), [&](Operation *u) {
+                  return isa<ttpg::AsyncTMACopyGlobalToLocalOp,
+                             ttpg::BarrierExpectOp>(u);
+                });
+            if (!onlyUsedByTma)
+              return;
+          }
+        }
+      }
+
+      SmallVector<Operation *> toHoist;
+      DenseSet<Operation *> visited;
+      std::function<bool(Operation *)> collectSlice =
+          [&](Operation *op) -> bool {
+        if (!visited.insert(op).second)
+          return true;
+        if (op->getBlock() != body)
+          return true;
+        if (!wait0Op->isBeforeInBlock(op))
+          return true;
+        bool isTmaOrExp =
+            isa<ttpg::BarrierExpectOp, ttpg::AsyncTMACopyGlobalToLocalOp>(op);
+        bool isScalarLoad = false;
+        if (auto ld = dyn_cast<triton::LoadOp>(op))
+          isScalarLoad = !isa<RankedTensorType>(ld.getType());
+        if (!isTmaOrExp && !isScalarLoad &&
+            !isa<triton::gpu::MemDescIndexOp>(op) && !isPure(op))
+          return false;
+        for (Value operand : op->getOperands()) {
+          if (Operation *def = operand.getDefiningOp()) {
+            if (!collectSlice(def))
+              return false;
+          }
+        }
+        toHoist.push_back(op);
+        return true;
+      };
+      for (Operation *op : tmaGroup) {
+        if (!collectSlice(op))
+          return;
+      }
+      llvm::sort(toHoist, [](Operation *a, Operation *b) {
+        return a->isBeforeInBlock(b);
+      });
+      Operation *insertAfter = wait0Op;
+      for (Operation *op : toHoist) {
+        op->moveAfter(insertAfter);
+        insertAfter = op;
+      }
+    });
+    dumpIR("Stage7: hoist multi-buffered TMA prefetch after wait(0)");
 
     return;
   }
