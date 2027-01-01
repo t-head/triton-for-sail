@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <deque>
 
+#include "TritonPPUGPUTransforms/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -8,13 +9,12 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
+#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/LinearLayoutConversions.h"
 #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
-#include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
-#include "TritonPPUGPUTransforms/Passes.h"
 #include "llvm/ADT/DenseSet.h"
 
 namespace ttg = mlir::triton::gpu;
@@ -349,6 +349,86 @@ void assignDotCGALayout(triton::DotOp dot) {
   convertOpResultsFromLayouts(dot.getOperation(), {newDLayout});
 }
 
+void assignDotScaledCGALayout(triton::DotScaledOp dot) {
+  MLIRContext *ctx = dot.getContext();
+
+  auto aTy = cast<RankedTensorType>(dot.getA().getType());
+  auto bTy = cast<RankedTensorType>(dot.getB().getType());
+  auto dTy = cast<RankedTensorType>(dot.getC().getType());
+
+  auto dLayout = dyn_cast<ttg::BlockedEncodingAttr>(dTy.getEncoding());
+  if (!dLayout)
+    return;
+
+  unsigned numCTAs = ttg::getNumCTAs(dLayout);
+  auto ctaSplit = getDotCGASplit(dTy.getShape(), numCTAs);
+  SmallVector<unsigned> ctaOrder;
+  for (unsigned dim = dTy.getRank(); dim > 0; --dim)
+    ctaOrder.push_back(dim - 1);
+
+  OpBuilder builder(dot);
+  int threadsPerWarp = ttg::lookupThreadsPerWarp(builder);
+  int numWarps = ttg::lookupNumWarps(dot);
+
+  auto newCGALayout =
+      ttg::CGAEncodingAttr::fromSplitParams(ctx, ctaSplit, ctaSplit, ctaOrder);
+  auto newDLayout = ttg::BlockedEncodingAttr::get(
+      ctx, dTy.getShape(), dLayout.getSizePerThread(), dLayout.getOrder(),
+      numWarps, threadsPerWarp, newCGALayout);
+
+  unsigned rank = dTy.getRank();
+  SmallVector<unsigned> splitA(rank, 1);
+  SmallVector<unsigned> splitB(rank, 1);
+  for (unsigned dim = 0; dim + 2 < rank; ++dim) {
+    splitA[dim] = ctaSplit[dim];
+    splitB[dim] = ctaSplit[dim];
+  }
+  splitA[rank - 2] = ctaSplit[rank - 2];
+  splitB[rank - 1] = ctaSplit[rank - 1];
+
+  auto cgaA =
+      ttg::CGAEncodingAttr::fromSplitParams(ctx, ctaSplit, splitA, ctaOrder);
+  auto cgaB =
+      ttg::CGAEncodingAttr::fromSplitParams(ctx, ctaSplit, splitB, ctaOrder);
+  auto newALayout = getRematerializationLayout(aTy, cgaA, dot);
+  auto newBLayout = getRematerializationLayout(bTy, cgaB, dot);
+  if (failed(newALayout) || failed(newBLayout))
+    return;
+
+  SmallVector<Attribute> operandLayouts;
+  for (Value operand : dot->getOperands()) {
+    if (operand == dot.getA()) {
+      operandLayouts.push_back(*newALayout);
+    } else if (operand == dot.getB()) {
+      operandLayouts.push_back(*newBLayout);
+    } else if (operand == dot.getC()) {
+      operandLayouts.push_back(newDLayout);
+    } else if (operand == dot.getAScale()) {
+      auto sTy = cast<RankedTensorType>(operand.getType());
+      auto sLayout = getRematerializationLayout(sTy, cgaA, dot);
+      operandLayouts.push_back(succeeded(sLayout) ? *sLayout
+                                                  : sTy.getEncoding());
+    } else if (operand == dot.getBScale()) {
+      auto sTy = cast<RankedTensorType>(operand.getType());
+      SmallVector<unsigned> splitBS(rank, 1);
+      for (unsigned dim = 0; dim + 2 < rank; ++dim)
+        splitBS[dim] = ctaSplit[dim];
+      splitBS[rank - 2] = ctaSplit[rank - 1];
+      auto cgaBS = ttg::CGAEncodingAttr::fromSplitParams(ctx, ctaSplit, splitBS,
+                                                         ctaOrder);
+      auto sLayout = getRematerializationLayout(sTy, cgaBS, dot);
+      operandLayouts.push_back(succeeded(sLayout) ? *sLayout
+                                                  : sTy.getEncoding());
+    } else {
+      auto ty = dyn_cast<RankedTensorType>(operand.getType());
+      operandLayouts.push_back(ty ? ty.getEncoding() : Attribute());
+    }
+  }
+
+  convertOpOperandsToLayouts(dot.getOperation(), operandLayouts);
+  convertOpResultsFromLayouts(dot.getOperation(), {newDLayout});
+}
+
 ttg::CGAEncodingAttr getReduceCGALayout(triton::ReduceOp reduce,
                                         RankedTensorType srcTy,
                                         ttg::CGAEncodingAttr srcCGA) {
@@ -435,6 +515,8 @@ struct AssignCGALayoutsPass
     mod.walk([&](Operation *op) {
       if (auto dot = dyn_cast<triton::DotOp>(op))
         assignDotCGALayout(dot);
+      if (auto dotScaled = dyn_cast<triton::DotScaledOp>(op))
+        assignDotScaledCGALayout(dotScaled);
       if (auto reduce = dyn_cast<triton::ReduceOp>(op))
         assignReduceCGALayout(reduce);
     });
