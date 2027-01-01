@@ -33,7 +33,11 @@
 #include "passes.h"
 #include "ppu/include/Dialect/PPUWS/Transforms/Passes.h"
 #include "ppu/ppu0017/include/Transforms/Passes.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Dominators.h"
+#include "llvm/IR/InlineAsm.h"
+#include "llvm/IR/Instructions.h"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -350,6 +354,86 @@ void init_triton_ppu(py::module_ &m) {
         self.gemm(A_shape[0], B_shape[0], A_shape[1], A_ptr, B_ptr, C_ptr,
                   D_ptr, dtype, alpha, beta);
       });
+
+  // Attach !{"llvm.wgmma.pipeline"} and !{"llvm.loop.unroll.disable"} to
+  // innermost 2-unrolled async WGMMA loops (>=2 commit_group & >=2 wait(1),
+  // 0 wait(0)) so ppu-llc enables interleaved WGMMA pipelining.
+  m.def("attach_wgmma_pipeline_metadata", [](llvm::Module *mod) {
+    using namespace llvm;
+    auto &ctx = mod->getContext();
+    auto *mdPipe =
+        MDNode::get(ctx, {MDString::get(ctx, "llvm.wgmma.pipeline")});
+    auto *mdUnroll =
+        MDNode::get(ctx, {MDString::get(ctx, "llvm.loop.unroll.disable")});
+
+    for (Function &F : *mod) {
+      if (F.isDeclaration())
+        continue;
+      DominatorTree DT(F);
+      LoopInfo LI(DT);
+      for (Loop *L : LI.getLoopsInPreorder()) {
+        if (!L->isInnermost())
+          continue;
+        unsigned nCommit = 0, nWait1 = 0, nWait0 = 0;
+        for (BasicBlock *BB : L->blocks()) {
+          for (Instruction &I : *BB) {
+            auto *CB = dyn_cast<CallBase>(&I);
+            if (!CB)
+              continue;
+            StringRef text;
+            if (auto *IA = dyn_cast<InlineAsm>(CB->getCalledOperand())) {
+              text = IA->getAsmString();
+            } else if (auto *Callee = CB->getCalledFunction()) {
+              text = Callee->getName();
+            }
+            if (text.contains("wgmma.commit_group.sync.aligned") ||
+                text.contains("wgmma.commit.group.sync.aligned"))
+              ++nCommit;
+            if (text.contains("wgmma.wait_group.sync.aligned 1"))
+              ++nWait1;
+            if (text.contains("wgmma.wait_group.sync.aligned 0"))
+              ++nWait0;
+          }
+        }
+        if (nCommit < 2 || nWait1 < 2 || nWait0 != 0)
+          continue;
+        SmallVector<BasicBlock *, 4> latches;
+        L->getLoopLatches(latches);
+        for (BasicBlock *Latch : latches) {
+          Instruction *Term = Latch->getTerminator();
+          if (!Term)
+            continue;
+          SmallVector<Metadata *, 4> ops;
+          ops.push_back(nullptr);
+          bool hasPipe = false, hasUnroll = false;
+          if (MDNode *existing = Term->getMetadata(LLVMContext::MD_loop)) {
+            for (unsigned i = 1; i < existing->getNumOperands(); ++i) {
+              Metadata *op = existing->getOperand(i).get();
+              if (auto *sub = dyn_cast_or_null<MDNode>(op)) {
+                if (sub->getNumOperands() >= 1) {
+                  if (auto *s = dyn_cast_or_null<MDString>(
+                          sub->getOperand(0).get())) {
+                    if (s->getString() == "llvm.wgmma.pipeline")
+                      hasPipe = true;
+                    if (s->getString() == "llvm.loop.unroll.disable")
+                      hasUnroll = true;
+                  }
+                }
+              }
+              ops.push_back(op);
+            }
+          }
+          if (!hasPipe)
+            ops.push_back(mdPipe);
+          if (!hasUnroll)
+            ops.push_back(mdUnroll);
+          MDNode *loopID = MDNode::getDistinct(ctx, ops);
+          loopID->replaceOperandWith(0, loopID);
+          Term->setMetadata(LLVMContext::MD_loop, loopID);
+        }
+      }
+    }
+  });
 
   m.def("has_extern_deps", [](llvm::Module *dstMod) -> bool {
     // `global_smem` is special cased in Triton, so we ignore it here.

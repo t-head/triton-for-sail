@@ -321,6 +321,32 @@ struct ArriveBarrierOpConversion
     // Arrive has block-level semantics and can signal other partitions.
     ttg::BarrierOp::create(rewriter, loc, ttg::AddrSpace::Local);
     Value id = getThreadId(rewriter, loc);
+    if (auto clusterAttr =
+            op->getAttrOfType<IntegerAttr>("ppu.cluster_arrive")) {
+      int numCTAs = clusterAttr.getInt();
+      Value pred = b.icmp_ult(id, b.i32_val(numCTAs));
+      if (op.getPred())
+        pred = b.and_(pred, adaptor.getPred());
+      Value rank = b.and_(id, b.i32_val(numCTAs - 1));
+      std::stringstream tixAsm;
+      tixAsm << "{\n\t.reg .u32 remAddr;\n"
+             << "\tmapa.shared::cluster.u32 remAddr, $1, $2;\n"
+             << "\t@$0 mbarrier.arrive.shared::cluster.b64 _, [remAddr]";
+      if (op.getCount() > 1)
+        tixAsm << ", " << op.getCount();
+      tixAsm << ";\n}";
+      TIXBuilder tixBuilder;
+      SmallVector<TIXBuilder::Operand *, 3> operands = {
+          tixBuilder.newOperand(pred, "b"),
+          tixBuilder.newOperand(smemObj.getBase(), "r"),
+          tixBuilder.newOperand(rank, "r")};
+      auto arriveOp = *tixBuilder.create(tixAsm.str());
+      arriveOp(operands, /*onlyAttachMLIRArgs=*/true);
+      tixBuilder.launch(rewriter, loc, void_ty(getContext()));
+      rewriter.eraseOp(op);
+      return success();
+    }
+
     Value pred = b.icmp_eq(id, b.i32_val(0));
     bool isCrossClusterBarrier =
         LLVM::PPU::getCGABroadcastMask(barrierTy) != 0;

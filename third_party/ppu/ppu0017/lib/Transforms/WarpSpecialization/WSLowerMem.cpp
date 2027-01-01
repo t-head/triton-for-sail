@@ -171,7 +171,7 @@ createLocalCopy(const DenseMap<Channel *, Value> &bufferMap, Channel *channel,
 
 int getTMALoadSize(tt::DescriptorLoadOp &tmaLoad) {
   auto tensorTy = cast<RankedTensorType>(tmaLoad->getResult(0).getType());
-  int loadSize = product(tensorTy.getShape());
+  int loadSize = product(ttg::getShapePerCTA(tensorTy));
   return loadSize * tensorTy.getElementType().getIntOrFloatBitWidth() / 8;
 }
 
@@ -239,28 +239,86 @@ Operation *optimizeTMALoads(OpBuilderWithAsyncTaskIds &builder,
                                                     buffer, bufferIdx, true);
     copy = builder.createWithAsyncTaskIds<ttpg::AsyncTMACopyGlobalToLocalOp>(
         loc, tmaLoad.getDesc(), tmaLoad.getIndices(), prodBarrier,
-        pipelineBuffer, pred, /*multicast=*/false, /*isVolatile=*/false);
+        pipelineBuffer, pred, /*multicast=*/true, /*isVolatile=*/false);
   }
 
-  // Create a wait_barrier before the first consumer.
-  builder.setInsertionPoint(headConsumer);
-  builder.setAsyncTaskIdsFromOp(headConsumer);
+  // Collect union of all consumer task IDs across fused TMA loads.
+  SmallVector<AsyncTaskId> allConsumerTasks;
+  for (auto &tmaLoad : tmaLoads) {
+    for (Operation *u : tmaLoad.getResult().getUsers()) {
+      for (auto tid : getAsyncTaskIds(u)) {
+        if (!llvm::is_contained(allConsumerTasks, tid))
+          allConsumerTasks.push_back(tid);
+      }
+    }
+  }
+  llvm::sort(allConsumerTasks);
+  if (allConsumerTasks.empty())
+    allConsumerTasks = getAsyncTaskIds(headConsumer);
+
+  // Convert all consumers to local_load at headConsumer with each load's own
+  // consumer task IDs (foldLocalLoads later turns LocalLoad->LocalAlloc into a
+  // pure SMEM view with zero data access before the DotOp).
+  bool allUsersAreLocalAlloc = true;
+  for (auto [tmaLoad, buffer] : zip(tmaLoads, buffers)) {
+    SmallVector<AsyncTaskId> loadTasks;
+    for (Operation *u : tmaLoad.getResult().getUsers()) {
+      if (!isa<ttg::LocalAllocOp>(u))
+        allUsersAreLocalAlloc = false;
+      for (auto tid : getAsyncTaskIds(u)) {
+        if (!llvm::is_contained(loadTasks, tid))
+          loadTasks.push_back(tid);
+      }
+    }
+    llvm::sort(loadTasks);
+    builder.setInsertionPoint(headConsumer);
+    builder.setAsynTaskIdsFromArray(loadTasks.empty() ? allConsumerTasks
+                                                      : loadTasks);
+    auto pipelineBuffer = getBufferForPipelineStage(
+        builder, tmaLoad.getType(), buffer, bufferIdxExtract, false);
+    auto sharedLoad = builder.createWithAsyncTaskIds<ttg::LocalLoadOp>(
+        loc, tmaLoad.getType(), pipelineBuffer);
+    tmaLoad.getResult().replaceAllUsesWith(sharedLoad.getResult());
+    tmaLoad.erase();
+  }
+
+  // Place WaitBarrierOp right before the first DotOp after headConsumer
+  // (when all TMA loads feed LocalAlloc and no non-view user precedes it) so
+  // independent global scale loads issue before WaitBarrierOp and overlap with
+  // TMA wait + previous WGMMA.
+  Operation *waitPoint = headConsumer;
+  if (allUsersAreLocalAlloc) {
+    Operation *firstDot = nullptr;
+    for (Operation *op = headConsumer; op; op = op->getNextNode()) {
+      if (isa<mlir::triton::DotOpInterface>(op)) {
+        firstDot = op;
+        break;
+      }
+      // If any op before firstDot reads from SMEM directly (not pure view),
+      // stop sinking the barrier wait.
+      if (isa<ttg::LocalLoadOp, ttg::LocalStoreOp, ttpg::WaitBarrierOp>(op) &&
+          op != headConsumer) {
+        bool isOurLoad = false;
+        if (auto ll = dyn_cast<ttg::LocalLoadOp>(op)) {
+          if (auto idx = dyn_cast_or_null<ttg::MemDescIndexOp>(
+                  ll.getSrc().getDefiningOp())) {
+            isOurLoad = llvm::is_contained(buffers, idx.getSrc());
+          }
+        }
+        if (!isOurLoad)
+          break;
+      }
+    }
+    if (firstDot)
+      waitPoint = firstDot;
+  }
+  builder.setInsertionPoint(waitPoint);
+  builder.setAsynTaskIdsFromArray(allConsumerTasks);
   auto consBarrier =
       getBarrierForPipelineStage(builder, barrierAlloc, bufferIdxExtract);
   phase = builder.createWithAsyncTaskIds<arith::ExtSIOp>(
       loc, builder.getI32Type(), phase);
   builder.createWithAsyncTaskIds<ttpg::WaitBarrierOp>(loc, consBarrier, phase);
-
-  // Convert all the consumers to local_load
-  for (auto [tmaLoad, buffer] : zip(tmaLoads, buffers)) {
-    auto pipelineBuffer = getBufferForPipelineStage(
-        builder, tmaLoad.getType(), buffer, bufferIdxExtract, false);
-    auto sharedLoad = builder.createWithAsyncTaskIds<ttg::LocalLoadOp>(
-        loc, tmaLoad.getType(), pipelineBuffer);
-
-    tmaLoad.getResult().replaceAllUsesWith(sharedLoad.getResult());
-    tmaLoad.erase();
-  }
   return copy;
 }
 
