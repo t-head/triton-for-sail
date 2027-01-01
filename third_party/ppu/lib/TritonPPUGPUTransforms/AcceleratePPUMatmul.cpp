@@ -459,8 +459,10 @@ warpsPerTileMmaV4(DotOpInterface dotOp, const ArrayRef<int64_t> shape,
   // the same warp.
   if (llvm::find_if(slices, [](Operation *op) {
         return isa<mlir::triton::DotOpInterface>(op);
-      }) != slices.end())
-    return {(unsigned)numWarps, 1};
+      }) != slices.end()) {
+    if (shape[0] >= 16 * numWarps)
+      return {(unsigned)numWarps, 1};
+  }
 
   // For MMAv3, the smallest indivisible unit of warp shape is (4, 1).
   SmallVector<unsigned, 2> ret = {4, 1};
