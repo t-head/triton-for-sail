@@ -53,18 +53,20 @@ public:
     }
 
     // Compute a shared memory base per operand.
-    auto smemShape = helper.getScratchRepShape();
+    bool padSmem = helper.shouldPadScratch();
+    auto paddedSmemShape = helper.getPaddedScratchRepShape();
 
-    SmallVector<Value> smemBases =
-        getSmemBases(op, product<unsigned>(smemShape), rewriter, targetInfo);
+    SmallVector<Value> smemBases = getSmemBases(
+        op, product<unsigned>(paddedSmemShape), rewriter, targetInfo);
 
-    storeWarpReduceToSharedMemory(helper, accs, indices, smemBases, rewriter);
+    storeWarpReduceToSharedMemory(helper, paddedSmemShape, accs, indices,
+                                  smemBases, rewriter);
 
     sync(rewriter, loc, op);
 
     if (shouldUseSingleBarrierInterWarpReduce(helper, accs.size())) {
-      loadAndReduceAcrossWarpsAndPackResult(helper, smemShape, smemBases,
-                                            rewriter);
+      loadAndReduceAcrossWarpsAndPackResult(helper, paddedSmemShape, padSmem,
+                                            smemBases, rewriter);
       return success();
     }
 
@@ -74,7 +76,7 @@ public:
     //
     // Each thread needs to process:
     //   elemsPerThread = sizeInterWarps * s1 * s2 .. Sn / numThreads
-    accumulatePartialReductions(helper, smemBases, rewriter);
+    accumulatePartialReductions(helper, padSmem, smemBases, rewriter);
 
     // We could avoid this barrier in some of the layouts, however this is not
     // the general case.
@@ -82,7 +84,7 @@ public:
     sync(rewriter, loc, op);
 
     // set output values
-    loadReductionAndPackResult(helper, smemShape, smemBases, rewriter);
+    loadReductionAndPackResult(helper, paddedSmemShape, smemBases, rewriter);
 
     return success();
   }
@@ -236,7 +238,7 @@ private:
   }
 
   void storeWarpReduceToSharedMemory(
-      ReduceOpHelper &helper,
+      ReduceOpHelper &helper, SmallVector<unsigned> smemShape,
       std::map<SmallVector<unsigned>, SmallVector<Value>> &accs,
       std::map<SmallVector<unsigned>, SmallVector<Value>> &indices,
       SmallVector<Value> &smemBases,
@@ -248,7 +250,6 @@ private:
         mlir::cast<DistributedEncodingTrait>(helper.getSrcLayout());
     auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
     unsigned axis = op.getAxis();
-    auto smemShape = helper.getScratchRepShape();
 
     // Lezcano: We should move all the shared memory logic to use LLs natively
     auto srcShape = helper.getSrcShape();
@@ -376,17 +377,19 @@ private:
   // Load `sizeInterWarps` contiguous warp-partial values starting at `basePtr`.
   // Because `smemOrder[0] == axis` and `basePtr` corresponds to `axis == 0`,
   // the `sizeInterWarps` partials are contiguous and aligned to
-  // `vec * sizeof(elemTy)` whenever `allocOffset` is aligned.
+  // `vec * sizeof(elemTy)` whenever `allocOffset` is aligned and the scratch
+  // stride is not padded to an odd (`sizeInterWarps + 1`) stride.
   SmallVector<Value> loadWarpPartials(Location loc,
                                       ConversionPatternRewriter &rewriter,
                                       Value basePtr, Type elemTy,
                                       unsigned sizeInterWarps,
-                                      uint64_t allocOffset) const {
+                                      uint64_t allocOffset,
+                                      bool padSmem) const {
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     unsigned elemBitwidth =
         elemTy.isIntOrFloat() ? elemTy.getIntOrFloatBitWidth() : 0;
     unsigned vec = 1;
-    if (elemBitwidth >= 8 && elemBitwidth <= 64 &&
+    if (!padSmem && elemBitwidth >= 8 && elemBitwidth <= 64 &&
         llvm::isPowerOf2_32(elemBitwidth)) {
       vec = std::min<unsigned>(sizeInterWarps, 128 / elemBitwidth);
       while (vec > 1 && (allocOffset % (vec * (elemBitwidth / 8)) != 0))
@@ -420,7 +423,7 @@ private:
                                  triton::ReduceOp op,
                                  SmallVector<Value> &smemBases,
                                  Value baseOffset, unsigned sizeInterWarps,
-                                 uint64_t allocOffset) const {
+                                 uint64_t allocOffset, bool padSmem) const {
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     unsigned numOperands = op.getNumOperands();
 
@@ -433,7 +436,7 @@ private:
               ? b.gep(smemBases[i].getType(), elemTy, smemBases[i], baseOffset)
               : smemBases[i];
       SmallVector<Value> warpVals = loadWarpPartials(
-          loc, rewriter, basePtr, elemTy, sizeInterWarps, allocOffset);
+          loc, rewriter, basePtr, elemTy, sizeInterWarps, allocOffset, padSmem);
       for (unsigned w = 0; w < sizeInterWarps; ++w)
         partials[w][i] = warpVals[w];
     }
@@ -453,7 +456,7 @@ private:
   // warp partial results for its output element(s) directly from shared memory
   // and combines them in registers.
   void loadAndReduceAcrossWarpsAndPackResult(
-      ReduceOpHelper &helper, SmallVector<unsigned> smemShape,
+      ReduceOpHelper &helper, SmallVector<unsigned> smemShape, bool padSmem,
       SmallVector<Value> &smemBases,
       ConversionPatternRewriter &rewriter) const {
     triton::ReduceOp op = helper.getOperation();
@@ -492,7 +495,7 @@ private:
                                     resultShape, smemShape, smemOrder);
           SmallVector<Value> reduced = loadAndReduceElementFromShared(
               loc, rewriter, op, smemBases, readOffset, sizeInterWarps,
-              allocOffset);
+              allocOffset, padSmem);
           it = computedByOffset.emplace(resultOffsets[j], std::move(reduced))
                    .first;
         }
@@ -511,14 +514,14 @@ private:
       // 0d-tensor -> scalar
       SmallVector<Value> results = loadAndReduceElementFromShared(
           loc, rewriter, op, smemBases, /*baseOffset=*/Value(), sizeInterWarps,
-          allocOffset);
+          allocOffset, padSmem);
       rewriter.replaceOp(op, results);
     }
   }
 
   // Load the reduction of each warp and accumulate them to a final value and
   // store back to shared memory.
-  void accumulatePartialReductions(ReduceOpHelper &helper,
+  void accumulatePartialReductions(ReduceOpHelper &helper, bool padSmem,
                                    SmallVector<Value> &smemBases,
                                    ConversionPatternRewriter &rewriter) const {
     triton::ReduceOp op = helper.getOperation();
@@ -540,25 +543,28 @@ private:
 
     unsigned elemsPerThread = std::max<unsigned>(elems / numThreads, 1);
     Value threadIsNeeded = b.icmp_slt(threadId, b.i32_val(elems));
+    unsigned log2W = padSmem ? llvm::Log2_32(sizeInterWarps) : 0;
     Value readOffset = threadId;
     for (unsigned round = 0; round < elemsPerThread; ++round) {
+      Value smemOffset =
+          padSmem ? b.add(readOffset, b.lshr(readOffset, b.i32_val(log2W)))
+                  : readOffset;
       SmallVector<Value> acc(op.getNumOperands());
       for (unsigned i = 0; i < op.getNumOperands(); ++i) {
         auto elemTy = getElementType(op, i);
         Value readPtr =
-            b.gep(smemBases[i].getType(), elemTy, smemBases[i], readOffset);
+            b.gep(smemBases[i].getType(), elemTy, smemBases[i], smemOffset);
         acc[i] = targetInfo.loadShared(rewriter, loc, readPtr, elemTy,
                                        threadIsNeeded);
       }
       warpReduce(rewriter, loc, acc, op, sizeInterWarps, 1 /* interleave */,
                  threadIsNeeded);
       // only the first thread in each sizeInterWarps is writing
-      Value writeOffset = readOffset;
       SmallVector<Value> writePtrs(op.getNumOperands());
       for (unsigned i = 0; i < op.getNumOperands(); ++i) {
         auto elemTy = getElementType(op, i);
         writePtrs[i] =
-            b.gep(smemBases[i].getType(), elemTy, smemBases[i], writeOffset);
+            b.gep(smemBases[i].getType(), elemTy, smemBases[i], smemOffset);
       }
 
       Value laneIdModSizeInterWarps = b.urem(laneId, b.i32_val(sizeInterWarps));
