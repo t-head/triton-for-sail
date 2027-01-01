@@ -641,16 +641,36 @@ void triton::asyncLaunchDotsPPU(scf::ForOp forOp) {
   // the yield op.
   IRRewriter builder(forOp.getContext());
   llvm::MapVector<Operation *, int /*iterArgIdx*/> properlyAsyncDots;
+  DenseMap<Operation *, SmallVector<Value>> chainedOperands;
   auto processAsyncDot = [&](auto dotOp) {
     dotOp.setIsAsync(true);
     if (auto iterArgIdx = dotCanBeProperlyAsync(dotOp, forOp)) {
       properlyAsyncDots[dotOp] = *iterArgIdx;
     } else {
+      if (dotOp->hasOneUse()) {
+        OpOperand &use = *dotOp->use_begin();
+        Operation *user = use.getOwner();
+        if (isa<ttpg::WarpGroupDotOp>(user) &&
+            user->getBlock() == dotOp->getBlock() &&
+            dotOp->isBeforeInBlock(user) && use.getOperandNumber() == 2) {
+          auto &dst = chainedOperands[user];
+          if (auto it = chainedOperands.find(dotOp);
+              it != chainedOperands.end())
+            dst.append(it->second.begin(), it->second.end());
+          for (Value opnd : {Value(dotOp.getA()), Value(dotOp.getB())}) {
+            if (isa<ttg::MemDescType>(opnd.getType()))
+              dst.push_back(opnd);
+          }
+          return;
+        }
+      }
       builder.setInsertionPointAfter(dotOp);
       auto wait = ttpg::WarpGroupDotWaitOp::create(builder, dotOp.getLoc(),
                                                    ArrayRef<Value>{},
                                                    /*pendings=*/0);
       SmallVector<Value> waitOperands = {dotOp.getResult()};
+      if (auto it = chainedOperands.find(dotOp); it != chainedOperands.end())
+        waitOperands.append(it->second.begin(), it->second.end());
       threadValuesThroughWait(wait, waitOperands);
     }
   };
