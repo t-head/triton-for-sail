@@ -297,6 +297,15 @@ static bool getBackwardSliceToPartition(Value v,
         currentDim--;
     }
 
+    // Host-side TensorDescriptor (BlockArgument) has a fixed hardware box
+    // shape and cannot be sliced safely.
+    if (auto descLoad = dyn_cast<DescriptorLoadOp>(op)) {
+      if (isa<BlockArgument>(descLoad.getDesc())) {
+        LDBG("cannot slice host TensorDescriptor in DescriptorLoadOp");
+        return false;
+      }
+    }
+
     // Recusively process operands backwards.
     if (op->hasTrait<OpTrait::Elementwise>() ||
         isa<arith::ConstantOp, arith::ExtSIOp, arith::ExtUIOp, arith::ExtFOp,
@@ -316,6 +325,21 @@ static bool getBackwardSliceToPartition(Value v,
                                        currentDim))
         return false;
       partitionScheme.dotPartitionOperand[dotOp] = currentDim == 0 ? 0 : 1;
+    } else if (auto dotScaledOp = dyn_cast<ppu_gpu::WarpGroupDotScaledOp>(op)) {
+      if (!getBackwardSliceToPartition(
+              currentDim == 0 ? Value(dotScaledOp.getA()) : dotScaledOp.getB(),
+              partitionScheme, currentDim))
+        return false;
+      Value scale =
+          currentDim == 0 ? dotScaledOp.getAScale() : dotScaledOp.getBScale();
+      if (scale &&
+          !getBackwardSliceToPartition(scale, partitionScheme, /*dim=*/0))
+        return false;
+      if (!getBackwardSliceToPartition(dotScaledOp.getC(), partitionScheme,
+                                       currentDim))
+        return false;
+      partitionScheme.dotPartitionOperand[dotScaledOp] =
+          currentDim == 0 ? 0 : 1;
     } else if (isa<ttpg::ReinterpretTensorDescOp, MakeTensorDescOp>(op)) {
       return true;
     } else if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
@@ -505,6 +529,12 @@ static bool getSliceToPartition(Value root,
     currentDim = partitionScheme.opPartitionDims[op];
     if (currentDim == DataPartitionScheme::noOpPartitionDim)
       continue;
+    if (auto descStore = dyn_cast<DescriptorStoreOp>(op)) {
+      if (isa<BlockArgument>(descStore.getDesc())) {
+        LDBG("cannot slice host TensorDescriptor in DescriptorStoreOp");
+        return false;
+      }
+    }
     if (op->hasTrait<OpTrait::Elementwise>() ||
         isa<StoreOp, DescriptorStoreOp, AtomicRMWOp>(op)) {
       for (OpOperand &operand : op->getOpOperands()) {
@@ -512,6 +542,19 @@ static bool getSliceToPartition(Value root,
                                          currentDim))
           return false;
       }
+    } else if (auto dotScaledOp = dyn_cast<ppu_gpu::WarpGroupDotScaledOp>(op)) {
+      unsigned opndIndx = partitionScheme.dotPartitionOperand[op];
+      if (!getBackwardSliceToPartition(op->getOperand(opndIndx),
+                                       partitionScheme, currentDim))
+        return false;
+      Value scale =
+          opndIndx == 0 ? dotScaledOp.getAScale() : dotScaledOp.getBScale();
+      if (scale &&
+          !getBackwardSliceToPartition(scale, partitionScheme, /*dim=*/0))
+        return false;
+      if (!getBackwardSliceToPartition(dotScaledOp.getC(), partitionScheme,
+                                       currentDim))
+        return false;
     } else if (isa<ppu_gpu::WarpGroupDotOp>(op)) {
       unsigned opndIndx = partitionScheme.dotPartitionOperand[op];
       if (!getBackwardSliceToPartition(op->getOperand(opndIndx),
@@ -552,7 +595,7 @@ static bool computePartitionScheme(triton::FuncOp &funcOp,
   funcOp.walk([&](Operation *op) {
     auto asyncTaskIds = getAsyncTaskIds(op);
     if (asyncTaskIds.size() > 1) {
-      if (isa<ppu_gpu::WarpGroupDotOp>(op)) {
+      if (isa<ppu_gpu::WarpGroupDotOp, ppu_gpu::WarpGroupDotScaledOp>(op)) {
         dots.insert(op);
       }
     }
@@ -570,10 +613,15 @@ static bool computePartitionScheme(triton::FuncOp &funcOp,
     // partition along M first, otherwise along N
     Value opndA, opndB, accumulator;
 
-    auto dotOp = cast<ppu_gpu::WarpGroupDotOp>(op);
-    opndA = dotOp.getA();
-    opndB = dotOp.getB();
-    accumulator = dotOp.getD();
+    if (auto dotOp = dyn_cast<ppu_gpu::WarpGroupDotOp>(op)) {
+      opndA = dotOp.getA();
+      opndB = dotOp.getB();
+      accumulator = dotOp.getD();
+    } else if (auto dotScaledOp = dyn_cast<ppu_gpu::WarpGroupDotScaledOp>(op)) {
+      opndA = dotScaledOp.getA();
+      opndB = dotScaledOp.getB();
+      accumulator = dotScaledOp.getD();
+    }
 
     auto dotType = accumulator.getType();
     LLVM_DEBUG({
@@ -597,7 +645,9 @@ static bool computePartitionScheme(triton::FuncOp &funcOp,
       partitionSize.push_back(sliceSizeM);
     }
 
-    if (sliceSizeN >= 128) {
+    // For WarpGroupDotScaledOp, prefer M-split so B and bScale stay shared
+    // and mma instrShape N stays unchanged.
+    if (sliceSizeN >= 128 && !isa<ppu_gpu::WarpGroupDotScaledOp>(op)) {
       partitionDim.push_back(1);
       partitionSize.push_back(sliceSizeN);
     }
@@ -719,7 +769,8 @@ static void rewriteRematerializedOps(triton::FuncOp &funcOp,
         } else if (auto memDescTransOp = dyn_cast<MemDescTransOp>(user)) {
           userDim = partitionScheme.flipPartitionDim(
               userDim, memDescTransOp.getOrder(), true);
-        } else if (auto dotOp = dyn_cast<ppu_gpu::WarpGroupDotOp>(user)) {
+        } else if (isa<ppu_gpu::WarpGroupDotOp, ppu_gpu::WarpGroupDotScaledOp>(
+                       user)) {
           // infer userDim for dot
           assert(partitionScheme.dotPartitionOperand.contains(user) &&
                  "no operand info");
@@ -796,7 +847,8 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
       if (dim == DataPartitionScheme::noOpPartitionDim) {
         // Just duplicate the op for noOpPartitionDim
         needRetype = false;
-      } else if (isa<ppu_gpu::WarpGroupDotOp>(op)) {
+      } else if (isa<ppu_gpu::WarpGroupDotOp, ppu_gpu::WarpGroupDotScaledOp>(
+                     op)) {
         assert(partitionScheme.dotPartitionOperand.contains(op) &&
                "no operand info");
         unsigned opndIndx = partitionScheme.dotPartitionOperand[op];
@@ -820,8 +872,38 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
                                      type.getShape().end()};
           int sliceSize = shape[dim] / numOfPartitions;
           shape[dim] = sliceSize;
-          auto newType = RankedTensorType::get(shape, type.getElementType(),
-                                               type.getEncoding());
+          Attribute newEncoding = type.getEncoding();
+          if (auto linearEnc = dyn_cast<LinearEncodingAttr>(newEncoding)) {
+            const LinearLayout &ll = linearEnc.getLinearLayout();
+            auto outDims = llvm::to_vector(ll.getOutDims());
+            outDims[dim].second = sliceSize;
+            auto kBlock = StringAttr::get(op->getContext(), "block");
+            auto cgaLayout = getCGALayout(linearEnc);
+            int ctaSplit = cgaLayout.getCTASplitNum()[dim];
+            int sliceSizePerCTA = sliceSize / ctaSplit;
+            LinearLayout::BasesT newBases;
+            for (auto &kv : ll.getBases()) {
+              std::vector<std::vector<int32_t>> filtered;
+              for (auto basis : kv.second) {
+                if (kv.first == kBlock) {
+                  if (basis[dim] > 0)
+                    basis[dim] /= numOfPartitions;
+                  filtered.push_back(basis);
+                  continue;
+                }
+                if (basis[dim] >= sliceSizePerCTA)
+                  continue;
+                filtered.push_back(basis);
+              }
+              newBases[kv.first] = std::move(filtered);
+            }
+            LinearLayout slicedLL(std::move(newBases), outDims,
+                                  /*requireSurjective=*/false);
+            newEncoding =
+                LinearEncodingAttr::get(op->getContext(), std::move(slicedLL));
+          }
+          auto newType =
+              RankedTensorType::get(shape, type.getElementType(), newEncoding);
           newV.setType(newType);
         } else if (auto type = dyn_cast<TensorDescType>(v.getType())) {
           SmallVector<int64_t> shape(type.getShape());
@@ -950,6 +1032,19 @@ static Operation *sliceOp(Operation *op, int offset, IRMapping &mappings,
     newV.setType(newType);
     mappings.map(v, newV);
     reverseMappings.map(newV, v);
+  } else if (auto dotScaledOp = dyn_cast<ppu_gpu::WarpGroupDotScaledOp>(op)) {
+    assert(partitionScheme.dotPartitionOperand.contains(op) &&
+           "no operand info");
+    unsigned opndIndx = partitionScheme.dotPartitionOperand[op];
+    sliceOp(op->getOperand(opndIndx), offset, mappings, reverseMappings,
+            partitionScheme);
+    Value scale =
+        opndIndx == 0 ? dotScaledOp.getAScale() : dotScaledOp.getBScale();
+    if (scale)
+      sliceOp(scale, offset, mappings, reverseMappings, partitionScheme);
+    sliceOp(dotScaledOp.getC(), offset, mappings, reverseMappings,
+            partitionScheme);
+    newOp = cloneAndSetResultType(op);
   } else if (isa<ppu_gpu::WarpGroupDotOp>(op)) {
     assert(partitionScheme.dotPartitionOperand.contains(op) &&
            "no operand info");

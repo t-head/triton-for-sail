@@ -241,6 +241,29 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
         b, b.getLoc(), "llvm.nvvm.barrier.cta.sync.all", {}, b.i32_val(barIdx));
   };
 
+  // When there is a single top-level WarpSpecializeOp followed only by
+  // trivial cleanup (e.g. mbarrier.inval + return), keep worker/default
+  // register budgets until kernel exit instead of emitting exit setmaxnreg.dec
+  // (which also avoids a ppu-llc v.reg.dchk-after-setmaxnreg.dec hazard).
+  SmallVector<WarpSpecializeOp> regReallocWsOps;
+  for (auto ws : wsOps)
+    if (ws.getActualRegisters())
+      regReallocWsOps.push_back(ws);
+  bool skipExitRegRealloc = false;
+  if (regReallocWsOps.size() == 1 &&
+      regReallocWsOps[0]->getParentRegion() == &func.getBody() &&
+      isa<LLVM::ReturnOp>(regReallocWsOps[0]->getBlock()->getTerminator())) {
+    skipExitRegRealloc = true;
+    for (Operation *next = regReallocWsOps[0]->getNextNode(); next;
+         next = next->getNextNode()) {
+      if (isa<LLVM::LoadOp, LLVM::StoreOp, LLVM::FAddOp, LLVM::FMulOp,
+              LLVM::CallOp, LLVM::AtomicRMWOp, LLVM::AtomicCmpXchgOp>(next)) {
+        skipExitRegRealloc = false;
+        break;
+      }
+    }
+  }
+
   callbacks.reallocRegisters = [&](TritonLLVMIRRewriter &b, WarpSpecializeOp ws,
                                    RegisterReallocPhase phase,
                                    unsigned regionNumber) {
@@ -259,13 +282,15 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
         createRegRealloc(b, lowRegs, (*actRegs)[regionNumber + 1]);
         break;
       case RegisterReallocPhase::WorkerPartitionEnd:
-        createRegRealloc(b, (*actRegs)[regionNumber + 1], lowRegs);
+        if (!skipExitRegRealloc)
+          createRegRealloc(b, (*actRegs)[regionNumber + 1], lowRegs);
         break;
       case RegisterReallocPhase::DefaultPartitionStart:
         createRegRealloc(b, defRegs, actRegs->front());
         break;
       case RegisterReallocPhase::DefaultPartitionEnd:
-        createRegRealloc(b, actRegs->front(), defRegs);
+        if (!skipExitRegRealloc)
+          createRegRealloc(b, actRegs->front(), defRegs);
         break;
       default:
         break;
