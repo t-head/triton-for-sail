@@ -495,6 +495,8 @@ class PPUBackend(BaseBackend):
         metadata["profile_scratch_align"] = src.get_int_attr("ttg.profile_scratch_memory_alignment") or 1
         if knobs.compilation.dump_ir:
             llvm.add_version_info(llvm_mod)
+        if capability >= 90:
+            ppu.attach_wgmma_pipeline_metadata(llvm_mod)
         ret = str(llvm_mod)
         metadata["name"] = llir_get_kernel_name(ret)
         del llvm_mod
