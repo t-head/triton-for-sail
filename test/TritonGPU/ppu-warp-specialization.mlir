@@ -74,12 +74,16 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
 #shared_multi = #ttg.nvmma_shared<{swizzlingByteWidth = 64, transposed = false, elementBitWidth = 8, CGALayout = [[1, 0]]}>
 #shared_b_multi = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 8, CGALayout = [[1, 0]]}>
 module attributes {"ttg.num-ctas" = 2 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
-  // CHECK-LABEL: @multi_cta_fallback
-  // CHECK-NOT: ttg.warp_specialize
-  // CHECK: scf.for
-  // CHECK: ttpg.warp_group_dot
-  // CHECK: } {tt.num_stages = 3 : i32, tt.warp_specialize}
-  tt.func @multi_cta_fallback(
+  // CHECK-LABEL: @multi_cta_warp_specialize
+  // CHECK: ttpg.fence_async_shared {bCluster = true}
+  // CHECK: ttpg.cluster_barrier
+  // CHECK: ttg.warp_specialize
+  // CHECK: ttpg.warp_group_dot {{.*}}isAsync = true
+  // CHECK: ttpg.warp_group_dot_wait {{.*}}pendings = 1 : i32, warpGroupLocal
+  // CHECK: ttpg.arrive_barrier {{.*}}ppu.cluster_arrive = 2 : i32
+  // CHECK: ttpg.warp_group_dot_wait {{.*}}pendings = 0 : i32, warpGroupLocal
+  // CHECK: ttpg.cluster_barrier
+  tt.func @multi_cta_warp_specialize(
       %a_desc: !tt.tensordesc<128x64xf8E4M3FN, #shared_multi>,
       %b_desc: !tt.tensordesc<64x256xf8E4M3FN, #shared_b_multi>,
       %c_desc: !tt.tensordesc<128x256xf32>,
