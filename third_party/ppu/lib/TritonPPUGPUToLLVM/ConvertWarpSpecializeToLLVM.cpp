@@ -71,7 +71,10 @@ public:
       : numThreadsPerWarp(numThreadsPerWarp) {}
 
   bool isBarrierOp(Operation *op) const override {
-    return isa<NVVM::BarrierOp>(op);
+    // Preserve explicit named barriers (e.g., cross-WG ping-pong barriers).
+    if (auto bar = dyn_cast<NVVM::BarrierOp>(op))
+      return !bar.getBarrierId();
+    return false;
   }
 
   bool isBarrierHandleOp(Operation *op) const override {
@@ -311,6 +314,41 @@ struct ConvertWarpSpecializeToLLVMPPU
     PPUWarpSpecializeBarrierHelper barrierHelper(threadsPerWarp);
     if (failed(lowerWarpSpecializeBarriers(mod, barrierHelper)))
       return signalPassFailure();
+
+    // Lower NVVM::BarrierArriveOp to PTX `bar.arrive` inline asm since ppu-llc
+    // supports `bar.arrive` (s.blksyn.nb) but not
+    // @llvm.nvvm.barrier.cta.arrive.*.
+    mod.walk([&](NVVM::BarrierArriveOp arriveOp) {
+      TritonLLVMIRRewriter b(arriveOp.getLoc(), arriveOp);
+      Value barId = arriveOp.getBarrierId();
+      Value numThr = arriveOp.getNumberOfThreads();
+      auto getConst = [](Value v) -> std::optional<int64_t> {
+        if (!v)
+          return std::nullopt;
+        if (auto c = v.getDefiningOp<LLVM::ConstantOp>())
+          if (auto ia = dyn_cast<IntegerAttr>(c.getValue()))
+            return ia.getInt();
+        return std::nullopt;
+      };
+      auto cBar = getConst(barId);
+      auto cThr = getConst(numThr);
+      auto voidTy = LLVM::LLVMVoidType::get(b.getContext());
+      if (cBar && cThr) {
+        std::string asmStr = "bar.arrive " + std::to_string(*cBar) + ", " +
+                             std::to_string(*cThr) + ";";
+        LLVM::InlineAsmOp::create(
+            b, arriveOp.getLoc(), voidTy, ValueRange{}, asmStr, "",
+            /*has_side_effects=*/true, /*is_align_stack=*/false,
+            LLVM::TailCallKind::None, LLVM::AsmDialectAttr{}, ArrayAttr{});
+      } else {
+        LLVM::InlineAsmOp::create(
+            b, arriveOp.getLoc(), voidTy, ValueRange{barId, numThr},
+            "bar.arrive $0, $1;", "r,r",
+            /*has_side_effects=*/true, /*is_align_stack=*/false,
+            LLVM::TailCallKind::None, LLVM::AsmDialectAttr{}, ArrayAttr{});
+      }
+      arriveOp.erase();
+    });
 
     SmallVector<LLVM::LLVMFuncOp> kernels;
     for (auto func : mod.getOps<LLVM::LLVMFuncOp>()) {
