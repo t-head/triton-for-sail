@@ -376,54 +376,27 @@ void assignDotScaledCGALayout(triton::DotScaledOp dot) {
       ctx, dTy.getShape(), dLayout.getSizePerThread(), dLayout.getOrder(),
       numWarps, threadsPerWarp, newCGALayout);
 
-  unsigned rank = dTy.getRank();
-  SmallVector<unsigned> splitA(rank, 1);
-  SmallVector<unsigned> splitB(rank, 1);
-  for (unsigned dim = 0; dim + 2 < rank; ++dim) {
-    splitA[dim] = ctaSplit[dim];
-    splitB[dim] = ctaSplit[dim];
-  }
-  splitA[rank - 2] = ctaSplit[rank - 2];
-  splitB[rank - 1] = ctaSplit[rank - 1];
-
-  auto cgaA =
-      ttg::CGAEncodingAttr::fromSplitParams(ctx, ctaSplit, splitA, ctaOrder);
-  auto cgaB =
-      ttg::CGAEncodingAttr::fromSplitParams(ctx, ctaSplit, splitB, ctaOrder);
+  auto cgaA = ttg::inferDotOperandCGALayout(newCGALayout, 0);
+  auto cgaB = ttg::inferDotOperandCGALayout(newCGALayout, 1);
   auto newALayout = getRematerializationLayout(aTy, cgaA, dot);
   auto newBLayout = getRematerializationLayout(bTy, cgaB, dot);
   if (failed(newALayout) || failed(newBLayout))
     return;
 
-  SmallVector<Attribute> operandLayouts;
-  for (Value operand : dot->getOperands()) {
-    if (operand == dot.getA()) {
-      operandLayouts.push_back(*newALayout);
-    } else if (operand == dot.getB()) {
-      operandLayouts.push_back(*newBLayout);
-    } else if (operand == dot.getC()) {
-      operandLayouts.push_back(newDLayout);
-    } else if (operand == dot.getAScale()) {
-      auto sTy = cast<RankedTensorType>(operand.getType());
-      auto sLayout = getRematerializationLayout(sTy, cgaA, dot);
-      operandLayouts.push_back(succeeded(sLayout) ? *sLayout
-                                                  : sTy.getEncoding());
-    } else if (operand == dot.getBScale()) {
-      auto sTy = cast<RankedTensorType>(operand.getType());
-      SmallVector<unsigned> splitBS(rank, 1);
-      for (unsigned dim = 0; dim + 2 < rank; ++dim)
-        splitBS[dim] = ctaSplit[dim];
-      splitBS[rank - 2] = ctaSplit[rank - 1];
-      auto cgaBS = ttg::CGAEncodingAttr::fromSplitParams(ctx, ctaSplit, splitBS,
-                                                         ctaOrder);
-      auto sLayout = getRematerializationLayout(sTy, cgaBS, dot);
-      operandLayouts.push_back(succeeded(sLayout) ? *sLayout
-                                                  : sTy.getEncoding());
-    } else {
-      auto ty = dyn_cast<RankedTensorType>(operand.getType());
-      operandLayouts.push_back(ty ? ty.getEncoding() : Attribute());
-    }
-  }
+  // Use operand positions even when both scales share the same SSA value.
+  SmallVector<Attribute> operandLayouts{*newALayout, *newBLayout, newDLayout};
+  auto appendScale = [&](Value scale, ttg::CGAEncodingAttr cga, int opIdx) {
+    if (!scale)
+      return;
+    auto ty = cast<RankedTensorType>(scale.getType());
+    // B is [K, N] but its scale is [N, K/group]. Transpose the full
+    // block mapping so that broadcasts and physical CTA order are preserved.
+    auto scaleCGA = ttg::inferDotScaleCGALayoutFromOperand(cga, opIdx);
+    auto layout = getRematerializationLayout(ty, scaleCGA, dot);
+    operandLayouts.push_back(succeeded(layout) ? *layout : ty.getEncoding());
+  };
+  appendScale(dot.getAScale(), cgaA, 0);
+  appendScale(dot.getBScale(), cgaB, 1);
 
   convertOpOperandsToLayouts(dot.getOperation(), operandLayouts);
   convertOpResultsFromLayouts(dot.getOperation(), {newDLayout});

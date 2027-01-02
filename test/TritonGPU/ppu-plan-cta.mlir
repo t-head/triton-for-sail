@@ -79,3 +79,26 @@ module attributes {"ttg.num-ctas" = 2 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
     tt.return
   }
 }
+
+// -----
+
+// M=128 leaves both CTAs on N. Only the RHS scale must split on dim 0,
+// including when the same SSA value is supplied for both scales.
+#data = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [1, 32], warpsPerCTA = [4, 1], order = [1, 0], CGALayout = [[0, 0]]}>
+#scale = #ttg.blocked<{sizePerThread = [1, 1], threadsPerWarp = [8, 4], warpsPerCTA = [4, 1], order = [1, 0], CGALayout = [[0, 0]]}>
+// CHECK-DAG: #[[$BS:.*]] = #ttg.blocked<{sizePerThread = [1, 1], {{.*}}CGALayout = {{\[\[1, 0\]\]}}}>
+// CHECK-DAG: #[[$NSPLIT:.*]] = #ttg.blocked<{sizePerThread = [1, 4], {{.*}}CGALayout = {{\[\[0, 1\]\]}}}>
+module attributes {"ttg.num-ctas" = 2 : i32, "ttg.num-warps" = 4 : i32, ttg.target = "ppu:90", "ttg.threads-per-warp" = 32 : i32} {
+  // CHECK-LABEL: tt.func @dot_scaled_n_split
+  // CHECK: %[[SB:.*]] = ttg.convert_layout %arg3 : {{.*}} -> tensor<128x4xi8, #[[$BS]]>
+  // CHECK: tt.dot_scaled %arg0 scale %arg2, %{{.*}} scale %[[SB]],
+  // CHECK-SAME: -> tensor<128x128xf32, #[[$NSPLIT]]>
+  // CHECK: %[[SHARED:.*]] = ttg.convert_layout %arg2 : {{.*}} -> tensor<128x4xi8, #[[$BS]]>
+  // CHECK: tt.dot_scaled %arg0 scale %arg2, %{{.*}} scale %[[SHARED]],
+  tt.func @dot_scaled_n_split(%a: tensor<128x128xf8E4M3FN, #data>, %b: tensor<128x128xf8E4M3FN, #data>, %sa: tensor<128x4xi8, #scale>, %sb: tensor<128x4xi8, #scale>) -> tensor<128x128xf32, #data> {
+    %c = arith.constant dense<0.0> : tensor<128x128xf32, #data>
+    %d = tt.dot_scaled %a scale %sa, %b scale %sb, %c lhs = e4m3 rhs = e4m3 {fastMath = true} : tensor<128x128xf8E4M3FN, #data>, tensor<128x4xi8, #scale> * tensor<128x128xf8E4M3FN, #data>, tensor<128x4xi8, #scale> -> tensor<128x128xf32, #data>
+    %e = tt.dot_scaled %a scale %sa, %b scale %sa, %d lhs = e4m3 rhs = e4m3 {fastMath = true} : tensor<128x128xf8E4M3FN, #data>, tensor<128x4xi8, #scale> * tensor<128x128xf8E4M3FN, #data>, tensor<128x4xi8, #scale> -> tensor<128x128xf32, #data>
+    tt.return %e : tensor<128x128xf32, #data>
+  }
+}
