@@ -2227,10 +2227,11 @@ LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
     mmaWarpsPerCTA = SmallVector<unsigned>{warpsPerCTA[1], warpsPerCTA[0]};
   }
   LinearLayout LL;
+  auto shapePerCTA = getShapePerCTA(cgaLayout.getCTASplitNum(), shape);
   unsigned warpsPerM = warpsPerCTA[0];
   unsigned warpsPerN = warpsPerCTA[1];
   std::vector<std::vector<int32_t>> registerBase;
-  for (int64_t col = 1; col < shape[kIdx]; col *= 2)
+  for (int64_t col = 1; col < shapePerCTA[kIdx]; col *= 2)
     registerBase.push_back({0, static_cast<int32_t>(col)});
   int64_t laneRowMask = 0;
   for (const auto &basis : laneBase)
@@ -2239,7 +2240,7 @@ LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
   int64_t laneRows = laneRowMask + 1;
   if (opIdx == 0) {
     int64_t rowsCoveredByMWarps = laneRows * warpsPerM;
-    for (int64_t row = rowsCoveredByMWarps; row < shape[mnIdx]; row *= 2)
+    for (int64_t row = rowsCoveredByMWarps; row < shapePerCTA[mnIdx]; row *= 2)
       registerBase.push_back({static_cast<int32_t>(row), 0});
 
     std::vector<std::vector<int32_t>> warpBase;
@@ -2252,9 +2253,9 @@ LinearLayout getPPUv17WgmmaDotScaledLayout(MLIRContext *ctx,
         {{kRegister, registerBase}, {kLane, laneBase}, {kWarp, warpBase}},
         {outDims[mnIdx], outDims[kIdx]});
   } else if (opIdx == 1) {
-    assert(shape[mnIdx] % warpsPerN == 0 &&
+    assert(shapePerCTA[mnIdx] % warpsPerN == 0 &&
            "scale-B N dimension must be divisible by N warps");
-    int64_t rowsPerNWarp = shape[mnIdx] / warpsPerN;
+    int64_t rowsPerNWarp = shapePerCTA[mnIdx] / warpsPerN;
     for (int64_t row = laneRows; row < rowsPerNWarp; row *= 2)
       registerBase.push_back({static_cast<int32_t>(row), 0});
     std::vector<std::vector<int32_t>> warpBase;
