@@ -1,5 +1,8 @@
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Support/LLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVMBase.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
@@ -10,6 +13,57 @@
 using namespace mlir::triton::gpu;
 
 namespace {
+
+struct FmaOpConversion
+    : ElementwiseOpConversionBase<math::FmaOp, FmaOpConversion> {
+  using Base = ElementwiseOpConversionBase<math::FmaOp, FmaOpConversion>;
+  using Base::Base;
+  using Adaptor = typename Base::OpAdaptor;
+
+  SmallVector<Value> createDestOps(math::FmaOp op, OpAdaptor adaptor,
+                                   ConversionPatternRewriter &rewriter,
+                                   Type elemTy, MultipleOperandsRange operands,
+                                   Location loc) const {
+    std::optional<arith::RoundingMode> rounding = op.getRoundingmode();
+    if (!rounding.has_value() ||
+        rounding.value() == arith::RoundingMode::to_nearest_even) {
+      return {LLVM::FMAOp::create(rewriter, loc, elemTy, operands[0][0],
+                                  operands[0][1], operands[0][2])};
+    }
+    LLVM::RoundingMode llvmRounding;
+    switch (rounding.value()) {
+    case arith::RoundingMode::toward_zero:
+      llvmRounding = LLVM::RoundingMode::TowardZero;
+      break;
+    case arith::RoundingMode::downward:
+      llvmRounding = LLVM::RoundingMode::TowardNegative;
+      break;
+    case arith::RoundingMode::upward:
+      llvmRounding = LLVM::RoundingMode::TowardPositive;
+      break;
+    default:
+      return {};
+    }
+    MLIRContext *ctx = rewriter.getContext();
+    auto roundingAttr = LLVM::RoundingModeAttr::get(ctx, llvmRounding);
+    auto fpexceptAttr = LLVM::FPExceptionBehaviorAttr::get(
+        ctx, LLVM::FPExceptionBehavior::Ignore);
+    return {LLVM::ConstrainedFMAIntr::create(
+        rewriter, loc, elemTy, operands[0][0], operands[0][1], operands[0][2],
+        roundingAttr, fpexceptAttr)};
+  }
+};
+
+struct AnnotateOpConversion : public ConvertOpToLLVMPattern<AnnotateOp> {
+  using ConvertOpToLLVMPattern<AnnotateOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(AnnotateOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOp(op, adaptor.getSrc());
+    return success();
+  }
+};
 
 struct AddPtrOpConversion : public ConvertOpToLLVMPattern<AddPtrOp> {
   using ConvertOpToLLVMPattern<AddPtrOp>::ConvertOpToLLVMPattern;
@@ -175,11 +229,20 @@ struct ExternElementwiseOpConversion
     if (funcName.empty())
       llvm::errs() << "ExternElementwiseOpConversion";
 
-    Type funcType = getFunctionType(elemTy, operands[0]);
+    // Keep TF32 as f32 in Triton IR; NVVM returns its raw i32 bits.
+    bool bitcastTf32 = elemTy.isF32() && operands[0].size() == 1 &&
+                       operands[0][0].getType().isF32() &&
+                       (funcName == "llvm.nvvm.f2tf32.rn" ||
+                        funcName == "llvm.nvvm.f2tf32.rna");
+    Type funcType = getFunctionType(
+        bitcastTf32 ? rewriter.getI32Type() : elemTy, operands[0]);
     LLVM::LLVMFuncOp funcOp = appendOrGetExternFuncOp(
         rewriter, op, funcName, funcType, op.getLibname(), op.getLibpath());
-    return {
-        LLVM::createLLVMCallOp(rewriter, loc, funcOp, operands[0]).getResult()};
+    Value result =
+        LLVM::createLLVMCallOp(rewriter, loc, funcOp, operands[0]).getResult();
+    if (bitcastTf32)
+      result = LLVM::BitcastOp::create(rewriter, loc, elemTy, result);
+    return {result};
   }
 };
 
@@ -205,8 +268,7 @@ struct ElementwiseInlineAsmOpConversion
         continue;
       }
       Type elemTy = getElementTypeOrSelf(op.getOperand(i));
-      unsigned bitWidth =
-          elemTy.isIntOrFloat() ? elemTy.getIntOrFloatBitWidth() : 64;
+      unsigned bitWidth = getIntOrFloatOrPtrBitWidth(elemTy);
       unsigned numElementPerReg = std::max(32 / bitWidth, 1u);
       numElementPerReg = std::min(numElementPerReg, numPackedElements);
       for (int j = 0; j < numPackedElements; j += numElementPerReg) {
@@ -269,6 +331,7 @@ struct ElementwiseInlineAsmOpConversion
                            /*constraints=*/op.getConstraints(),
                            /*has_side_effects=*/!op.getPure(),
                            /*is_align_stack=*/false, LLVM::TailCallKind::None,
+                           /*convergent=*/false,
                            /*asm_dialect=*/
                            LLVM::AsmDialectAttr::get(rewriter.getContext(),
                                                      LLVM::AsmDialect::AD_ATT),
@@ -417,6 +480,7 @@ struct InlineAsmOpConversion
     auto call = LLVM::InlineAsmOp::create(
         rewriter, loc, returnType, operands, op.getAsmString(),
         op.getConstraints(), !op.getPure(), false, LLVM::TailCallKind::None,
+        /*convergent=*/false,
         LLVM::AsmDialectAttr::get(ctx, LLVM::AsmDialect::AD_ATT), ArrayAttr());
 
     SmallVector<Value> elements;
@@ -433,21 +497,6 @@ struct InlineAsmOpConversion
     }
     rewriter.replaceOp(op, results);
     return success();
-  }
-};
-
-struct AbsIOpConversion
-    : ElementwiseOpConversionBase<math::AbsIOp, AbsIOpConversion> {
-  using Base = ElementwiseOpConversionBase<math::AbsIOp, AbsIOpConversion>;
-  using Base::Base;
-  using Adaptor = typename Base::OpAdaptor;
-
-  SmallVector<Value> createDestOps(math::AbsIOp op, OpAdaptor adaptor,
-                                   ConversionPatternRewriter &rewriter,
-                                   Type elemTy, MultipleOperandsRange operands,
-                                   Location loc) const {
-    return {LLVM::AbsOp::create(rewriter, loc, elemTy, operands[0][0],
-                                /*is_int_min_poison=*/false)};
   }
 };
 
@@ -470,7 +519,14 @@ struct AbsFOpConversion
       auto mask = (1u << (num_bits - 1u)) - 1u;
       auto maskAttr = rewriter.getIntegerAttr(elemTy, mask);
       auto maskConst = LLVM::ConstantOp::create(rewriter, loc, maskAttr);
-      return {b.and_(operands[0][0], maskConst)};
+      Value result = b.and_(operands[0][0], maskConst);
+      if (isa<Float8E4M3FNUZType, Float8E5M2FNUZType>(
+              getElementTypeOrSelf(op.getType()))) {
+        // FNUZ encodes NaN as the sign bit alone.
+        Value isNan = b.icmp_eq(operands[0][0], b.i8_val(0x80));
+        result = b.select(isNan, operands[0][0], result);
+      }
+      return {result};
     }
 
     return {LLVM::FAbsOp::create(rewriter, loc, elemTy, operands[0][0])};
@@ -495,9 +551,11 @@ struct SelectOpConversion
     } else {
       llvmOperands = {operands[0][0], operands[0][1], operands[0][2]};
     }
+    auto attrs = splitBuilderAttributes<LLVM::SelectOp>(
+        rewriter, loc, adaptor.getAttributes().getValue());
     return {LLVM::SelectOp::create(rewriter, loc, llvmOperands[1].getType(),
-                                   llvmOperands,
-                                   adaptor.getAttributes().getValue())};
+                                   llvmOperands, attrs.properties,
+                                   attrs.discardableAttrs)};
   }
 };
 template <typename OpTy>
@@ -696,24 +754,25 @@ void mlir::triton::populateClampFOpToLLVMPattern(
 void mlir::triton::populateElementwiseOpToLLVMPatterns(
     LLVMTypeConverter &typeConverter, RewritePatternSet &patterns,
     ModuleAxisInfoAnalysis &axisInfoAnalysis, PatternBenefit benefit) {
-#define POPULATE_UNARY_OP(SRC_OP, DST_OP)                                      \
-  patterns.add<ElementwiseOpConversion<SRC_OP, DST_OP>>(                       \
+#define POPULATE_UNARY_OP(SRC_OP, DST_OP, ...)                                 \
+  patterns.add<                                                                \
+      ElementwiseOpConversion<SRC_OP, DST_OP __VA_OPT__(, ) __VA_ARGS__>>(     \
       typeConverter, axisInfoAnalysis, benefit);
 
   POPULATE_UNARY_OP(arith::TruncIOp, LLVM::TruncOp)
   POPULATE_UNARY_OP(arith::ExtSIOp, LLVM::SExtOp)
   POPULATE_UNARY_OP(arith::ExtUIOp, LLVM::ZExtOp)
   POPULATE_UNARY_OP(arith::FPToUIOp, LLVM::FPToUIOp)
-  POPULATE_UNARY_OP(arith::UIToFPOp, LLVM::UIToFPOp)
   POPULATE_UNARY_OP(arith::NegFOp, LLVM::FNegOp)
+  POPULATE_UNARY_OP(math::AbsIOp, LLVM::AbsOp,
+                    [](LLVM::AbsOp op) { op.setIsIntMinPoison(false); })
+  POPULATE_UNARY_OP(math::CountTrailingZerosOp, math::CountTrailingZerosOp)
   POPULATE_UNARY_OP(math::FloorOp, math::FloorOp)
   POPULATE_UNARY_OP(math::CeilOp, math::CeilOp)
   POPULATE_UNARY_OP(math::LogOp, math::LogOp)
   POPULATE_UNARY_OP(math::Log2Op, math::Log2Op)
   POPULATE_UNARY_OP(math::CosOp, math::CosOp)
   POPULATE_UNARY_OP(math::SinOp, math::SinOp)
-  POPULATE_UNARY_OP(math::SqrtOp, math::SqrtOp)
-  POPULATE_UNARY_OP(math::RsqrtOp, math::RsqrtOp)
   POPULATE_UNARY_OP(math::ExpOp, math::ExpOp)
   POPULATE_UNARY_OP(math::Exp2Op, math::Exp2Op)
   POPULATE_UNARY_OP(math::ErfOp, math::ErfOp)
@@ -729,6 +788,7 @@ void mlir::triton::populateElementwiseOpToLLVMPatterns(
   POPULATE_BINARY_OP(arith::SubIOp, LLVM::SubOp) // -
   POPULATE_BINARY_OP(arith::AddIOp, LLVM::AddOp) // +
   POPULATE_BINARY_OP(arith::MulIOp, LLVM::MulOp) // *
+  POPULATE_BINARY_OP(ClMulOp, LLVM::ClmulOp)
   POPULATE_BINARY_OP(arith::DivSIOp, LLVM::SDivOp)
   POPULATE_BINARY_OP(arith::DivUIOp, LLVM::UDivOp)
   POPULATE_BINARY_OP(arith::RemFOp, LLVM::FRemOp) // %
@@ -750,8 +810,7 @@ void mlir::triton::populateElementwiseOpToLLVMPatterns(
   POPULATE_BINARY_OP(arith::MaxUIOp, LLVM::UMaxOp) // umax
 #undef POPULATE_BINARY_OP
 
-  patterns.add<ElementwiseOpConversion<math::FmaOp, LLVM::FMAOp>>(
-      typeConverter, axisInfoAnalysis, benefit);
+  patterns.add<FmaOpConversion>(typeConverter, axisInfoAnalysis, benefit);
 
   patterns.add<AddPtrOpConversion>(typeConverter, benefit);
   patterns.add<CmpIOpConversion>(typeConverter, axisInfoAnalysis, benefit);
@@ -759,9 +818,9 @@ void mlir::triton::populateElementwiseOpToLLVMPatterns(
   patterns.add<MulhiUIOpConversion>(typeConverter, axisInfoAnalysis, benefit);
   patterns.add<ExternElementwiseOpConversion>(typeConverter, axisInfoAnalysis,
                                               benefit);
+  patterns.add<AnnotateOpConversion>(typeConverter, benefit);
   patterns.add<ElementwiseInlineAsmOpConversion>(typeConverter, benefit);
   patterns.add<InlineAsmOpConversion>(typeConverter, benefit);
-  patterns.add<AbsIOpConversion>(typeConverter, axisInfoAnalysis, benefit);
   patterns.add<AbsFOpConversion>(typeConverter, axisInfoAnalysis, benefit);
   patterns.add<SelectOpConversion>(typeConverter, axisInfoAnalysis, benefit);
   patterns.add<MapElementwiseOpConversion>(typeConverter, benefit);

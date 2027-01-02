@@ -31,6 +31,9 @@ def TritonPPUGPU_Dialect : Dialect {
 
   let cppNamespace = "::mlir::triton::ppu_gpu";
 
+  // Preserve the existing attr-dict syntax for inherent attributes.
+  let useStrictPropertiesInAssemblyFormat = 0;
+
   let description = [{
     Triton PPU GPU Dialect.
   }];

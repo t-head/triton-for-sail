@@ -61,7 +61,8 @@ public:
   void warpSync(Location loc, RewriterBase &rewriter) const override;
 
   void storeDShared(RewriterBase &rewriter, Location loc, Value ptr,
-                    Value ctaId, Value val, Value pred) const override;
+                    Value ctaId, Value val, Value pred,
+                    bool mayBeRedundant = false) const override;
   Value loadDShared(RewriterBase &rewriter, Location loc, Value ptr,
                     Value ctaId, Type elemTy, Value pred,
                     Operation *localLoadOp = nullptr) const override;
@@ -72,8 +73,10 @@ public:
 
   Value shuffleXor(RewriterBase &rewriter, Location loc, Value val,
                    int i) const override;
-  Value shuffleUp(RewriterBase &rewriter, Location loc, Value val,
-                  int i) const override;
+  std::pair<Value, Value> shuffleUp(RewriterBase &rewriter, Location loc,
+                                    Value val, int delta) const override;
+  std::pair<Value, Value> shuffleDown(RewriterBase &rewriter, Location loc,
+                                      Value val, int delta) const override;
   Value shuffleIdx(RewriterBase &rewriter, Location loc, Value val,
                    int i) const override;
   Value shuffleIdx(RewriterBase &rewriter, Location loc, Value val,
@@ -89,7 +92,7 @@ public:
                   triton::ReduceOp op, unsigned reduceLaneIdMask,
                   unsigned broadcastLaneIdMask) const override;
 
-  Value toUniform(PatternRewriter &rewriter, Location loc,
+  Value toUniform(RewriterBase &rewriter, Location loc,
                   Value val) const override;
 
   void printf(RewriterBase &rewriter, Value formatStrStart,
@@ -102,6 +105,8 @@ public:
 
   void assertFail(RewriterBase &rewriter, Location loc, StringRef message,
                   StringRef file, StringRef func, int line) const override;
+
+  void assertTrap(RewriterBase &rewriter, Location loc) const override;
 
   int getSharedAddressSpace() const override;
 

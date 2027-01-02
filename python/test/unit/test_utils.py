@@ -1,7 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
 
 import triton
 from triton._utils import is_power_of_two, validate_block_shape
+from triton.runtime import driver
+from triton.testing import Benchmark, get_dram_gbps, perf_report
 
 
 @pytest.mark.parametrize("y", [1, 32])
@@ -58,3 +62,56 @@ def test_validate_block_shape_rejects_zero():
 
 def test_validate_block_shape_accepts_powers_of_two():
     assert validate_block_shape([8, 16]) == 128
+
+
+@pytest.mark.parametrize(
+    "backend, arch, properties, expected",
+    [
+        ("hip", "gfx1100", {"mem_clock_rate": 1124000, "mem_bus_width": 384}, 863.232),
+        ("hip", "gfx1101", {"mem_clock_rate": 1218750, "mem_bus_width": 256}, 624.0),
+        ("hip", "gfx1102", {"mem_clock_rate": 1125000, "mem_bus_width": 128}, 288.0),
+        ("hip", "gfx1151", {"mem_clock_rate": 1000000, "mem_bus_width": 256}, 256.0),
+        ("hip", "gfx1151", {"mem_clock_rate": 1000000, "mem_bus_width": 128}, 128.0),
+        ("hip", "gfx1200", {"mem_clock_rate": 1258000, "mem_bus_width": 128}, 322.048),
+        ("hip", "gfx1201", {"mem_clock_rate": 1250000, "mem_bus_width": 256}, 640.0),
+        ("cuda", 90, {"mem_clock_rate": 1000000, "mem_bus_width": 256}, 64.0),
+    ],
+)
+def test_get_dram_gbps_memory_data_rate(monkeypatch, backend, arch, properties, expected):
+    utils = SimpleNamespace(get_device_properties=lambda _device: properties)
+    target = SimpleNamespace(backend=backend, arch=arch)
+    active = SimpleNamespace(utils=utils, get_current_target=lambda: target)
+    monkeypatch.setattr(driver, "_active", active)
+    assert get_dram_gbps(0) == expected
+
+
+def test_perf_report_creates_save_path(tmp_path):
+    save_path = tmp_path / "new" / "results"
+    config = Benchmark(x_names=["size"], x_vals=[1], line_arg="provider", line_vals=["test"], line_names=["test"],
+                       ylabel="value", plot_name="report", args={})
+
+    @perf_report(config)
+    def benchmark(size, provider):
+        return 1.0
+
+    benchmark.run(save_path=str(save_path))
+    assert (save_path / "report.png").exists()
+    assert (save_path / "report.csv").exists()
+    assert (save_path / "results.html").exists()
+
+
+@pytest.mark.parametrize("providers", [["a"], ["a", "b"]])
+@pytest.mark.parametrize("x_names", [["size"], ["size", "stride"]])
+def test_perf_report_provider_diff(providers, x_names):
+    config = Benchmark(x_names=x_names, x_vals=[1024], line_arg="provider", line_vals=providers, line_names=providers,
+                       ylabel="value", plot_name="", args={})
+
+    @perf_report(config)
+    def benchmark(provider, **kwargs):
+        return {"a": 3.0, "b": 8.0}[provider]
+
+    df = benchmark.run(return_df=True, diff_col=True)
+    if len(providers) == 2:
+        assert df["Diff"].tolist() == [5.0]
+    else:
+        assert "Diff" not in df

@@ -350,6 +350,7 @@ class CMakeBuild(build_ext):
         passthrough_args = [
             "TRITON_BUILD_PROTON",
             "TRITON_BUILD_NVIDIA_GSAN_RUNTIME",
+            "TRITON_BUILD_AMD_GSAN_RUNTIME",
             "TRITON_BUILD_WITH_CCACHE",
             "TRITON_PARALLEL_LINK_JOBS",
             "TRITON_OFFLINE_BUILD",
@@ -369,7 +370,6 @@ class CMakeBuild(build_ext):
             "TRITON_NVDISASM_PATH",
             "TRITON_AMD_CODEGEN_PATH",
             "TRITON_PTXAS_PATH",
-            "TRITON_PTXAS_BLACKWELL_PATH",
         ]
         cmake_args += [f"-D{option}={os.getenv(option)}" for option in passthrough_args if option in os.environ]
 
@@ -591,7 +591,7 @@ def get_triton_version_suffix():
 
 
 # keep it separate for easy substitution
-TRITON_VERSION = "3.9.0" + get_triton_version_suffix()
+TRITON_VERSION = "3.10.0" + get_triton_version_suffix()
 
 # Dynamically define supported Python versions and classifiers
 MIN_PYTHON = (3, 11)

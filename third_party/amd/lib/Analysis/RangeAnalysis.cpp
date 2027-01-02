@@ -12,9 +12,10 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
-#include <numeric>
+#include <limits>
 #include <optional>
 
 // Some notes:
@@ -365,11 +366,6 @@ std::optional<bool> evaluateCmpI(const DataFlowSolver &solver,
   return std::nullopt;
 }
 
-LogicalResult TritonIntegerRangeAnalysis::initialize(Operation *top) {
-  signedIntValues.clear();
-  return Base::initialize(top);
-}
-
 std::optional<ConstantIntRanges>
 TritonIntegerRangeAnalysis::maybeGetAssumedRange(Value anchor,
                                                  Block *useBlock) const {
@@ -384,11 +380,14 @@ int64_t
 TritonIntegerRangeAnalysis::getTotalLoopTripCount(LoopLikeOpInterface loop) {
   SmallVector<LoopLikeOpInterface> loops{loop};
   getEnclosingLoops(*loop, loops);
-  return std::accumulate(loops.begin(), loops.end(), (int64_t)1,
-                         [this](int64_t accum, LoopLikeOpInterface loop) {
-                           return accum * maybeGetTripCount(loop).value_or(
-                                              kDefaultMaxTripCount + 1);
-                         });
+  int64_t total = 1;
+  for (LoopLikeOpInterface enclosing : loops) {
+    int64_t tripCount =
+        maybeGetTripCount(enclosing).value_or(kDefaultMaxTripCount + 1);
+    if (llvm::MulOverflow(total, tripCount, total))
+      total = std::numeric_limits<int64_t>::max();
+  }
+  return total;
 }
 
 int64_t
@@ -555,7 +554,7 @@ LogicalResult TritonIntegerRangeAnalysis::visitOperationHelper(
   LDBG("Inferring ranges for " << *op);
 
   // This callback is almost exactly like the callback in
-  // IntegerRangeAnalysis::visitOperation except we do not "short-cicruit" the
+  // IntegerRangeAnalysis::visitOperation except we do not "short-circuit" the
   // analysis by inferring a maximum range for loop results (instead we
   // perform a check based on visit counts in visitRegionSuccessors).
   auto joinCallback = [&op, &operands, &resultsLattices,
@@ -664,7 +663,7 @@ void TritonIntegerRangeAnalysis::visitRegionSuccessors(
     RegionSuccessor successor,
     ArrayRef<dataflow::AbstractSparseLattice *> abstractLattices) {
   LLVM_DEBUG({
-    DBGS() << "Visit Region Succesors of ";
+    DBGS() << "Visit Region Successors of ";
     OpPrintingFlags flags;
     flags.skipRegions(true);
     branch.print(llvm::dbgs(), flags);

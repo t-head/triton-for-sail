@@ -729,9 +729,8 @@ struct AsyncAIUCopyGlobalToLocalOpConversion
         loc, adaptor.getResult(), llvmElemTy, rewriter);
     // Possible origins need a separate proof: addition need not preserve
     // swizzle.
-    auto [offsetMask, blockMask] =
-        LLVM::SharedMemoryObject::getMaskSpanOffsetsAndBlocks(tensorType);
-    if (offsetMask != 0 || blockMask != 0) {
+    auto masks = ttg::getSharedSubviewMasks(tensorType);
+    if (masks.offset != 0 || masks.block != 0) {
       auto offsets = dstMemObj.getOffsets();
       auto inRootOffsets =
           ttg::dropPipeliningDim(ArrayRef(offsets), tensorType.getEncoding());
@@ -964,8 +963,7 @@ struct AtomicCASOpConversion
   matchAndRewrite(triton::AtomicCASOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
-    insertAtomicOrderingBarriers(op, op.getSem(),
-                                 !atomicResultHasOrderingBarrier(op), rewriter,
+    insertAtomicOrderingBarriers(op, op.getSem(), op.getScope(), rewriter,
                                  targetInfo);
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     Value llPtr = adaptor.getPtr();
@@ -1012,8 +1010,8 @@ struct AtomicCASOpConversion
       resultVals[i] = tixBuilderAtomicCAS.launch(rewriter, loc, valueElemTy);
     }
 
-    finalizeAtomicResults(op, rewriter, resultVals, valueElemTy, b, threadPred,
-                          targetInfo, getTypeConverter());
+    finalizeAtomicResults(op, rewriter, resultVals, threadPred, targetInfo,
+                          getTypeConverter());
     return success();
   }
 };
@@ -1087,8 +1085,7 @@ public:
   matchAndRewrite(triton::AtomicRMWOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
-    insertAtomicOrderingBarriers(op, op.getSem(),
-                                 !atomicResultHasOrderingBarrier(op), rewriter,
+    insertAtomicOrderingBarriers(op, op.getSem(), op.getScope(), rewriter,
                                  targetInfo);
     auto b = TritonLLVMOpBuilder(loc, rewriter);
     MLIRContext *ctx = rewriter.getContext();
@@ -1186,8 +1183,8 @@ public:
             ScopeMap[op.getScope()]);
 
         resultVals[i] = loadAcquireOp;
-        finalizeAtomicResults(op, rewriter, resultVals, valueElemTy, b, pred,
-                              targetInfo, getTypeConverter());
+        finalizeAtomicResults(op, rewriter, resultVals, pred, targetInfo,
+                              getTypeConverter());
         return success();
       }
 
@@ -1197,6 +1194,15 @@ public:
         // Lower atomic bin-op and sem to LLVM
         auto llvmAtomicBinOp = matchAtomicOp(atomicRmwAttr);
         auto llvmAtomicMemOrdering = getMemoryOrdering(op.getSem());
+
+        if (!pred) {
+          resultVals[i] =
+              LLVM::AtomicRMWOp::create(rewriter, loc, *llvmAtomicBinOp, rmwPtr,
+                                        valElements[i], *llvmAtomicMemOrdering,
+                                        StringRef("device"))
+                  .getResult();
+          continue;
+        }
 
         // Generate dominating undef
         Value undefVal = b.undef(valueElemTy);
@@ -1346,8 +1352,8 @@ public:
         resultPred = pred;
       }
     }
-    finalizeAtomicResults(op, rewriter, resultVals, valueElemTy, b, resultPred,
-                          targetInfo, getTypeConverter());
+    finalizeAtomicResults(op, rewriter, resultVals, resultPred, targetInfo,
+                          getTypeConverter());
     return success();
   }
 };
@@ -1499,7 +1505,7 @@ struct AsyncCopyGlobalToLocalOpConversion
                        "cp.async does not support non-trivial block dimension");
     }
     auto affineOffset = smemObj.getShmemOffset(loc, rewriter, dstTy);
-    auto maskSpanAffineOffset = SharedMemoryObject::getMaskSpanOffsets(dstTy);
+    auto maskSpanAffineOffset = ttg::getSharedSubviewMasks(dstTy).offset;
     auto [laneId, warpId] = getLaneAndWarpId(rewriter, loc);
     lowerLdSt(loc, ctx, cvt, vals, resElemTy, smemObj.getBase(),
               /*paddingShifts=*/{}, affineOffset, maskSpanAffineOffset,
@@ -1537,7 +1543,7 @@ static LinearLayout
 getMsgToUnpackedOffsetLayout(const LinearLayout &packedLayout,
                              ttg::MemDescType ty) {
   auto isFp4Padded =
-      cast<NVMMASharedEncodingAttr>(ty.getEncoding()).getFp4Padded();
+      cast<NVMMASharedEncodingAttr>(ty.getEncoding()).isPaddedFp4();
   if (!isFp4Padded) {
     return packedLayout;
   }
@@ -1854,13 +1860,12 @@ static LogicalResult iterateGatherScatterIndices(
   auto enc = dyn_cast<NVMMASharedEncodingAttr>(smemType.getEncoding());
   if (!enc)
     return op->emitError("requires dst encoding NVMMASharedEncodingAttr");
-  if (enc.getFp4Padded())
+  if (enc.isPaddedFp4())
     yOffsetValue = b.mul(yOffsetValue, b.i32_val(2));
   Type llvmElemTy = typeConverter.convertType(smemType.getElementType());
   auto smemObj = LLVM::getSharedMemoryObjectFromStruct(loc, smemObjValue,
                                                        llvmElemTy, rewriter);
-  bool crossCTA =
-      LLVM::SharedMemoryObject::getMaskSpanOffsetsAndBlocks(smemType).second;
+  bool crossCTA = ttg::getSharedSubviewMasks(smemType).block != 0;
 
   unsigned threadsPerWarp = xCoordsLayout.getInDimSize(kLane);
 

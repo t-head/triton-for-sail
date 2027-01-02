@@ -127,10 +127,11 @@ def ty_to_cpp(ty):
         "u16": "uint16_t",
         "u32": "uint32_t",
         "u64": "uint64_t",
-        "fp16": "double",
-        "bf16": "double",
-        "fp32": "double",
-        "f32": "double",
+        # Pass 16-bit floating-point scalars as raw bit patterns.
+        "fp16": "uint16_t",
+        "bf16": "uint16_t",
+        "fp32": "float",
+        "f32": "float",
         "fp64": "double",
         "ppuTmaDesc": "HGtensorMap",
     }[ty]
@@ -226,6 +227,8 @@ def make_launcher(constants, signature, tensordesc_meta):
             return "PyObject*"
         if ty in ("constexpr", "ppuTmaDesc"):
             return "PyObject*"
+        if ty in FLOAT_STORAGE_TYPE:
+            return "double"
         return ty_to_cpp(ty)
 
     def format_of(ty):
@@ -238,6 +241,8 @@ def make_launcher(constants, signature, tensordesc_meta):
             return "O"
         if ty.startswith("tensordesc"):
             return "O"
+        if ty in FLOAT_STORAGE_TYPE:
+            return "d"
         return {
             "double": "d",
             "long": "l",
@@ -652,6 +657,7 @@ TMA_DTYPE_DEVICE_TO_HOST[8] = 10
 TMA_DTYPE_DEVICE_TO_HOST[9] = 8
 TMA_DTYPE_DEVICE_TO_HOST[10] = 9
 TMA_TF32 = 11
+TMA_B4X16_P64 = 14
 
 
 def make_tensordesc_arg(arg, metadata, _=None):
@@ -676,14 +682,13 @@ def make_tensordesc_arg(arg, metadata, _=None):
     elem_size = metadata["elem_size"]
     elem_type = metadata["elem_type"]
     block_size = metadata["block_size"]
-    fp4_padded = metadata["fp4_padded"]
 
     shape = arg.shape
     strides = arg.strides
     assert strides[-1] == 1
     padding = 1 if arg.padding == "nan" else 0
 
-    if fp4_padded:
+    if elem_type == TMA_B4X16_P64:
         expanded_shape = list(shape)
         expanded_shape[-1] *= 2
     else:

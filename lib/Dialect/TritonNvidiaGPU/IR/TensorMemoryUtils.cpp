@@ -12,6 +12,24 @@ using namespace mlir::triton::gpu;
 
 namespace mlir::triton::nvidia_gpu {
 
+bool hasExplicitTMemFence(Operation *op) {
+  assert((isa<ArriveBarrierOp, WaitBarrierOp>(op)));
+  bool release = isa<ArriveBarrierOp>(op);
+  // Predicates and descriptor views may separate the fence and barrier.
+  // Never move visibility across another access or a control-flow boundary.
+  auto next = [=](Operation *at) {
+    return release ? at->getPrevNode() : at->getNextNode();
+  };
+  for (Operation *at = next(op); at; at = next(at)) {
+    if (auto fence = dyn_cast<TCGen5FenceOp>(at))
+      return fence.getBefore() == release;
+    if (!isMemoryEffectFree(at) && !isa<gpu::BarrierOp>(at) &&
+        at->getName() != op->getName())
+      break;
+  }
+  return false;
+}
+
 namespace {
 
 constexpr int maxRegisters = 256;
@@ -248,10 +266,9 @@ lowerTMemLdSt(const LinearLayout &cvt, int maxnreg, int bitwidth,
   return info;
 }
 
-FailureOr<TMemLdStEncodingInfo>
-computeTMemLdStEncodingInfo(RankedTensorType regTy, MemDescType memTy,
-                            int maxnreg,
-                            std::function<InFlightDiagnostic()> emitError) {
+FailureOr<LinearLayout>
+computeTMemLdStLayout(RankedTensorType regTy, MemDescType memTy,
+                      std::function<InFlightDiagnostic()> emitError) {
   auto memLayout = toLinearLayout(memTy);
   auto regLayout = toLinearLayout(regTy);
   auto *ctx = regTy.getContext();
@@ -289,9 +306,18 @@ computeTMemLdStEncodingInfo(RankedTensorType regTy, MemDescType memTy,
   bases[kWarp][1] = {64, 0};
   cvt = LinearLayout(std::move(bases), cvt.getOutDims(),
                      /*isSurjective=*/cvt.isSurjective());
+  return cvt;
+}
 
+FailureOr<TMemLdStEncodingInfo>
+computeTMemLdStEncodingInfo(RankedTensorType regTy, MemDescType memTy,
+                            int maxnreg,
+                            std::function<InFlightDiagnostic()> emitError) {
+  auto layout = computeTMemLdStLayout(regTy, memTy, emitError);
+  if (failed(layout))
+    return failure();
   int bitwidth = memTy.getElementTypeBitWidth();
-  return lowerTMemLdSt(cvt, maxnreg, bitwidth, emitError);
+  return lowerTMemLdSt(*layout, maxnreg, bitwidth, emitError);
 }
 
 bool supportsTMemLoadReduce(RankedTensorType regTy, MemDescType memTy,

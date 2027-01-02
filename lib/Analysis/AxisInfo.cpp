@@ -1,6 +1,7 @@
 #include "triton/Analysis/AxisInfo.h"
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Matchers.h"
 #include "triton/Dialect/Gluon/IR/Dialect.h"
@@ -400,32 +401,47 @@ public:
   }
 };
 
-class BitcastOpAxisInfoVisitor final
-    : public AxisInfoVisitorImpl<triton::BitcastOp> {
+template <typename OpTy>
+class CastOpAxisInfoVisitor final : public AxisInfoVisitorImpl<OpTy> {
 public:
-  using AxisInfoVisitorImpl<triton::BitcastOp>::AxisInfoVisitorImpl;
+  using AxisInfoVisitorImpl<OpTy>::AxisInfoVisitorImpl;
 
   AxisInfo
-  getAxisInfo(triton::BitcastOp op,
+  getAxisInfo(OpTy op,
               ArrayRef<const dataflow::Lattice<AxisInfo> *> operands) override {
-    AxisInfo info = operands[0]->getValue();
-    if (!isa<PointerType>(getElementTypeOrSelf(op.getSrc().getType())))
-      return info;
-
+    const AxisInfo &info = operands[0]->getValue();
+    Type srcType = getElementTypeOrSelf(op.getSrc().getType());
+    Type dstType = getElementTypeOrSelf(op.getType());
+    // - Non-pointer: Return info.
+    // - int -> ptr: Conservatively preserve divisibility for one-byte pointees.
+    // - ptr -> int / ptr -> ptr: Previously contiguous tensors may become
+    //   noncontiguous due to a change in stride.
+    //   For example, [16, 20, 24, 28] : !ptr<i32> has a contiguity of 4 and a
+    //   divisibility of 16 bytes. [16, 20, 24, 28] : i32 has a contiguity of 1
+    //   and a divisibility of 4 bytes.  We therefore treat each former element
+    //   as a group base to compute divisibility for each dimension.
     int64_t srcBytes =
-        std::max<int64_t>(1, getPointeeBitWidth(op.getSrc().getType()) / 8);
+        isa<PointerType>(srcType) ? getPointeeByteWidth(srcType) : 1;
     int64_t dstBytes =
-        std::max<int64_t>(1, getPointeeBitWidth(op.getType()) / 8);
+        isa<PointerType>(dstType) ? getPointeeByteWidth(dstType) : 1;
     if (srcBytes == dstBytes)
       return info;
+    return getAxisInfoAfterPointerStrideChange(info, srcBytes);
+  }
 
+private:
+  static int64_t getPointeeByteWidth(Type type) {
+    return std::max<int64_t>(1, getPointeeBitWidth(type) / 8);
+  }
+
+  static AxisInfo getAxisInfoAfterPointerStrideChange(const AxisInfo &info,
+                                                      int64_t srcBytes) {
     AxisInfo::DimVectorT divisibility = info.getDivisibility();
-    // Every former element becomes a group base after the bitcast.
     for (unsigned dim = 0; dim < divisibility.size(); ++dim)
       if (info.getContiguity(dim) > 1)
         divisibility[dim] = gcd(divisibility[dim], srcBytes);
     return AxisInfo(AxisInfo::DimVectorT(info.getRank(), 1), divisibility,
-                    info.getConstancy(), info.getConstantValue());
+                    info.getConstancy());
   }
 };
 
@@ -1075,6 +1091,10 @@ public:
     if (isa<IntegerType>(op.getOperand(0).getType()))
       return AxisInfo::join(lhsInfo, rhsInfo);
 
+    int64_t elemBytes = 1;
+    if (isa<PointerType>(getElementTypeOrSelf(op.getType())))
+      elemBytes = std::max<int64_t>(1, getPointeeBitWidth(op.getType()) / 8);
+
     AxisInfo::DimVectorT contiguity, divisibility, constancy;
     for (int d = 0; d < lhsInfo.getRank(); ++d) {
       constancy.push_back(gcd(lhsInfo.getConstancy(d), rhsInfo.getConstancy(d),
@@ -1082,12 +1102,16 @@ public:
       contiguity.push_back(gcd(lhsInfo.getContiguity(d),
                                rhsInfo.getContiguity(d),
                                condInfo.getConstancy(d)));
-      // getDivisibilityFromContiguity does not see condConstancy; clamp
-      // by the just-computed output contiguity so the result remains
-      // sound when condConstancy reduces it below the input contiguities.
-      divisibility.push_back(
-          gcd(getDivisibilityFromContiguity(lhsInfo, rhsInfo, d),
-              contiguity.back()));
+      auto divisor =
+          gcd(lhsInfo.getDivisibility(d), rhsInfo.getDivisibility(d));
+      // Smaller groups introduce new bases inside an input group. Pointer
+      // divisibility measures those offsets in bytes, not elements.
+      if ((lhsInfo.getContiguity(d) != kMaxDivisor &&
+           contiguity.back() < lhsInfo.getContiguity(d)) ||
+          (rhsInfo.getContiguity(d) != kMaxDivisor &&
+           contiguity.back() < rhsInfo.getContiguity(d)))
+        divisor = gcd(divisor, multiplyDivisor(contiguity.back(), elemBytes));
+      divisibility.push_back(divisor);
     }
 
     return AxisInfo(contiguity, divisibility, constancy);
@@ -1211,8 +1235,12 @@ AxisInfoAnalysis::AxisInfoAnalysis(DataFlowSolver &solver)
   visitors.append<IntegerCastOpAxisInfoVisitor<arith::ExtSIOp>,
                   IntegerCastOpAxisInfoVisitor<arith::ExtUIOp>,
                   IntegerCastOpAxisInfoVisitor<arith::TruncIOp>,
+                  IdentityOpAxisInfoVisitor<triton::AnnotateOp>,
                   IdentityOpAxisInfoVisitor<triton::gpu::ConvertLayoutOp>,
-                  BitcastOpAxisInfoVisitor,
+                  IdentityOpAxisInfoVisitor<triton::gpu::ThreadHandoffOp>,
+                  CastOpAxisInfoVisitor<triton::BitcastOp>,
+                  CastOpAxisInfoVisitor<triton::IntToPtrOp>,
+                  CastOpAxisInfoVisitor<triton::PtrToIntOp>,
                   IdentityOpAxisInfoVisitor<triton::gluon::SetAutoLayoutOp>>();
   visitors.append<MakeRangeOpAxisInfoVisitor>();
   visitors.append<PoisonOpAxisInfoVisitor>();
@@ -1448,7 +1476,7 @@ unsigned ModuleAxisInfoAnalysis::getContiguity(Value value) {
   if (auto ptrTy = dyn_cast<PointerType>(elemTy)) {
     elemTy = ptrTy.getPointeeType();
   }
-  return getContiguity(value, elemTy.getIntOrFloatBitWidth());
+  return getContiguity(value, getIntOrFloatOrPtrBitWidth(elemTy));
 }
 
 unsigned ModuleAxisInfoAnalysis::getContiguity(Value offsetsValue,
@@ -1480,7 +1508,7 @@ unsigned ModuleAxisInfoAnalysis::getAlignment(Value value) {
   if (auto ptrTy = dyn_cast<PointerType>(elemTy)) {
     elemTy = ptrTy.getPointeeType();
   }
-  return getAlignment(value, elemTy.getIntOrFloatBitWidth());
+  return getAlignment(value, getIntOrFloatOrPtrBitWidth(elemTy));
 }
 
 unsigned ModuleAxisInfoAnalysis::getAlignment(Value offsetsValue,

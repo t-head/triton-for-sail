@@ -30,6 +30,9 @@ def PPUGPU_Dialect : Dialect {
   let name = "ppug";
   let cppNamespace = "::mlir::triton::ppugpu";
 
+  // Preserve the existing attr-dict syntax for inherent attributes.
+  let useStrictPropertiesInAssemblyFormat = 0;
+
   let description = [{
     PPU Dialect.
   }];

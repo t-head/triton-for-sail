@@ -1,16 +1,15 @@
 #include "GSan.h"
 #include "Hash.cuh"
+#include "TMA.cuh"
 
-extern "C" GSAN_DEVICE void __assertfail(const char *assertion,
-                                         const char *file, unsigned line,
-                                         const char *function,
-                                         __SIZE_TYPE__ charSize);
-
-static GSAN_DEVICE inline void __assert_fail(const char *assertion,
-                                             const char *file, unsigned line,
-                                             const char *function) {
-  __assertfail(assertion, file, line, function, sizeof(char));
-}
+// The algorithm below is shared between targets. Target-specific primitives
+// live in GSanTargetNVIDIA.cuh and GSanTargetAMD.cuh:
+// - NVIDIA: built as CUDA device code (one identity per SM).
+// - AMD: built as freestanding amdgcn C++ (identity = slot table entry, see
+//   SlotEntry in GSan.h). Lanes of a wave cannot spin on each other's locks,
+//   so load/store checks lock wave-cooperatively (tensorAccessCooperative)
+//   and other per-lane locking paths run lane by lane (compiler-emitted
+//   atomics).
 
 namespace gsan {
 
@@ -31,6 +30,12 @@ GSAN_DEVICE const char *getSourceFile(Location loc) {
       __assert_fail((msg), gsan::getSourceFile(loc), (loc).line, "");          \
     }                                                                          \
   } while (false)
+
+#if defined(__AMDGCN__)
+#include "GSanTargetAMD.cuh"
+#else
+#include "GSanTargetNVIDIA.cuh"
+#endif
 
 namespace gsan {
 namespace {
@@ -77,6 +82,46 @@ GSAN_DEVICE void rwLockReleaseWrite(uint32_t &lock) {
                             __MEMORY_SCOPE_WRKGRP);
 }
 
+// Unlike the per-SM state lock, snapshot protection must include peer GPUs.
+// Close admission before draining readers so a publisher cannot starve behind
+// a continuous stream of acquires. No shadow or state locks may be acquired
+// while holding this lock.
+template <bool Write> struct ClockBufferLockGuard {
+  uint32_t &lock;
+
+  GSAN_DEVICE ClockBufferLockGuard(ThreadState *state)
+      : lock(state->clockBufferLock) {
+    uint32_t current =
+        __scoped_atomic_load_n(&lock, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    while (true) {
+      if (current & kWriterFlag) {
+        current = __scoped_atomic_load_n(&lock, __ATOMIC_RELAXED,
+                                         __MEMORY_SCOPE_SYSTEM);
+        continue;
+      }
+      uint32_t desired = Write ? current | kWriterFlag : current + 1;
+      if (__scoped_atomic_compare_exchange_n(&lock, &current, desired, true,
+                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED,
+                                             __MEMORY_SCOPE_SYSTEM))
+        break;
+    }
+    if constexpr (Write) {
+      while (__scoped_atomic_load_n(&lock, __ATOMIC_ACQUIRE,
+                                    __MEMORY_SCOPE_SYSTEM) != kWriterFlag) {
+      }
+    }
+  }
+
+  GSAN_DEVICE ~ClockBufferLockGuard() {
+    if constexpr (Write)
+      __scoped_atomic_store_n(&lock, 0, __ATOMIC_RELEASE,
+                              __MEMORY_SCOPE_SYSTEM);
+    else
+      __scoped_atomic_fetch_sub(&lock, 1, __ATOMIC_RELEASE,
+                                __MEMORY_SCOPE_SYSTEM);
+  }
+};
+
 GSAN_DEVICE void clusterLockAcquire(uint32_t &lock) {
   uint32_t actual = 0;
   while (!__scoped_atomic_compare_exchange_n(&lock, &actual, 1, true,
@@ -94,32 +139,11 @@ GSAN_DEVICE inline uintptr_t roundUp(uintptr_t ptr, uintptr_t align) {
   return ptr % align == 0 ? ptr : ptr + align - (ptr % align);
 }
 
-GSAN_DEVICE uint32_t getSmId() { return __nvvm_read_ptx_sreg_smid(); }
-
-GSAN_DEVICE void syncThreads(uint32_t barrierId, uint32_t numThreads) {
-  asm volatile("bar.sync %0, %1;"
-               :
-               : "r"(barrierId), "r"(numThreads)
-               : "memory");
-}
-
-GSAN_DEVICE uintptr_t getThreadStateStrideBytes(GlobalState *globals) {
-  auto clocksPerThread = 1u + globals->clockBufferSize;
-  return sizeof(ThreadState) +
-         sizeof(epoch_t) * globals->numThreads * clocksPerThread;
-}
-
 GSAN_DEVICE thread_id_t getDeviceThreadId(GlobalState *globals, uint32_t smid) {
   auto globalsBase = static_cast<uintptr_t>(globals->globalsBase);
   auto deviceBase = reinterpret_cast<uintptr_t>(globals);
   auto deviceIdx = (deviceBase - globalsBase) / kPerDeviceStateStride;
   return static_cast<thread_id_t>(deviceIdx * globals->numSms + smid);
-}
-
-GSAN_DEVICE uintptr_t getThreadStateBaseAddress(uintptr_t globalsAddr) {
-  uintptr_t stateBase = globalsAddr;
-  stateBase = roundUp(stateBase + sizeof(GlobalState), alignof(ThreadState));
-  return stateBase;
 }
 
 GSAN_DEVICE ThreadState *getThreadStateById(GlobalState *globals,
@@ -141,9 +165,13 @@ GSAN_DEVICE ThreadState *getThreadState(GlobalState *globals) {
   return reinterpret_cast<ThreadState *>(stateBase + stateStride * smid);
 }
 
+GSAN_DEVICE epoch_t *getAsyncProxyVectorClock(ThreadState *state) {
+  return state->vectorClock + getGlobalState(state)->numThreads;
+}
+
 GSAN_DEVICE epoch_t *getClockBufferBase(ThreadState *state) {
-  auto *globals = getGlobalState(state);
-  return state->vectorClock + globals->numThreads;
+  return state->vectorClock +
+         ThreadState::kNumLocalClocks * getGlobalState(state)->numThreads;
 }
 
 GSAN_DEVICE epoch_t *getClockBufferSlot(ThreadState *state, epoch_t token,
@@ -158,6 +186,7 @@ GSAN_DEVICE epoch_t *getClockBufferSlot(ThreadState *state, epoch_t token,
 }
 
 GSAN_DEVICE epoch_t publishClockBuffer(ThreadState *state, Location loc) {
+  ClockBufferLockGuard<true> guard(state);
   auto *globals = getGlobalState(state);
   uint32_t nextHead = state->clockBufferHead + 1;
   assert_msg(loc, nextHead <= kMaxEpoch, "GSan clock buffer token overflowed");
@@ -260,6 +289,10 @@ GSAN_DEVICE void acquireLaunchClocks(ThreadState *state,
       epoch = epoch < launch.waitClocks[j][i] ? launch.waitClocks[j][i] : epoch;
     if (state->vectorClock[i] < epoch)
       state->vectorClock[i] = static_cast<epoch_t>(epoch);
+    // Launch dependencies order both proxies. Do not import unrelated accesses
+    // from this CTA's generic clock into the async proxy vector clock.
+    if (getAsyncProxyVectorClock(state)[i] < epoch)
+      getAsyncProxyVectorClock(state)[i] = static_cast<epoch_t>(epoch);
   }
   if (threadIdx == 0) {
     state->clockBufferDirty = 1;
@@ -287,10 +320,7 @@ GSAN_DEVICE void publishLaunchClock(ThreadState *state,
   auto *globals = getGlobalState(state);
   for (int i = threadIdx; i < globals->numThreads; i += numThreads) {
     uint32_t current = state->vectorClock[i];
-    asm volatile("red.relaxed.gpu.max.u32 [%0], %1;"
-                 :
-                 : "l"(completionClock + i), "r"(current)
-                 : "memory");
+    atomicMaxRelaxedGpu(completionClock + i, current);
   }
 
   syncThreads(barrierId, numThreads);
@@ -301,6 +331,8 @@ GSAN_DEVICE void publishLaunchClock(ThreadState *state,
 GSAN_DEVICE void initThread(GlobalState *globals, const LaunchState &launch,
                             uint32_t threadIdx, uint32_t numThreads,
                             uint32_t barrierId, Location loc) {
+  // Take exclusive ownership of an identity before touching its state.
+  acquireBlockIdentity(globals, threadIdx, numThreads, barrierId, loc);
   auto *state = getThreadState(globals);
   if (threadIdx == 0) {
     rwLockAcquireWrite(state->lock);
@@ -332,12 +364,14 @@ GSAN_DEVICE void initThread(GlobalState *globals, const LaunchState &launch,
       epoch =
           epoch < launch.entryClocks[j][i] ? launch.entryClocks[j][i] : epoch;
     state->vectorClock[i] = static_cast<epoch_t>(epoch);
+    getAsyncProxyVectorClock(state)[i] = static_cast<epoch_t>(epoch);
   }
 
   if (threadIdx == 0) {
     // Advance the SM's local epoch; nonlocal components came from the explicit
     // entry frontier above.
     auto *clock = state->vectorClock;
+    getAsyncProxyVectorClock(state)[tid] = clock[tid];
     assert_msg(loc, clock[tid] != kMaxEpoch, "Vector clock overflowed");
     clock[tid] += 1;
     state->clockBufferDirty = 1;
@@ -353,36 +387,57 @@ struct Range {
   uintptr_t end;
 };
 
-GSAN_DEVICE Range roundRange(Range x,
-                             int granularity = kShadowMemGranularityBytes) {
+GSAN_DEVICE Range roundRange(Range x, int granularity) {
+  uintptr_t mask = granularity - 1;
   // Round start down to shadow granularity
-  x.start = x.start - (x.start % granularity);
+  x.start &= ~mask;
   // Round end up to shadow granularity
-  auto mod = x.end % granularity;
-  x.end = x.end + (mod == 0 ? 0 : granularity - mod);
+  x.end = (x.end + mask) & ~mask;
   return x;
 }
 
+GSAN_DEVICE void checkCoarseAccess(uintptr_t address, int nBytes,
+                                   int granularity, Location loc) {
+  assert_msg(loc, granularity != 16 || (address % 16 == 0 && nBytes % 16 == 0),
+             "GSan 16-byte pools require complete aligned 16-byte accesses");
+}
+
+GSAN_DEVICE void checkAtomicGranularity(int granularity, int bytesPerElem,
+                                        Location loc) {
+  // Distinct atomic objects must not share release/acquire metadata, even when
+  // several elements are accessed by one vectorized instruction.
+  assert_msg(loc, granularity <= bytesPerElem,
+             "GSan shadow granularity exceeds atomic access size");
+}
+
+// One attempt to lock the cell by setting the lock bit of the (numReads, lock)
+// word with a fetch-or.
+GSAN_DEVICE bool tryAcquireShadow(ShadowCell *cell) {
+  return (__scoped_atomic_fetch_or(&cell->readCountAndLock,
+                                   ShadowCell::kLockBit, __ATOMIC_ACQUIRE,
+                                   __MEMORY_SCOPE_SYSTEM) &
+          ShadowCell::kLockBit) == 0;
+}
+
+// Blocking lock. On AMD, callers must not spin here while another lane of the
+// same wave holds a shadow lock (no independent lane progress); see
+// tensorAccessCooperative.
 GSAN_DEVICE ShadowCell *acquireShadow(uintptr_t shadowAddr) {
   auto cell = reinterpret_cast<ShadowCell *>(shadowAddr);
-  uint16_t actual = 0;
-
-  while (!__scoped_atomic_compare_exchange_n(&cell->lock, &actual, 1, true,
-                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED,
-                                             __MEMORY_SCOPE_SYSTEM)) {
-    actual = 0;
+  while (!tryAcquireShadow(cell)) {
   }
   return cell;
 }
 
 GSAN_DEVICE void releaseShadow(ShadowCell *cell) {
-  __scoped_atomic_store_n(&cell->lock, 0, __ATOMIC_RELEASE,
-                          __MEMORY_SCOPE_SYSTEM);
+  __scoped_atomic_fetch_and(&cell->readCountAndLock, ~ShadowCell::kLockBit,
+                            __ATOMIC_RELEASE, __MEMORY_SCOPE_SYSTEM);
 }
 
 GSAN_DEVICE epoch_t appendClockBufferSnapshot(ThreadState *state,
                                               const epoch_t *snapshot,
                                               Location loc) {
+  ClockBufferLockGuard<true> guard(state);
   auto *globals = getGlobalState(state);
   assert_msg(loc, globals->clockBufferSize != 0,
              "GSan clock buffer size must be non-zero");
@@ -419,6 +474,7 @@ GSAN_DEVICE const epoch_t *getSnapshotForWrite(ThreadState *state,
 GSAN_DEVICE epoch_t publishCurrentVectorClockWithPriorRelease(
     ThreadState *state, const ScalarClock &previousWrite, Location loc) {
   const auto *previousSnapshot = getSnapshotForWrite(state, previousWrite, loc);
+  ClockBufferLockGuard<true> guard(state);
   auto *globals = getGlobalState(state);
   assert_msg(loc, globals->clockBufferSize != 0,
              "GSan clock buffer size must be non-zero");
@@ -456,6 +512,28 @@ GSAN_DEVICE void incrementThreadEpoch(ThreadState *state, Location loc) {
   state->clockBufferDirty = 1;
 }
 
+// The fence only changes visibility for this CTA. Generic release/acquire
+// snapshots exclude the async proxy vector clock: another CTA must fence after
+// acquiring the generic accesses it wants to use through its own async proxy.
+GSAN_DEVICE void fenceAsyncGlobal(ThreadState *state, uint32_t threadIdx,
+                                  uint32_t numThreads, uint32_t barrierId,
+                                  Location loc) {
+  syncThreads(barrierId, numThreads);
+  if (threadIdx == 0)
+    rwLockAcquireWrite(state->lock);
+  syncThreads(barrierId, numThreads);
+  auto *globals = getGlobalState(state);
+  for (int i = threadIdx; i < globals->numThreads; i += numThreads)
+    getAsyncProxyVectorClock(state)[i] = state->vectorClock[i];
+  syncThreads(barrierId, numThreads);
+  if (threadIdx == 0) {
+    // A later generic access must not share the epoch covered by this fence.
+    incrementThreadEpoch(state, loc);
+    rwLockReleaseWrite(state->lock);
+  }
+  syncThreads(barrierId, numThreads);
+}
+
 // A publisher that has not advanced its local epoch can only transfer its
 // completed epochs. All other entries retain their usual acquire semantics.
 GSAN_DEVICE bool mergeVectorClock(ThreadState *state, const epoch_t *snapshot,
@@ -476,29 +554,40 @@ GSAN_DEVICE bool mergeVectorClock(ThreadState *state, const epoch_t *snapshot,
   return changed;
 }
 
-GSAN_DEVICE bool dominatesSnapshot(ThreadState *state,
-                                   const epoch_t *snapshot) {
+GSAN_DEVICE bool dominatesSnapshot(ThreadState *state, const epoch_t *snapshot,
+                                   const epoch_t *currentClock = nullptr) {
+  if (!currentClock)
+    currentClock = state->vectorClock;
   auto *globals = getGlobalState(state);
   for (int i = 0; i < globals->numThreads; ++i) {
-    if (state->vectorClock[i] < snapshot[i])
+    if (currentClock[i] < snapshot[i])
       return false;
   }
   return true;
 }
 
 GSAN_DEVICE bool clockHappensBefore(ThreadState *state,
-                                    const ScalarClock &clock, Location loc) {
+                                    const ScalarClock &clock, Location loc,
+                                    bool isTma = false) {
   if (clock.epoch == 0)
     return true;
+  // Accesses in this CTA's async proxy do not need a proxy fence between
+  // themselves. GSan's existing synchronous-CTA model handles completion;
+  // this extra clock checks generic-to-async visibility.
+  bool sameTmaProxy = clock.isTma && clock.threadId == state->threadId;
+  const auto *currentClock = isTma && !sameTmaProxy
+                                 ? getAsyncProxyVectorClock(state)
+                                 : state->vectorClock;
   if (const epoch_t *snapshot = getSnapshotForWrite(state, clock, loc))
-    return dominatesSnapshot(state, snapshot);
-  return state->vectorClock[clock.threadId] >= clock.epoch;
+    return dominatesSnapshot(state, snapshot, currentClock);
+  return currentClock[clock.threadId] >= clock.epoch;
 }
 
 GSAN_DEVICE void assertOrderedOrCompatible(ThreadState *state,
                                            AtomicScope currentScope,
                                            const ScalarClock &prior,
-                                           Location loc, const char *message) {
+                                           Location loc, const char *message,
+                                           bool isTma = false) {
   if (prior.epoch == 0)
     return;
   if (isAtomicScope(currentScope) &&
@@ -506,19 +595,28 @@ GSAN_DEVICE void assertOrderedOrCompatible(ThreadState *state,
                                 prior.threadId, getGlobalState(state))) {
     return;
   }
-  assert_msg(loc, clockHappensBefore(state, prior, loc), message);
+  assert_msg(loc, clockHappensBefore(state, prior, loc, isTma), message);
 }
 
 GSAN_DEVICE void maybeMergeAcquire(ThreadState *state, AtomicScope currentScope,
-                                   const ScalarClock &prior, Location loc) {
+                                   const ScalarClock &prior, Location loc,
+                                   bool pinSnapshot = false) {
   if (!prior.isRelease)
     return;
   if (!areAtomicScopesCompatible(currentScope, state->threadId, prior.scope,
                                  prior.threadId, getGlobalState(state))) {
     return;
   }
-  auto *snapshot = getSnapshotForWrite(state, prior, loc);
-  mergeVectorClock(state, snapshot);
+  if (pinSnapshot) {
+    auto *writerState =
+        getThreadStateById(getGlobalState(state), prior.threadId);
+    ClockBufferLockGuard<false> guard(writerState);
+    // Validate after pinning: the slot may have been reused since we copied
+    // the shadow's token. It cannot be reused between validation and import.
+    mergeVectorClock(state, getClockBufferSlot(writerState, prior.epoch, loc));
+  } else {
+    mergeVectorClock(state, getSnapshotForWrite(state, prior, loc));
+  }
 }
 
 GSAN_DEVICE epoch_t publishClusterClock(ThreadState *state, Location loc) {
@@ -728,9 +826,10 @@ GSAN_DEVICE void recordMBarrierArrival(GlobalState *globals, void *scratch,
   }
 }
 
-GSAN_DEVICE void acquireMBarrierPhase(GlobalState *globals, void *scratch,
-                                      uint32_t offset, uint32_t ownerRank,
-                                      uint32_t waitPhase, Location loc) {
+GSAN_DEVICE void waitMBarrierPhase(GlobalState *globals, void *scratch,
+                                   uint32_t offset, uint32_t ownerRank,
+                                   uint32_t waitPhase, bool acquireClock,
+                                   Location loc) {
   assert_msg(loc, waitPhase < 2, "Invalid GSan mbarrier wait phase");
   auto *table = reinterpret_cast<MBarrierTable *>(scratch);
   auto *barrier = getMBarrierState(
@@ -743,6 +842,10 @@ GSAN_DEVICE void acquireMBarrierPhase(GlobalState *globals, void *scratch,
              "Invalid GSan mbarrier phase state");
   assert_msg(loc, phase.complete,
              "GSan mbarrier wait observed an incomplete phase");
+  if (!acquireClock) {
+    clusterLockRelease(barrier->lock);
+    return;
+  }
   for (int source = 0; source < kMaxClusterCTAs; ++source)
     clocks[source] = phase.clocks[source];
   clusterLockRelease(barrier->lock);
@@ -765,26 +868,35 @@ GSAN_DEVICE void acquireMBarrierPhase(GlobalState *globals, void *scratch,
   rwLockReleaseWrite(threadState->lock);
 }
 
-GSAN_DEVICE ScalarClock makeScalarClock(ThreadState *state, AtomicScope scope) {
+GSAN_DEVICE ScalarClock makeScalarClock(ThreadState *state, AtomicScope scope,
+                                        bool isTma = false) {
   auto tid = state->threadId;
-  return ScalarClock{state->vectorClock[tid], tid, scope, false};
+  return ScalarClock{state->vectorClock[tid], tid, scope, false, isTma};
 }
 
 GSAN_DEVICE ScalarClock makePublishedClock(ThreadState *state,
                                            AtomicScope scope, epoch_t token) {
-  return ScalarClock{token, state->threadId, scope, true};
+  return ScalarClock{token, state->threadId, scope, true, false};
 }
 
 GSAN_DEVICE void recordRead(ThreadState *state, ShadowCell *cell,
-                            AtomicScope scope) {
-  auto numReads = cell->numReads;
+                            AtomicScope scope, bool isTma = false) {
+  auto numReads =
+      __scoped_atomic_load_n(&cell->readCountAndLock, __ATOMIC_RELAXED,
+                             __MEMORY_SCOPE_SYSTEM) &
+      ShadowCell::kReadCountMask;
+  // Only the lock owner changes the count. Use an atomic store because waiters
+  // concurrently OR the lock bit, which stays set throughout this update.
   if (numReads < kMaxUint16)
-    ++cell->numReads;
+    __scoped_atomic_store_n(&cell->readCountAndLock,
+                            ShadowCell::kLockBit | (numReads + 1),
+                            __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
 
-  auto scalarClock = makeScalarClock(state, scope);
+  auto scalarClock = makeScalarClock(state, scope, isTma);
   for (int iRead = 0; iRead < ShadowCell::kReadClockSize; ++iRead) {
     auto readClock = cell->readClocks[iRead];
-    if (readClock.threadId == state->threadId || readClock.epoch == 0) {
+    if ((readClock.threadId == state->threadId && readClock.isTma == isTma) ||
+        readClock.epoch == 0) {
       cell->readClocks[iRead] = scalarClock;
       return;
     }
@@ -800,23 +912,24 @@ GSAN_DEVICE void recordRead(ThreadState *state, ShadowCell *cell,
   }
 }
 
-GSAN_DEVICE void doWrite(ThreadState *state, ShadowCell *cell, Location loc) {
+GSAN_DEVICE void doWrite(ThreadState *state, ShadowCell *cell, Location loc,
+                         bool isTma = false) {
   // Check WAR
   for (int iRead = 0; iRead < ShadowCell::kReadClockSize; ++iRead) {
     assertOrderedOrCompatible(state, AtomicScope::NonAtomic,
                               cell->readClocks[iRead], loc,
-                              "Write after read race detected");
+                              "Write after read race detected", isTma);
   }
   // Check WAW
   assertOrderedOrCompatible(state, AtomicScope::NonAtomic, cell->writeClock,
-                            loc, "Write after write race detected");
+                            loc, "Write after write race detected", isTma);
   // Update write
-  cell->writeClock = makeScalarClock(state, AtomicScope::NonAtomic);
+  cell->writeClock = makeScalarClock(state, AtomicScope::NonAtomic, isTma);
 }
 
 GSAN_DEVICE void doWrite(ThreadState *state, WriteOnceShadowCell *cell,
-                         Location loc) {
-  auto clock = makeScalarClock(state, AtomicScope::NonAtomic);
+                         Location loc, bool isTma = false) {
+  auto clock = makeScalarClock(state, AtomicScope::NonAtomic, isTma);
   ScalarClock expected{};
   bool firstWrite = __scoped_atomic_compare_exchange(
       &cell->writeClock, &expected, &clock, false, __ATOMIC_RELAXED,
@@ -825,14 +938,14 @@ GSAN_DEVICE void doWrite(ThreadState *state, WriteOnceShadowCell *cell,
 }
 
 GSAN_DEVICE void doRead(ThreadState *state, WriteOnceShadowCell *cell,
-                        Location loc) {
+                        Location loc, bool isTma = false) {
   ScalarClock clock;
   __scoped_atomic_load(&cell->writeClock, &clock, __ATOMIC_RELAXED,
                        __MEMORY_SCOPE_SYSTEM);
   assert_msg(loc, clock.epoch != 0,
              "Read of write-once memory before its first write");
   assertOrderedOrCompatible(state, AtomicScope::NonAtomic, clock, loc,
-                            "Read after write race detected");
+                            "Read after write race detected", isTma);
 }
 
 GSAN_DEVICE void writeRange(ThreadState *state, uintptr_t write_addr,
@@ -840,7 +953,9 @@ GSAN_DEVICE void writeRange(ThreadState *state, uintptr_t write_addr,
   auto reserveBase = state->reserveBase;
   auto category = categorize(write_addr, reserveBase);
   bool writeOnce = category == AddressCategory::WriteOnce;
-  int granularity = getShadowGranularity(writeOnce);
+  int granularity = category == AddressCategory::Unmanaged
+                        ? 1
+                        : getShadowGranularity(write_addr, reserveBase);
   auto range = roundRange(Range{write_addr, write_addr + nBytes}, granularity);
   assert_msg(loc,
              range.start == range.end ||
@@ -848,9 +963,10 @@ GSAN_DEVICE void writeRange(ThreadState *state, uintptr_t write_addr,
              "Access crosses a GSan memory category boundary");
   if (category == AddressCategory::Unmanaged)
     return;
+  checkCoarseAccess(write_addr, nBytes, granularity, loc);
 
   for (uintptr_t addr = range.start; addr < range.end; addr += granularity) {
-    auto shadowAddr = getShadowAddress(addr);
+    auto shadowAddr = getShadowAddress(addr, reserveBase);
     if (writeOnce) {
       doWrite(state, reinterpret_cast<WriteOnceShadowCell *>(shadowAddr), loc);
       continue;
@@ -882,10 +998,114 @@ GSAN_DEVICE void tensorStore(ThreadState *state, const char *stackPtr,
     rwLockReleaseRead(state->lock);
 }
 
-GSAN_DEVICE void doRead(ThreadState *state, ShadowCell *cell, Location loc) {
+GSAN_DEVICE void doRead(ThreadState *state, ShadowCell *cell, Location loc,
+                        bool isTma = false);
+
+// Wave-cooperative tl.load/tl.store check, used on targets whose lanes cannot
+// spin on a lock held by another lane of the same wave
+// (kWaveCooperativeTensorAccess). In each round, every lane makes one try-lock
+// attempt on its next shadow cell and, on success, checks, updates, and
+// releases it in the same round. The loop exits when no lane has work left,
+// so no lane waits across rounds on a lock held in its own wave.
+// reserveBase comes from the global state: the thread-state copy is only safe
+// to read under the state lock, which is not held yet.
+template <bool IsStore>
+GSAN_DEVICE void tensorAccessCooperative(GlobalState *globals,
+                                         ThreadState *state,
+                                         const char *stackPtr, int nElems,
+                                         int bytesPerElem, Location loc) {
+  const uintptr_t *ptrsPtr = reinterpret_cast<const uintptr_t *>(stackPtr);
+  const char *maskPtr = stackPtr + nElems * sizeof(uintptr_t);
+  uintptr_t reserveBase = globals->reserveBase;
+  int elem = 0;
+  uintptr_t addr = 0;
+  uintptr_t end = 0;
+  // Shadow granularity of the current element's pool: the step between cells.
+  int step = kShadowMemGranularityBytes;
+  // Advance to the next masked element with lockable GSan-managed cells,
+  // applying the same per-element checks as readRange/writeRange. Write-once
+  // cells are updated lock-free right here, so they never need a lock round.
+  auto nextElement = [&]() {
+    while (elem < nElems) {
+      int i = elem++;
+      if (!maskPtr[i])
+        continue;
+      auto category = categorize(ptrsPtr[i], reserveBase);
+      // Pool decoding is only meaningful for managed addresses.
+      int granularity = category == AddressCategory::Unmanaged
+                            ? 1
+                            : getShadowGranularity(ptrsPtr[i], reserveBase);
+      auto range =
+          roundRange(Range{ptrsPtr[i], ptrsPtr[i] + bytesPerElem}, granularity);
+      assert_msg(loc,
+                 range.start == range.end ||
+                     categorize(range.end - 1, reserveBase) == category,
+                 "Access crosses a GSan memory category boundary");
+      if (category == AddressCategory::Unmanaged)
+        continue;
+      checkCoarseAccess(ptrsPtr[i], bytesPerElem, granularity, loc);
+      if (category == AddressCategory::WriteOnce) {
+        for (uintptr_t a = range.start; a < range.end; a += granularity) {
+          auto *cell = reinterpret_cast<WriteOnceShadowCell *>(
+              getShadowAddress(a, reserveBase));
+          if (IsStore)
+            doWrite(state, cell, loc);
+          else
+            doRead(state, cell, loc);
+        }
+        continue;
+      }
+      addr = range.start;
+      end = range.end;
+      step = granularity;
+      if (addr < end)
+        return true;
+    }
+    return false;
+  };
+  // Take the state read lock before nextElement() records any write-once
+  // access. Lanes hold no shadow locks while waiting for it.
+  bool acquired = false;
+  for (int i = 0; i < nElems && !acquired; ++i)
+    acquired = maskPtr[i] != 0;
+  if (acquired)
+    rwLockAcquireRead(state->lock);
+  bool active = nextElement();
+  while (true) {
+    uint64_t activeMask = ballot(active);
+    if (activeMask == 0)
+      break;
+    bool locked = false;
+    if (active) {
+      auto *cell =
+          reinterpret_cast<ShadowCell *>(getShadowAddress(addr, reserveBase));
+      if (tryAcquireShadow(cell)) {
+        if (IsStore)
+          doWrite(state, cell, loc);
+        else
+          doRead(state, cell, loc);
+        releaseShadow(cell);
+        locked = true;
+      }
+    }
+    uint64_t lockedMask = ballot(locked);
+    if (locked) {
+      addr += step;
+      if (addr >= end)
+        active = nextElement();
+    }
+    if (lockedMask == 0)
+      backoff();
+  }
+  if (acquired)
+    rwLockReleaseRead(state->lock);
+}
+
+GSAN_DEVICE void doRead(ThreadState *state, ShadowCell *cell, Location loc,
+                        bool isTma) {
   assertOrderedOrCompatible(state, AtomicScope::NonAtomic, cell->writeClock,
-                            loc, "Read after write race detected");
-  recordRead(state, cell, AtomicScope::NonAtomic);
+                            loc, "Read after write race detected", isTma);
+  recordRead(state, cell, AtomicScope::NonAtomic, isTma);
 }
 
 GSAN_DEVICE void readRange(ThreadState *state, uintptr_t read_addr, int nBytes,
@@ -893,7 +1113,9 @@ GSAN_DEVICE void readRange(ThreadState *state, uintptr_t read_addr, int nBytes,
   auto reserveBase = state->reserveBase;
   auto category = categorize(read_addr, reserveBase);
   bool writeOnce = category == AddressCategory::WriteOnce;
-  int granularity = getShadowGranularity(writeOnce);
+  int granularity = category == AddressCategory::Unmanaged
+                        ? 1
+                        : getShadowGranularity(read_addr, reserveBase);
   auto range = roundRange(Range{read_addr, read_addr + nBytes}, granularity);
   assert_msg(loc,
              range.start == range.end ||
@@ -901,9 +1123,10 @@ GSAN_DEVICE void readRange(ThreadState *state, uintptr_t read_addr, int nBytes,
              "Access crosses a GSan memory category boundary");
   if (category == AddressCategory::Unmanaged)
     return;
+  checkCoarseAccess(read_addr, nBytes, granularity, loc);
 
   for (uintptr_t addr = range.start; addr < range.end; addr += granularity) {
-    auto shadowAddr = getShadowAddress(addr);
+    auto shadowAddr = getShadowAddress(addr, reserveBase);
     if (writeOnce) {
       doRead(state, reinterpret_cast<WriteOnceShadowCell *>(shadowAddr), loc);
       continue;
@@ -935,47 +1158,27 @@ GSAN_DEVICE void tensorLoad(ThreadState *state, const char *stackPtr,
     rwLockReleaseRead(state->lock);
 }
 
-struct TensorDescInfo {
-  static constexpr int kShapeWordBase = 8;
-  static constexpr int kStrideWordBase = 3;
-  static constexpr int kStrideUnitBytes = 16;
-
-  uintptr_t base;
-  const uint32_t *words;
-  int rank;
-  int bytesPerElem;
-
-  GSAN_DEVICE int64_t shape(int dim) const {
-    return static_cast<int64_t>(words[kShapeWordBase + rank - 1 - dim]) + 1;
-  }
-
-  GSAN_DEVICE uintptr_t byteStride(int dim) const {
-    if (dim + 1 == rank)
-      return bytesPerElem;
-    return static_cast<uintptr_t>(words[kStrideWordBase + rank - 2 - dim]) *
-           kStrideUnitBytes;
-  }
-};
-
-GSAN_DEVICE TensorDescInfo decodeTensorDesc(const void *descriptor, int rank,
-                                            int bytesPerElem) {
-  return {*reinterpret_cast<const uintptr_t *>(descriptor),
-          reinterpret_cast<const uint32_t *>(descriptor), rank, bytesPerElem};
-}
-
 template <typename ElementHandler>
 GSAN_DEVICE void tensorAccessRow(uintptr_t rowPtr, int rowBytes,
                                  int elementGranularity,
                                  ElementHandler &handleElement) {
-  auto range = roundRange(Range{rowPtr, rowPtr + rowBytes},
-                          getShadowGranularity(rowPtr));
   uintptr_t reserveBase = handleElement.reserveBase;
-  uintptr_t reserveEnd = reserveBase + kReserveSize;
-  range.start = range.start < reserveBase ? reserveBase : range.start;
-  range.end = range.end < reserveEnd ? range.end : reserveEnd;
-  uint32_t laneId = __nvvm_read_ptx_sreg_laneid();
+  if (!isGsanManaged(rowPtr, reserveBase))
+    return;
+  int granularity = getShadowGranularity(rowPtr, reserveBase);
+  if (elementGranularity == 0) {
+    checkCoarseAccess(rowPtr, rowBytes, granularity, handleElement.loc);
+    elementGranularity = granularity;
+  } else {
+    assert_msg(handleElement.loc, !isWriteOnceAddress(rowPtr, reserveBase),
+               "Atomic operations on write-once memory are not supported");
+    checkAtomicGranularity(granularity, elementGranularity, handleElement.loc);
+    elementGranularity = roundUp(elementGranularity, granularity);
+  }
+  auto range = roundRange(Range{rowPtr, rowPtr + rowBytes}, granularity);
+  uint32_t laneId = getLaneId();
   for (uintptr_t addr = range.start + laneId * elementGranularity;
-       addr < range.end; addr += 32 * elementGranularity)
+       addr < range.end; addr += kWaveSize * elementGranularity)
     handleElement(addr);
 }
 
@@ -1068,8 +1271,7 @@ GSAN_DEVICE void tensorAccessIndexedDesc(const void *descriptor,
 
     uintptr_t rowPtr =
         desc.base + static_cast<uintptr_t>(index) * rowStride + colOffset;
-    tensorAccessRow(rowPtr, rowBytes, getShadowGranularity(rowPtr),
-                    handleElement);
+    tensorAccessRow(rowPtr, rowBytes, /*elementGranularity=*/0, handleElement);
   }
 }
 
@@ -1077,7 +1279,7 @@ struct ReadShadowCellHandler {
   template <typename Cell>
   GSAN_DEVICE void operator()(ThreadState *state, Cell *cell,
                               Location loc) const {
-    doRead(state, cell, loc);
+    doRead(state, cell, loc, /*isTma=*/true);
   }
 };
 
@@ -1085,7 +1287,7 @@ struct WriteShadowCellHandler {
   template <typename Cell>
   GSAN_DEVICE void operator()(ThreadState *state, Cell *cell,
                               Location loc) const {
-    doWrite(state, cell, loc);
+    doWrite(state, cell, loc, /*isTma=*/true);
   }
 };
 
@@ -1101,13 +1303,13 @@ template <typename ShadowCellHandler> struct NonAtomicElementHandler {
       rwLockAcquireRead(state->lock);
       acquired = true;
     }
-    if (isWriteOnceAddress(address)) {
-      auto *cell =
-          reinterpret_cast<WriteOnceShadowCell *>(getShadowAddress(address));
+    if (isWriteOnceAddress(address, reserveBase)) {
+      auto *cell = reinterpret_cast<WriteOnceShadowCell *>(
+          getShadowAddress(address, reserveBase));
       handleShadowCell(state, cell, loc);
       return;
     }
-    auto cell = acquireShadow(getShadowAddress(address));
+    auto cell = acquireShadow(getShadowAddress(address, reserveBase));
     handleShadowCell(state, cell, loc);
     releaseShadow(cell);
   }
@@ -1122,9 +1324,7 @@ tensorNonAtomicDesc(ThreadState *state, const void *descriptor,
   NonAtomicElementHandler<ShadowCellHandler> handleElement{
       state, state->reserveBase, loc, handleShadowCell};
   tensorAccessDesc(descriptor, coords, rank, blockShape, bytesPerElem,
-                   getShadowGranularity(
-                       decodeTensorDesc(descriptor, rank, bytesPerElem).base),
-                   warpId, numWarps, handleElement);
+                   /*elementGranularity=*/0, warpId, numWarps, handleElement);
   if (handleElement.acquired)
     rwLockReleaseRead(state->lock);
 }
@@ -1157,16 +1357,21 @@ GSAN_DEVICE void checkAtomicAddress(uintptr_t reserveBase, uintptr_t address,
              "Atomic operations on write-once memory are not supported");
 }
 
+// reserveBase comes from the global state, since the state lock is not held
+// yet (see tensorAccessCooperative).
 GSAN_DEVICE void acquireAtomicShadowRange(ThreadState *state,
+                                          uintptr_t reserveBase,
                                           AtomicEventState *event,
                                           uintptr_t address, int nBytes,
-                                          Location loc) {
-  checkAtomicAddress(state->reserveBase, address, loc);
-  auto range = roundRange(Range{address, address + nBytes});
-  auto reserveBase = state->reserveBase;
+                                          int bytesPerElem, Location loc) {
+  checkAtomicAddress(reserveBase, address, loc);
+  if (!isGsanManaged(address, reserveBase))
+    return;
+  int granularity = getShadowGranularity(address, reserveBase);
+  checkAtomicGranularity(granularity, bytesPerElem, loc);
+  auto range = roundRange(Range{address, address + nBytes}, granularity);
   uint8_t numCells = 0;
-  for (uintptr_t addr = range.start; addr < range.end;
-       addr += kShadowMemGranularityBytes) {
+  for (uintptr_t addr = range.start; addr < range.end; addr += granularity) {
     if (isGsanManaged(addr, reserveBase))
       ++numCells;
   }
@@ -1181,11 +1386,11 @@ GSAN_DEVICE void acquireAtomicShadowRange(ThreadState *state,
   rwLockAcquireWrite(state->lock);
   event->threadState = state;
   event->numCells = 0;
-  for (uintptr_t addr = range.start; addr < range.end;
-       addr += kShadowMemGranularityBytes) {
+  for (uintptr_t addr = range.start; addr < range.end; addr += granularity) {
     if (!isGsanManaged(addr, reserveBase))
       continue;
-    event->cells[event->numCells++] = acquireShadow(getShadowAddress(addr));
+    event->cells[event->numCells++] =
+        acquireShadow(getShadowAddress(addr, reserveBase));
   }
 }
 
@@ -1198,42 +1403,37 @@ GSAN_DEVICE void releaseAtomicShadowRange(AtomicEventState *event) {
   initAtomicEventState(event);
 }
 
-GSAN_DEVICE void beginAtomicAccess(GlobalState *globals,
-                                   AtomicEventState *event, bool pred,
-                                   uintptr_t address, int nBytes, bool doesRead,
-                                   uint32_t semRaw, uint32_t scopeRaw,
-                                   Location loc) {
+GSAN_DEVICE void
+beginAtomicAccess(GlobalState *globals, AtomicEventState *event, bool pred,
+                  uintptr_t address, int nBytes, int bytesPerElem,
+                  bool doesRead, [[maybe_unused]] uint32_t semRaw,
+                  uint32_t scopeRaw, Location loc, bool isTma = false) {
   initAtomicEventState(event);
   if (!pred)
     return;
 
   auto *state = getThreadState(globals);
-  acquireAtomicShadowRange(state, event, address, nBytes, loc);
+  acquireAtomicShadowRange(state, globals->reserveBase, event, address, nBytes,
+                           bytesPerElem, loc);
   if (event->threadState == nullptr)
     return;
 
-  auto sem = decodeAtomicSem(semRaw);
   auto scope = decodeAtomicScope(scopeRaw);
   if (doesRead) {
     for (uint8_t i = 0; i < event->numCells; ++i) {
       auto *cell = event->cells[i];
       auto write = cell->writeClock;
       assertOrderedOrCompatible(state, scope, write, loc,
-                                "Read after write race detected");
-      recordRead(state, cell, scope);
-    }
-    if (hasAcquire(sem)) {
-      for (uint8_t i = 0; i < event->numCells; ++i) {
-        auto write = event->cells[i]->writeClock;
-        maybeMergeAcquire(state, scope, write, loc);
-      }
+                                "Read after write race detected", isTma);
+      recordRead(state, cell, scope, isTma);
     }
   }
 }
 
 GSAN_DEVICE void endAtomicAccess(AtomicEventState *event, bool pred,
                                  bool didWrite, bool isRmw, uint32_t semRaw,
-                                 uint32_t scopeRaw, Location loc) {
+                                 uint32_t scopeRaw, Location loc,
+                                 bool isTma = false) {
   if (!pred || event->threadState == nullptr)
     return;
 
@@ -1241,15 +1441,37 @@ GSAN_DEVICE void endAtomicAccess(AtomicEventState *event, bool pred,
   auto sem = decodeAtomicSem(semRaw);
   auto scope = decodeAtomicScope(scopeRaw);
 
+  if (hasAcquire(sem)) {
+    if (!isRmw && !didWrite) {
+      ScalarClock writes[kMaxAtomicShadowCells];
+      uint8_t numCells = event->numCells;
+      for (uint8_t i = 0; i < numCells; ++i)
+        writes[i] = event->cells[i]->writeClock;
+      for (uint8_t i = 0; i < numCells; ++i)
+        releaseShadow(event->cells[i]);
+      event->numCells = 0;
+      // The actual read and its race bookkeeping are complete. Keep the SM
+      // state locked until every import finishes, but let other SMs acquire
+      // the same shadow cells while we read the publisher's snapshots.
+      for (uint8_t i = 0; i < numCells; ++i)
+        maybeMergeAcquire(state, scope, writes[i], loc, /*pinSnapshot=*/true);
+    } else {
+      // RMWs still hold the shadow locks while importing, checking the write,
+      // and publishing a release snapshot that may include the acquire.
+      for (uint8_t i = 0; i < event->numCells; ++i)
+        maybeMergeAcquire(state, scope, event->cells[i]->writeClock, loc);
+    }
+  }
+
   if (didWrite) {
     for (uint8_t i = 0; i < event->numCells; ++i) {
       auto *cell = event->cells[i];
       for (int iRead = 0; iRead < ShadowCell::kReadClockSize; ++iRead) {
         assertOrderedOrCompatible(state, scope, cell->readClocks[iRead], loc,
-                                  "Write after read race detected");
+                                  "Write after read race detected", isTma);
       }
       assertOrderedOrCompatible(state, scope, cell->writeClock, loc,
-                                "Write after write race detected");
+                                "Write after write race detected", isTma);
     }
 
     auto previousWrite = event->cells[0]->writeClock;
@@ -1271,7 +1493,8 @@ GSAN_DEVICE void endAtomicAccess(AtomicEventState *event, bool pred,
       }
       newWriteClock = makePublishedClock(state, scope, token);
     } else {
-      if (isRmw && previousWrite.isRelease) {
+      // Async reductions do not extend a generic-proxy release sequence.
+      if (isRmw && previousWrite.isRelease && !isTma) {
         auto token = propagateClockBufferSnapshot(state, previousWrite, loc);
         newWriteClock = makePublishedClock(state, scope, token);
       } else {
@@ -1279,6 +1502,7 @@ GSAN_DEVICE void endAtomicAccess(AtomicEventState *event, bool pred,
       }
     }
 
+    newWriteClock.isTma = isTma;
     for (uint8_t i = 0; i < event->numCells; ++i)
       event->cells[i]->writeClock = newWriteClock;
 
@@ -1300,9 +1524,10 @@ struct AtomicElementHandler {
   GSAN_DEVICE void operator()(uintptr_t address) const {
     AtomicEventState event;
     beginAtomicAccess(globals, &event, /*pred=*/true, address, bytesPerElem,
-                      /*doesRead=*/true, sem, scope, loc);
+                      bytesPerElem, /*doesRead=*/true, sem, scope, loc,
+                      /*isTma=*/true);
     endAtomicAccess(&event, /*pred=*/true, /*didWrite=*/true,
-                    /*isRmw=*/true, sem, scope, loc);
+                    /*isRmw=*/true, sem, scope, loc, /*isTma=*/true);
   }
 };
 
@@ -1311,12 +1536,10 @@ GSAN_DEVICE void tensorAtomicDesc(GlobalState *globals, const void *descriptor,
                                   const int16_t *blockShape, int bytesPerElem,
                                   int sem, int scope, int warpId, int numWarps,
                                   Location loc) {
-  int granularity =
-      roundUp(bytesPerElem, static_cast<uintptr_t>(kShadowMemGranularityBytes));
   AtomicElementHandler handleElement{
-      globals, globals->reserveBase, granularity, sem, scope, loc};
+      globals, globals->reserveBase, bytesPerElem, sem, scope, loc};
   tensorAccessDesc(descriptor, coords, rank, blockShape, bytesPerElem,
-                   granularity, warpId, numWarps, handleElement);
+                   bytesPerElem, warpId, numWarps, handleElement);
 }
 
 } // namespace
@@ -1328,7 +1551,44 @@ __triton_gsan_load_tensor(void *globalState, const char *stackPtr, int numElems,
   auto loc = gsan::Location{file, line};
   auto *threadState =
       gsan::getThreadState(reinterpret_cast<gsan::GlobalState *>(globalState));
-  gsan::tensorLoad(threadState, stackPtr, numElems, bytesPerElem, loc);
+  if constexpr (gsan::kWaveCooperativeTensorAccess)
+    gsan::tensorAccessCooperative<false>(
+        reinterpret_cast<gsan::GlobalState *>(globalState), threadState,
+        stackPtr, numElems, bytesPerElem, loc);
+  else
+    gsan::tensorLoad(threadState, stackPtr, numElems, bytesPerElem, loc);
+}
+
+extern "C" GSAN_DEVICE void
+__triton_gsan_load_range(void *globalState, const void *ptr, int numBytes,
+                         int pred, const char *file, unsigned line) {
+  if (!pred)
+    return;
+  auto loc = gsan::Location{file, line};
+  auto *state =
+      gsan::getThreadState(reinterpret_cast<gsan::GlobalState *>(globalState));
+  gsan::NonAtomicElementHandler<gsan::ReadShadowCellHandler> handleElement{
+      state, state->reserveBase, loc, {}};
+  gsan::tensorAccessRow(reinterpret_cast<gsan::uintptr_t>(ptr), numBytes,
+                        /*elementGranularity=*/0, handleElement);
+  if (handleElement.acquired)
+    gsan::rwLockReleaseRead(state->lock);
+}
+
+extern "C" GSAN_DEVICE void
+__triton_gsan_store_range(void *globalState, const void *ptr, int numBytes,
+                          int pred, const char *file, unsigned line) {
+  if (!pred)
+    return;
+  auto loc = gsan::Location{file, line};
+  auto *state =
+      gsan::getThreadState(reinterpret_cast<gsan::GlobalState *>(globalState));
+  gsan::NonAtomicElementHandler<gsan::WriteShadowCellHandler> handleElement{
+      state, state->reserveBase, loc, {}};
+  gsan::tensorAccessRow(reinterpret_cast<gsan::uintptr_t>(ptr), numBytes,
+                        /*elementGranularity=*/0, handleElement);
+  if (handleElement.acquired)
+    gsan::rwLockReleaseRead(state->lock);
 }
 
 extern "C" GSAN_DEVICE void __triton_gsan_load_tensor_desc(
@@ -1343,6 +1603,28 @@ extern "C" GSAN_DEVICE void __triton_gsan_load_tensor_desc(
   gsan::tensorNonAtomicDesc(threadState, descriptor, coords, rank, blockShape,
                             bytesPerElem, warpId, numWarps, loc,
                             gsan::ReadShadowCellHandler{});
+}
+
+extern "C" GSAN_DEVICE void __triton_gsan_load_im2col_tensor_desc(
+    void *globalState, const void *descriptor, const int *coords, int rank,
+    const gsan::int16_t *blockShape, const gsan::int16_t *offsets,
+    int bytesPerElem, int pred, int warpId, int numWarps, const char *file,
+    unsigned line) {
+  if (!pred)
+    return;
+  auto loc = gsan::Location{file, line};
+  auto *state =
+      gsan::getThreadState(reinterpret_cast<gsan::GlobalState *>(globalState));
+  gsan::NonAtomicElementHandler<gsan::ReadShadowCellHandler> handleElement{
+      state, state->reserveBase, loc, {}};
+  auto handleRow = [&](gsan::uintptr_t address, int bytes) {
+    gsan::tensorAccessRow(address, bytes, /*elementGranularity=*/0,
+                          handleElement);
+  };
+  gsan::forEachIm2ColRow(descriptor, coords, rank, blockShape, offsets,
+                         bytesPerElem, warpId, numWarps, handleRow);
+  if (handleElement.acquired)
+    gsan::rwLockReleaseRead(state->lock);
 }
 
 extern "C" GSAN_DEVICE void __triton_gsan_load_indexed_tensor_desc(
@@ -1368,6 +1650,15 @@ __triton_gsan_init(void *globalState, const gsan::LaunchState *launchTable,
                    loc);
 }
 
+extern "C" GSAN_DEVICE void
+__triton_gsan_fence_async_global(void *globalState, unsigned threadIdx,
+                                 unsigned numThreads, unsigned barrierId,
+                                 const char *file, unsigned line) {
+  auto *globals = reinterpret_cast<gsan::GlobalState *>(globalState);
+  gsan::fenceAsyncGlobal(gsan::getThreadState(globals), threadIdx, numThreads,
+                         barrierId, {file, line});
+}
+
 extern "C" GSAN_DEVICE void __triton_gsan_kernel_exit(
     void *globalState, const gsan::LaunchState *launchTable,
     gsan::uint64_t launchIndex, unsigned threadIdx, unsigned numThreads,
@@ -1377,6 +1668,9 @@ extern "C" GSAN_DEVICE void __triton_gsan_kernel_exit(
   auto *state = gsan::getThreadState(globals);
   gsan::publishLaunchClock(state, launchTable[launchIndex].completionClock,
                            threadIdx, numThreads, barrierId, loc);
+  // publishLaunchClock ends with a barrier after the last state use of all
+  // waves, and thread 0 released its read lock before this.
+  gsan::releaseBlockIdentity(globals, threadIdx);
 }
 
 extern "C" GSAN_DEVICE void __triton_gsan_grid_dependency_wait(
@@ -1439,12 +1733,13 @@ __triton_gsan_mbarrier_arrive(void *globalState, void *scratch, unsigned offset,
 extern "C" GSAN_DEVICE void
 __triton_gsan_mbarrier_wait(void *globalState, void *scratch, unsigned offset,
                             int pred, unsigned ownerRank, unsigned phase,
-                            const char *file, unsigned line) {
+                            int acquireClock, const char *file, unsigned line) {
   if (!pred)
     return;
   auto loc = gsan::Location{file, line};
-  gsan::acquireMBarrierPhase(reinterpret_cast<gsan::GlobalState *>(globalState),
-                             scratch, offset, ownerRank, phase, loc);
+  gsan::waitMBarrierPhase(reinterpret_cast<gsan::GlobalState *>(globalState),
+                          scratch, offset, ownerRank, phase, acquireClock != 0,
+                          loc);
 }
 
 extern "C" GSAN_DEVICE void
@@ -1454,7 +1749,12 @@ __triton_gsan_store_tensor(void *globalState, const char *stackPtr,
   auto loc = gsan::Location{file, line};
   auto *threadState =
       gsan::getThreadState(reinterpret_cast<gsan::GlobalState *>(globalState));
-  gsan::tensorStore(threadState, stackPtr, numElems, bytesPerElem, loc);
+  if constexpr (gsan::kWaveCooperativeTensorAccess)
+    gsan::tensorAccessCooperative<true>(
+        reinterpret_cast<gsan::GlobalState *>(globalState), threadState,
+        stackPtr, numElems, bytesPerElem, loc);
+  else
+    gsan::tensorStore(threadState, stackPtr, numElems, bytesPerElem, loc);
 }
 
 extern "C" GSAN_DEVICE void __triton_gsan_store_tensor_desc(
@@ -1495,14 +1795,14 @@ extern "C" GSAN_DEVICE void __triton_gsan_atomic_tensor_desc(
 
 extern "C" GSAN_DEVICE void
 __triton_gsan_atomic_begin_scalar(void *globalState, void *eventState, int pred,
-                                  gsan::uintptr_t address, int bytesPerElem,
-                                  int doesRead, int sem, int scope,
-                                  const char *file, unsigned line) {
+                                  gsan::uintptr_t address, int nBytes,
+                                  int bytesPerElem, int doesRead, int sem,
+                                  int scope, const char *file, unsigned line) {
   auto loc = gsan::Location{file, line};
   gsan::beginAtomicAccess(
       reinterpret_cast<gsan::GlobalState *>(globalState),
       reinterpret_cast<gsan::AtomicEventState *>(eventState), pred != 0,
-      address, bytesPerElem, doesRead != 0, sem, scope, loc);
+      address, nBytes, bytesPerElem, doesRead != 0, sem, scope, loc);
 }
 
 extern "C" GSAN_DEVICE void

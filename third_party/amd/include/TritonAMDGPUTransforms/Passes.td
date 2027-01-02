@@ -1,5 +1,5 @@
-#ifndef TRITONGPU_PASSES
-#define TRITONGPU_PASSES
+#ifndef TRITONAMDGPU_PASSES
+#define TRITONAMDGPU_PASSES
 
 include "mlir/Pass/PassBase.td"
 
@@ -63,13 +63,18 @@ def TritonAMDGPUAccelerateMatmul : Pass<"tritonamdgpu-accelerate-matmul", "mlir:
 }
 
 def TritonAMDGPUOptimizeEpilogue : Pass<"tritonamdgpu-optimize-epilogue", "mlir::ModuleOp"> {
-  let summary = "Optimize epilogue: (1) Store accumulators directly without going thorough SMEM in epilogue.";
+  let summary = "Store MMA accumulators directly, avoiding shared memory";
 
   let description = [{
+    For a tt.store whose value is converted from an MFMA/WMMA layout to a
+    blocked layout, optionally followed by single-operand elementwise ops, this
+    pass moves the layout conversion to the pointer and mask operands so that
+    the value is stored directly from the MMA layout. This avoids the shared
+    memory round trip of the layout conversion. When possible, the store layout
+    is further adjusted to enable wide 128-bit global stores.
   }];
 
   let dependentDialects = [];
-
 }
 
 def TritonAMDGPUHoistLayoutConversions : Pass<"tritonamdgpu-hoist-layout-conversions", "mlir::triton::FuncOp"> {
@@ -78,7 +83,7 @@ def TritonAMDGPUHoistLayoutConversions : Pass<"tritonamdgpu-hoist-layout-convers
   let description = [{
   This pass tries to hoist a convert_layout op out of the loop if 1) its dst is a tensor
   of dotOperand layout, and 2) its src is defined out of the loop.
-  The rational is as follows:
+  The rationale is as follows:
   1. When the defining op of the src is out of the loop, it means the src is loop-invariant.
      Then we can potentially hoist this convert_layout op, since it's also loop-invariant.
   2. The drawback of this LICM is higher register pressure. However, on AMD GPUs, we have
@@ -155,22 +160,13 @@ def TritonAMDGPUCanonicalizePointers : Pass<"tritonamdgpu-canonicalize-pointers"
   ];
 }
 
-def TritonAMDGPUMoveUpPrologueLoads
-    : Pass<"tritonamdgpu-move-up-prologue-loads", "mlir::triton::FuncOp"> {
-  let summary = "Move up global loads in prologue for better GEMM performance";
-
-  let description =
-      "This pass moves global load ops early to prefetch in the prologue. "
-      "This may increase register pressure but it enables issuing global loads "
-      "early.";
-
-  let dependentDialects = [];
-}
-
 def TritonAMDGPUConvertToBufferOps : Pass<"tritonamdgpu-convert-buffer-ops", "mlir::ModuleOp"> {
   let summary = "Convert memory operations to buffer operations";
 
-  let description = "This pass converts memory and atomic operations (e.g., tt.load/tt.store/tt.atomic_rmw) to  amdgpu buffer operations, if possible";
+  let description = [{
+    This pass converts memory and atomic operations (e.g., tt.load/tt.store/
+    tt.atomic_rmw) to amdgpu buffer operations, if possible.
+  }];
 
   let dependentDialects = ["mlir::triton::amdgpu::TritonAMDGPUDialect"];
 
@@ -183,7 +179,10 @@ def TritonAMDGPUConvertToBufferOps : Pass<"tritonamdgpu-convert-buffer-ops", "ml
            "Allow buffer atomic operations when the hardware supports it.">,
     Option<"analyzeSmallTensorOfst", "analyze-small-tensor-ofst",
           "bool", /*default=*/"false",
-           "Whether to still analyze index range for tensors whose base has tt.pointer_range = 32 specialization. If false load/store from such tensors will go down buffer ops without analzying index range.">
+           "Whether to still analyze index range for tensors whose base has "
+           "tt.pointer_range = 32 specialization. If false load/store from "
+           "such tensors will go down buffer ops without analyzing index "
+           "range.">
   ];
 }
 
@@ -199,13 +198,15 @@ def TritonAMDGPUBlockPingpong: Pass<"tritonamdgpu-block-pingpong", "mlir::Module
   let summary = "Interleaving instructions from two warps on the same SIMD to better utilize matrix core";
 
   let description = [{
-    This pass reorder instructions to interleave instructions from two warps on the same SIMD unit.
-    We call this a ping-pong scheduling pattern, where two warps run concurrently in the synchronized fashion
+    This pass reorders instructions to interleave instructions from two warps
+    on the same SIMD unit. We call this a ping-pong scheduling pattern, where
+    two warps run concurrently in the synchronized fashion.
     This block ping-pong pattern could be beneficial under few conditions including
     occupancy and number of warps.
   }];
 
-  let dependentDialects = ["mlir::ROCDL::ROCDLDialect, mlir::triton::amdgpu::TritonAMDGPUDialect"];
+  let dependentDialects = ["mlir::ROCDL::ROCDLDialect",
+                           "mlir::triton::amdgpu::TritonAMDGPUDialect"];
 
   let options = [
     Option<"numStages", "num-stages",
@@ -220,7 +221,7 @@ def TritonAMDGPUInThreadTranspose: Pass<"tritonamdgpu-in-thread-transpose", "mli
   let description = [{
     Pass looks for inefficient load->local_store->local_load chains.
     In particular, this pass optimizes dot operand loading from shared memory
-    in cases when operand is stored in global memory in non-K-continous way.
+    in cases when operand is stored in global memory in non-K-contiguous way.
 
     ```
       #blocked = #ttg.blocked<{sizePerThread = [1, 8], ..., order = [1, 0]}>
@@ -254,7 +255,8 @@ def TritonAMDGPUInThreadTranspose: Pass<"tritonamdgpu-in-thread-transpose", "mli
     ```
 
     After transformation tt.load stays coalesced, because optimization do not change anything across fastest dimension.
-    local_alloc is vectorized and uses swizzled memory, number of bank conflics reduced
+    local_alloc is vectorized and uses swizzled memory, number of bank
+    conflicts reduced.
     local_load is vectorized, because shared memory order matches destination layout register order.
 
     This pass introduces two ttg.convert_layouts to properly cover cases when between ttg.load and ttg.local_alloc/ttg.local_store
@@ -284,12 +286,18 @@ def TritonAMDGPUCoalesceAsyncCopy: Pass<"tritonamdgpu-coalesce-async-copy", "mli
 }
 
 def TritonAMDGPUUpdateAsyncWaitCount: Pass<"tritonamdgpu-update-async-wait-count", "mlir::ModuleOp"> {
-  let summary = "Adjust async wait count to allow prefetching over multiple loop iterations";
+  let summary = "Lower async wait counts and infer completion scope";
 
   let description = [{
-    GFX9:
-      LLVM cannot see the dependency across loop iterations between AsyncCopy and local_reads. So we
-      compute the number of interleaving global memory instructions to emit the correct waitcnt during lowering.
+    Lower ordinary and TDM async waits to hardware instruction counts using
+    token dependencies or outstanding operation counts. On asyncmark targets,
+    preserve ordinary commit-group counts for LLVM lowering.
+
+    Set may_complete_global_writes on each wait for Membar. On targets with
+    async stores, track pending global writes separately for ordinary and TDM
+    queues through control flow. Full waits clear their queue's state after
+    classification. Partial waits retain it. Unknown producers and unsupported
+    control flow may have pending global writes.
   }];
 
   let dependentDialects = ["mlir::triton::amdgpu::TritonAMDGPUDialect"];
@@ -340,6 +348,21 @@ def TritonAMDGPUOptimizeDescriptorEncoding
                            "mlir::triton::TritonDialect"];
 }
 
+def TritonAMDGPUExpandTDMReduce : Pass<"tritonamdgpu-expand-tdm-reduce", "mlir::ModuleOp"> {
+  let constructor = "mlir::createTritonAMDGPUExpandTDMReduce()";
+  let summary = "Expand CDNA5 descriptor reductions into global reductions";
+  let dependentDialects = ["mlir::triton::amdgpu::TritonAMDGPUDialect",
+                           "mlir::triton::gpu::TritonGPUDialect",
+                           "mlir::arith::ArithDialect"];
+}
+
+def TritonAMDGPULowerGlobalReduce : Pass<"tritonamdgpu-lower-global-reduce", "mlir::ModuleOp"> {
+  let constructor = "mlir::createTritonAMDGPULowerGlobalReduce()";
+  let summary = "Lower global reductions to ordered atomics";
+  let dependentDialects = ["mlir::triton::amdgpu::TritonAMDGPUDialect",
+                           "mlir::triton::gpu::TritonGPUDialect"];
+}
+
 def TritonAMDGPUConvertToTensorOps : Pass<"tritonamdgpu-convert-tensor-ops", "mlir::ModuleOp"> {
   let summary = "Lower descriptor load/store to TDM load/stores";
 
@@ -353,13 +376,17 @@ def TritonAMDGPUConvertToTensorOps : Pass<"tritonamdgpu-convert-tensor-ops", "ml
 }
 
 def TritonAMDGPUWarpPipeline: Pass<"tritonamdgpu-warp-pipeline", "mlir::ModuleOp"> {
-  let summary = "partition and pipeline";
+  let summary = "Partition loops into warp-pipeline stages";
 
   let description = [{
-    This pass reorder instructions to interleave instructions from two warps on the same SIMD unit.
+    This pass groups the operations between warp-pipeline border markers into
+    pipeline stage clusters, each materialized as an scf.execute_region. The
+    clusters are later lowered by the convert-warp-pipeline pass, which staggers
+    warps across the stages with conditional barriers.
   }];
 
-  let dependentDialects = ["mlir::ROCDL::ROCDLDialect, mlir::triton::amdgpu::TritonAMDGPUDialect"];
+  let dependentDialects = ["mlir::ROCDL::ROCDLDialect",
+                           "mlir::triton::amdgpu::TritonAMDGPUDialect"];
 }
 
 def TritonAMDGPUFpSanitizer : Pass<"tritonamdgpu-fp-sanitizer", "mlir::ModuleOp"> {
@@ -368,6 +395,45 @@ def TritonAMDGPUFpSanitizer : Pass<"tritonamdgpu-fp-sanitizer", "mlir::ModuleOp"
     Extends the main FP sanitizer with patterns for AMD-specific ops.
   }];
   let dependentDialects = ["mlir::triton::amdgpu::TritonAMDGPUDialect"];
+}
+
+def TritonAMDGPUGSanInstrument : Pass<"tritonamdgpu-gsan-instrument", "mlir::ModuleOp"> {
+  let summary = "Instrument AMD memory operations for the global sanitizer (GSan)";
+  let description = [{
+    First rejects operations that GSan cannot check, then instruments AMD
+    buffer ops and direct async copies.
+    If any operation is rejected, nothing is instrumented.
+
+    Rejection: GSan instruments `tt.load`, `tt.store`, the `tt.atomic_*`
+    operations (in the shared GSan pass), and the AMD operations below.
+    Any other operation that reads or writes global memory (such as TDM
+    copies or `tt.descriptor_load`) would silently escape race checking, so
+    it is an error.
+    Warp specialization, explicit warp pipelining, and local named,
+    completion, conditional, and cluster barriers are not supported yet, so
+    they are errors too.
+    Operations with unspecified memory effects (non-pure inline assembly or
+    external calls) get a warning, since their accesses are not checked.
+
+    Buffer ops (`amdg.buffer_load`, `amdg.buffer_store`, and
+    `amdg.buffer_atomic_*`) are checked on the addresses of the in-bounds,
+    unmasked elements they access (see GSanInstrument.cpp).
+    Loads and stores keep the original op and get a GSan check before it;
+    atomics are replaced by GSan atomics, which perform the user atomic.
+    A descriptor must come from an `amdg.make_buffer_desc` in the same
+    function; otherwise its base and bound are unknown and this pass fails.
+
+    Other copies: `amdg.async_copy_local_to_global` gets a global write check.
+    Pointer global-to-local copies are checked by the shared GSan pass.
+
+    The ops created here get the GSan function arguments when lowered, so
+    this pass may run before the shared GSan pass, which ignores them.
+    Like NVIDIA async instrumentation, copies are checked with the issue epoch;
+    the interval through completion and synchronization at waits are not
+    modeled.
+  }];
+  let dependentDialects = ["mlir::triton::instrument::TritonInstrumentDialect",
+                           "mlir::arith::ArithDialect"];
 }
 
 #endif

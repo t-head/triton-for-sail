@@ -24,6 +24,9 @@
 #include <queue>
 
 #include "TritonPPUGPUTransforms/Passes.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Support/LLVM.h"
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
@@ -291,7 +294,7 @@ bool CTAPlanner::processReduce(triton::FuncOp &funcOp) {
     auto rank = srcShape.size();
     auto order = ttg::getOrder(srcTy);
     auto sizePerThread = ttg::getContigPerThread(srcTy);
-    auto CTAOrder = ttg::getCTAOrder(srcLayout);
+    auto CTAOrder = ttg::getCGALayout(srcLayout).getCTAOrder();
 
     llvm::SmallVector<unsigned> CTAsPerCGA(rank, 0);
     unsigned remainingCTAs = numCTAs;

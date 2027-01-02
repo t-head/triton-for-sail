@@ -2,12 +2,11 @@ add_triton_library(TritonNvidiaGPUTransforms
   CLCLowering.cpp
   ToCLC.cpp
   ClusterBarrierMbarAllocator.cpp
-  ClusterBarrierInsertion.cpp
   CheckMatmulTwoCTAs.cpp
   ConSanNVIDIA.cpp
-  FenceInsertion.cpp
   FuseTMemLoadReduce.cpp
   HoistMBarrierLifecycle.cpp
+  InsertRemoteSharedStoreBarriers.cpp
   InterleaveTMem.cpp
   MBarrierUtilities.cpp
   MMALowering.cpp

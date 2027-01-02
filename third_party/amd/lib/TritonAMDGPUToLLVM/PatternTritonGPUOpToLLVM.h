@@ -3,8 +3,9 @@
 
 #include "TargetInfo.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
-#include "triton/Analysis/Allocation.h"
 #include "triton/Analysis/AxisInfo.h"
+#include "triton/Conversion/TritonInstrumentToLLVM/GSanTargetHooks.h"
+#include <memory>
 
 namespace mlir::triton::AMD {
 void populateConvertLayoutOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
@@ -19,17 +20,16 @@ void populateMemoryOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
 
 void populateDotOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                  RewritePatternSet &patterns,
-                                 ModuleAxisInfoAnalysis &axisInfoAnalysis,
+                                 const TargetInfo &targetInfo,
                                  PatternBenefit benefit);
 void populateElementwiseOpToLLVMPatterns(
     LLVMTypeConverter &typeConverter, RewritePatternSet &patterns, bool ftz,
-    ModuleAxisInfoAnalysis &axisInfoAnalysis, ModuleAllocation &allocation,
-    const TargetInfo &targetInfo, PatternBenefit benefit);
+    ModuleAxisInfoAnalysis &axisInfoAnalysis, const TargetInfo &targetInfo,
+    PatternBenefit benefit);
 
 void populateFpCastOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
-                                    RewritePatternSet &patterns, bool ftz,
+                                    RewritePatternSet &patterns,
                                     ModuleAxisInfoAnalysis &axisInfoAnalysis,
-                                    ModuleAllocation &allocation,
                                     const TargetInfo &targetInfo,
                                     PatternBenefit benefit);
 
@@ -70,6 +70,7 @@ void populateHistogramOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
                                        PatternBenefit benefit);
 
 void populateBarrierOpToLLVMPatterns(LLVMTypeConverter &typeConverter,
+                                     const TargetInfo &targetInfo,
                                      RewritePatternSet &patterns,
                                      PatternBenefit benefit);
 void populateWarpIdOpToLLVMPattern(LLVMTypeConverter &typeConverter,
@@ -80,6 +81,9 @@ void populateFuncOpConversionPattern(LLVMTypeConverter &typeConverter,
                                      RewritePatternSet &patterns,
                                      const TargetInfoBase &targetInfo,
                                      PatternBenefit benefit);
+
+std::unique_ptr<GSanTargetHooks>
+createGSanTargetHooks(const TargetInfo &targetInfo);
 
 } // namespace mlir::triton::AMD
 

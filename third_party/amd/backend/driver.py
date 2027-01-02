@@ -6,10 +6,19 @@ import triton
 from pathlib import Path
 from triton import knobs
 from triton._C.libtriton import amd
+from triton._instrumentation import is_enabled
 from triton.backends.compiler import GPUTarget
-from triton.backends.driver import GPUDriver, decompose_descriptor, expand_signature, wrap_handle_tensordesc_impl
+from triton.backends.driver import (
+    GPUDriver,
+    TensorDescABI,
+    decompose_descriptor,
+    expand_signature,
+    get_kernel_argument_layout,
+    wrap_handle_tensordesc_impl,
+)
 from triton.runtime import _allocation
 from triton.runtime.build import compile_module_from_src
+from triton._C.libtriton.gsan_testing import PER_DEVICE_STATE_STRIDE_BYTES as GSAN_PER_DEVICE_STATE_STRIDE
 
 dirname = os.path.dirname(os.path.realpath(__file__))
 include_dirs = [os.path.join(dirname, "include")]
@@ -52,20 +61,31 @@ def _get_path_to_hip_runtime_dylib():
                                f"'{mmapped_path}' is already loaded; refusing to mix ROCm installations")
         return therock_libhip_path
 
-    # If the shared object is already mmapped to address space, use it.
+    # If the shared object is already mmapped to address space, use it. This
+    # also matches explicitly versioned names.
     mmapped_path = _find_already_mmapped_dylib_on_linux(lib_name)
     if mmapped_path:
         if os.path.exists(mmapped_path):
             return mmapped_path
         raise RuntimeError(f"memory mapped '{mmapped_path}' in process does not point to a valid {lib_name}")
 
+    # In each location, prefer explicitly versioned names to pin the major
+    # version.
+    lib_names = [f"{lib_name}.7", f"{lib_name}.6", lib_name]
+
     paths = []
 
+    def find_in_dir(d):
+        for name in lib_names:
+            f = os.path.join(d, name)
+            if os.path.exists(f):
+                return f
+            paths.append(f)
+        return None
+
     # Check backend
-    local_lib = os.path.join(os.path.dirname(__file__), "lib", lib_name)
-    if os.path.exists(local_lib):
-        return local_lib
-    paths.append(local_lib)
+    if f := find_in_dir(os.path.join(os.path.dirname(__file__), "lib")):
+        return f
 
     import site
     # First search the HIP runtime dynamic library packaged with PyTorch. It's very likely
@@ -76,36 +96,28 @@ def _get_path_to_hip_runtime_dylib():
     if site.ENABLE_USER_SITE:  # ENABLE_USER_SITE is initialized in getusersitepackages()
         site_packages = [user_site] + site_packages
     for path in site_packages:
-        path = os.path.join(path, "torch", "lib", lib_name)
-        if os.path.exists(path):
-            return path
-        paths.append(path)
+        if f := find_in_dir(os.path.join(path, "torch", "lib")):
+            return f
 
     # Then try to see if developer provides a HIP runtime dynamic library using LD_LIBARAY_PATH.
     env_ld_library_path = os.getenv("LD_LIBRARY_PATH")
     if env_ld_library_path:
         for d in env_ld_library_path.split(":"):
-            f = os.path.join(d, lib_name)
-            if os.path.exists(f):
+            if f := find_in_dir(d):
                 return f
-            paths.append(f)
 
     # HIP_PATH should point to HIP SDK root if set
     env_hip_path = os.getenv("HIP_PATH")
     if env_hip_path:
-        hip_lib_path = os.path.join(env_hip_path, "lib", lib_name)
-        if os.path.exists(hip_lib_path):
-            return hip_lib_path
-        paths.append(hip_lib_path)
+        if f := find_in_dir(os.path.join(env_hip_path, "lib")):
+            return f
 
     # if available, `hipconfig --path` prints the HIP SDK root
     try:
         hip_root = subprocess.check_output(["hipconfig", "--path"]).decode().strip()
         if hip_root:
-            hip_lib_path = os.path.join(hip_root, "lib", lib_name)
-            if os.path.exists(hip_lib_path):
-                return hip_lib_path
-            paths.append(hip_lib_path)
+            if f := find_in_dir(os.path.join(hip_root, "lib")):
+                return f
     except (subprocess.CalledProcessError, FileNotFoundError):
         # hipconfig may not be available
         pass
@@ -113,27 +125,24 @@ def _get_path_to_hip_runtime_dylib():
     # ROCm lib dir based on env var
     env_rocm_path = os.getenv("ROCM_PATH")
     if env_rocm_path:
-        rocm_lib_path = os.path.join(env_rocm_path, "lib", lib_name)
-        if os.path.exists(rocm_lib_path):
-            return rocm_lib_path
-        paths.append(rocm_lib_path)
+        if f := find_in_dir(os.path.join(env_rocm_path, "lib")):
+            return f
 
     # Afterwards try to search the loader dynamic library resolution paths.
     libs = subprocess.check_output(["/sbin/ldconfig", "-p"]).decode(errors="ignore")
     # each line looks like the following:
     # libamdhip64.so.6 (libc6,x86-64) => /opt/rocm-6.0.2/lib/libamdhip64.so.6
     # libamdhip64.so (libc6,x86-64) => /opt/rocm-6.0.2/lib/libamdhip64.so
-    locs = [line.split()[-1] for line in libs.splitlines() if line.strip().endswith(lib_name)]
-    for loc in locs:
-        if os.path.exists(loc):
-            return loc
-        paths.append(loc)
+    for name in lib_names:
+        locs = [line.split()[-1] for line in libs.splitlines() if line.strip().endswith("/" + name)]
+        for loc in locs:
+            if os.path.exists(loc):
+                return loc
+            paths.append(loc)
 
     # As a last resort, guess if we have it in some common installation path.
-    common_install_path = os.path.join('/opt/rocm/lib/', lib_name)
-    if os.path.exists(common_install_path):
-        return common_install_path
-    paths.append(common_install_path)
+    if f := find_in_dir("/opt/rocm/lib/"):
+        return f
 
     raise RuntimeError(f"cannot locate {lib_name} after attempted paths {paths}")
 
@@ -159,6 +168,7 @@ class HIPUtils(object):
         self.create_tdm_descriptor = mod.create_tdm_descriptor
         self.launch = mod.launch
         self.build_signature_metadata = mod.build_signature_metadata
+        self.is_stream_capturing = mod.is_stream_capturing
         global PyTDMDescriptor
         global PyKernelArg
         global ARG_CONSTEXPR
@@ -188,34 +198,13 @@ def ty_to_cpp(ty):
         "u16": "uint16_t",
         "u32": "uint32_t",
         "u64": "uint64_t",
-        "fp16": "double",
-        "bf16": "double",
-        "fp32": "double",
-        "f32": "double",
+        # Pass 16-bit floating-point scalars as raw bit patterns.
+        "fp16": "uint16_t",
+        "bf16": "uint16_t",
+        "fp32": "float",
+        "f32": "float",
         "fp64": "double",
     }[ty]
-
-
-def make_kernel_signature(signature):
-    """
-    Creates a kernel signature in C to be able to efficiently extract
-    arguments in the launcher.
-    """
-
-    def _flatten_signature(sig, output):
-        # Flatten tuples
-        if isinstance(sig, tuple):
-            for x in sig:
-                _flatten_signature(x, output)
-        else:
-            output.append(sig)
-
-    flat_signature = []
-    for sig in signature:
-        _flatten_signature(sig, flat_signature)
-    kernel_signature = [x for x in flat_signature if x != "constexpr"]
-
-    return triton.runtime.driver.active.utils.build_signature_metadata(kernel_signature)
 
 
 def annotate_arguments(signature):
@@ -290,16 +279,24 @@ def wrap_handle_tensordesc(launcher, signature, tensordesc_meta):
 class HIPLauncher(object):
 
     def __init__(self, src, metadata):
-        constants = src.constants if hasattr(src, "constants") else dict()
-        arg_idx = lambda x: (src.fn.arg_names.index(x), ) if isinstance(x, str) else x
-        constants = {arg_idx(idx): value for idx, value in constants.items()}
-        signature = {idx: value for idx, value in src.signature.items()}
+        signature = dict(src.signature)
         tensordesc_meta = getattr(metadata, "tensordesc_meta", None)
-        launcher = triton.runtime.driver.active.utils.launch
-        expanded_signature = expand_signature(signature.values(), tensordesc_meta, "tensordesc")
+
+        # GSan-instrumented kernels take three extra arguments after the user
+        # arguments (and before the scratch pointers), as on NVIDIA.
+        self.gsan_enabled = is_enabled(metadata, "gsan")
+        if self.gsan_enabled:
+            signature["_gsan_globals_ptr"] = "*i8"
+            signature["_gsan_launch_table_ptr"] = "*i8"
+            signature["_gsan_launch_index"] = "i64"
+
+        tensordesc_abi = TensorDescABI.HIP_TDM if tensordesc_meta else TensorDescABI.DECOMPOSED
+        utils = triton.runtime.driver.active.utils
+        expanded_signature = expand_signature(signature.values(), tensordesc_abi)
         self.arg_annotations = annotate_arguments(expanded_signature)
-        self.kernel_signature = make_kernel_signature(expanded_signature)
-        self.launch = wrap_handle_tensordesc(launcher, signature, tensordesc_meta)
+        self.kernel_signature = utils.build_signature_metadata(
+            [ty for _, ty in get_kernel_argument_layout(signature.values(), tensordesc_abi)])
+        self.launch = wrap_handle_tensordesc(utils.launch, signature, tensordesc_meta)
         self.launch_cooperative_grid = metadata.launch_cooperative_grid
         self.warp_size = metadata.warp_size
         # Check if cooperative groups are supported on the device.
@@ -341,9 +338,22 @@ class HIPLauncher(object):
         else:
             profile_scratch = allocate_default_profile_scratch(self.profile_scratch_size, self.profile_scratch_align)
 
+        kernel_args = args
+        if self.gsan_enabled:
+            if active_driver.utils.is_stream_capturing(stream):
+                raise RuntimeError("GSan does not support HIP graph capture")
+
+            import triton.experimental.gsan._allocator as gsan_allocator
+            import triton.experimental.gsan._stream_sync as gsan_stream_sync
+            device = active_driver.get_current_device()
+            device_rank = gsan_allocator.get_device_rank(device)
+            gsan_state_ptr = gsan_allocator.get_global_state_pointer() + device_rank * GSAN_PER_DEVICE_STATE_STRIDE
+            launch_table, launch_index = gsan_stream_sync.get_launch_state(device, stream)
+            kernel_args = (*args, gsan_state_ptr, launch_table, launch_index)
+
         self.launch(self.launch_cooperative_grid, gridX, gridY, gridZ, stream, function, global_scratch,
                     profile_scratch, kernel_metadata, launch_metadata, launch_enter_hook, launch_exit_hook,
-                    self.warp_size, self.arg_annotations, self.kernel_signature, args)
+                    self.warp_size, self.arg_annotations, self.kernel_signature, kernel_args)
 
 
 class HIPDriver(GPUDriver):
@@ -359,10 +369,19 @@ class HIPDriver(GPUDriver):
 
     @staticmethod
     def is_active():
+        import ctypes
+
         try:
-            import torch
-            return torch.cuda.is_available() and (torch.version.hip is not None)
-        except ImportError:
+            libhip = ctypes.CDLL(_get_path_to_hip_runtime_dylib())
+            # AMD's reference for querying compute-capable devices:
+            # https://rocm.docs.amd.com/projects/HIP/en/latest/doxygen/html/group___device.html
+            get_device_count = libhip.hipGetDeviceCount
+            get_device_count.argtypes = [ctypes.POINTER(ctypes.c_int)]
+            get_device_count.restype = ctypes.c_int
+            count = ctypes.c_int()
+            status = get_device_count(ctypes.byref(count))
+            return status == 0 and count.value > 0
+        except (RuntimeError, OSError, AttributeError, subprocess.CalledProcessError):
             return False
 
     def map_python_to_cpp_type(self, ty: str) -> str:

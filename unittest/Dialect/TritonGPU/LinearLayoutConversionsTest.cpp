@@ -20,6 +20,8 @@ std::ostream &operator<<(std::ostream &os, StringAttr str) {
 } // namespace mlir
 
 using namespace mlir::triton::nvidia_gpu;
+using ::testing::Pair;
+using ::testing::UnorderedElementsAre;
 namespace mlir::triton::gpu {
 namespace {
 
@@ -162,6 +164,34 @@ public:
 
   StringAttr S(StringRef str) { return StringAttr::get(&ctx, str); }
 
+  void expectPartitionedTDMSharedOffsets(const LinearLayout &tdm,
+                                         CGAEncodingAttr cgaLayout) {
+    auto inner =
+        SwizzledSharedEncodingAttr::get(&ctx, 1, 1, 1, {1, 0}, cgaLayout);
+    auto partitioned = PartitionedSharedEncodingAttr::get(
+        &ctx, /*numPartitions=*/2, /*numGroups=*/4, /*partitionDim=*/0, inner);
+    LinearLayout tdmToShared = tdm.invertAndCompose(
+        toLinearLayoutIgnoringPadding({256, 64}, partitioned));
+    auto at = [&](int warp, int instr, int block) {
+      return tdmToShared.apply({{S("message"), 0},
+                                {S("warp"), warp},
+                                {S("instr"), instr},
+                                {S("block"), block}});
+    };
+    EXPECT_THAT(at(0, 1, 0), UnorderedElementsAre(Pair(S("offset"), 2048),
+                                                  Pair(S("partition"), 0),
+                                                  Pair(S("block"), 0)));
+    EXPECT_THAT(at(1, 0, 0), UnorderedElementsAre(Pair(S("offset"), 0),
+                                                  Pair(S("partition"), 1),
+                                                  Pair(S("block"), 0)));
+    EXPECT_THAT(at(2, 0, 0), UnorderedElementsAre(Pair(S("offset"), 1024),
+                                                  Pair(S("partition"), 0),
+                                                  Pair(S("block"), 0)));
+    EXPECT_THAT(at(0, 0, 1), UnorderedElementsAre(Pair(S("offset"), 0),
+                                                  Pair(S("partition"), 0),
+                                                  Pair(S("block"), 1)));
+  }
+
 protected:
   MLIRContext ctx;
 };
@@ -169,14 +199,14 @@ protected:
 TEST_F(LinearLayoutConversionsTest, SimpleBlocked) {
   auto layout =
       toLinearLayout({16}, blocked({1}, {4}, {4}, {1}, {1}, {0}, {0}));
-  EXPECT_THAT(layout, LinearLayout(
-                          {
-                              {S("register"), {}},
-                              {S("lane"), {{1}, {2}}},
-                              {S("warp"), {{4}, {8}}},
-                              {S("block"), {}},
-                          },
-                          {S("dim0")}));
+  EXPECT_EQ(layout, LinearLayout(
+                        {
+                            {S("register"), {}},
+                            {S("lane"), {{1}, {2}}},
+                            {S("warp"), {{4}, {8}}},
+                            {S("block"), {}},
+                        },
+                        {S("dim0")}));
 }
 
 TEST_F(LinearLayoutConversionsTest, CTADuplication) {
@@ -253,6 +283,58 @@ TEST_F(LinearLayoutConversionsTest, CanonicalScaleSmemLayout) {
                                        {{S("dim0"), 256}, {S("dim1"), 16}},
                                        /*requireSurjective=*/true);
   EXPECT_EQ(layout, expected);
+}
+
+TEST_F(LinearLayoutConversionsTest, TDMPartitionedMultiInstrCTARows) {
+  // 256x64 rows split across 2 CTAs: each CTA holds 8 pieces of 16 rows, so 4
+  // warps need 2 instructions of 64 rows.
+  auto cgaLayout = CGAEncodingAttr::get(
+      &ctx, LinearLayout({{S("block"), {{1, 0}}}}, {S("dim0"), S("dim1")}));
+  LinearLayout tdm = getTDMLinearLayout(
+      /*blockShape=*/{64, 64}, /*warpsPerCTA=*/{4, 1}, /*instrsPerCTA=*/{2, 1},
+      cgaLayout.getLinearLayout(), /*totalWarps=*/4);
+  EXPECT_EQ(tdm, LinearLayout({{S("message"),
+                                {{1, 0},
+                                 {2, 0},
+                                 {4, 0},
+                                 {8, 0},
+                                 {0, 1},
+                                 {0, 2},
+                                 {0, 4},
+                                 {0, 8},
+                                 {0, 16},
+                                 {0, 32}}},
+                               {S("warp"), {{16, 0}, {32, 0}}},
+                               {S("instr"), {{64, 0}}},
+                               {S("block"), {{128, 0}}}},
+                              {S("dim0"), S("dim1")}));
+  expectPartitionedTDMSharedOffsets(tdm, cgaLayout);
+}
+
+TEST_F(LinearLayoutConversionsTest, TDMPartitionedMultiInstrCTACols) {
+  // 256x64 columns split across 2 CTAs: each CTA holds 8 pieces of 32x32, so
+  // 4 warps need 2 instructions of 128 rows.
+  auto cgaLayout = CGAEncodingAttr::get(
+      &ctx, LinearLayout({{S("block"), {{0, 1}}}}, {S("dim0"), S("dim1")}));
+  LinearLayout tdm = getTDMLinearLayout(
+      /*blockShape=*/{128, 32}, /*warpsPerCTA=*/{4, 1}, /*instrsPerCTA=*/{2, 1},
+      cgaLayout.getLinearLayout(), /*totalWarps=*/4);
+  EXPECT_EQ(tdm, LinearLayout({{S("message"),
+                                {{1, 0},
+                                 {2, 0},
+                                 {4, 0},
+                                 {8, 0},
+                                 {16, 0},
+                                 {0, 1},
+                                 {0, 2},
+                                 {0, 4},
+                                 {0, 8},
+                                 {0, 16}}},
+                               {S("warp"), {{32, 0}, {64, 0}}},
+                               {S("instr"), {{128, 0}}},
+                               {S("block"), {{0, 32}}}},
+                              {S("dim0"), S("dim1")}));
+  expectPartitionedTDMSharedOffsets(tdm, cgaLayout);
 }
 
 TEST_F(LinearLayoutConversionsTest, ShapeSmallerThanLayout) {
@@ -3578,13 +3660,13 @@ TEST_F(LinearLayoutConversionsTest, LeadingOffset_64x4x32_1_8_32b_transposed) {
                       {2, 0, 0},
                       {4, 0, 0},
                       {8, 0, 0},
-                      {0, 0, 4},
-                      {4, 0, 8},
-                      {8, 0, 16},
+                      {0, 0, 1},
+                      {4, 0, 2},
+                      {8, 0, 4},
+                      {0, 0, 8},
+                      {0, 0, 16},
                       {0, 1, 0},
                       {0, 2, 0},
-                      {0, 0, 1},
-                      {0, 0, 2},
                       {16, 0, 0},
                       {32, 0, 0}}},
                     {S("block"), {}}},
@@ -3786,6 +3868,15 @@ TEST_F(LinearLayoutConversionsTest, TensorMemory_blockM_64) {
       {d0, d1});
   expected4 *= LinearLayout::identity1D(1, kBlock, d0);
   EXPECT_EQ(toLinearLayout({64, 256}, enc), expected4);
+
+  // Smaller M and N retain the tile's physical rows and columns as padding.
+  EXPECT_EQ(
+      toLinearLayout({32, 16}, enc),
+      LinearLayout(
+          {{kRow, {{1, 0}, {2, 0}, {4, 0}, {8, 0}, {0, 0}, {16, 0}, {0, 0}}},
+           {kCol, {{0, 1}, {0, 2}, {0, 4}, {0, 8}, {0, 0}, {0, 0}}},
+           {kBlock, {}}},
+          {d0, d1}));
 }
 
 TEST_F(LinearLayoutConversionsTest, TensorMemory_blockM_128) {
@@ -3804,6 +3895,43 @@ TEST_F(LinearLayoutConversionsTest, TensorMemory_blockM_128) {
   EXPECT_EQ(toLinearLayout({256, 256}, enc),
             tile * LinearLayout::identity1D(2, kCol, d0) *
                 LinearLayout::identity1D(2, kCol, d1));
+  EXPECT_EQ(
+      toLinearLayout({32, 16}, enc),
+      LinearLayout(
+          {{kRow, {{1, 0}, {2, 0}, {4, 0}, {8, 0}, {16, 0}, {0, 0}, {0, 0}}},
+           {kCol, {{0, 1}, {0, 2}, {0, 4}, {0, 8}, {0, 0}, {0, 0}, {0, 0}}},
+           {kBlock, {}}},
+          {d0, d1}));
+}
+
+TEST_F(LinearLayoutConversionsTest, TensorMemory_narrow_allocation) {
+  auto enc = tmem(128, 8);
+  auto f32 = Float32Type::get(&ctx);
+  auto tmemSpace = TensorMemorySpaceAttr::get(&ctx);
+
+  auto allocation = MemDescType::get({128, 1}, f32, enc, tmemSpace,
+                                     /*mutableMemory=*/true);
+  EXPECT_EQ(toLinearLayout(allocation).getInDimSize(S("col")), 8);
+
+  auto subview = MemDescType::get({128, 1}, f32, enc, tmemSpace,
+                                  /*mutableMemory=*/true, {128, 8});
+  EXPECT_EQ(toLinearLayout(subview).getInDimSize(S("col")), 1);
+}
+
+TEST_F(LinearLayoutConversionsTest, TensorMemory_two_ctas_one_column) {
+  auto cga = CGAEncodingAttr::fromSplitParams(&ctx, {2, 1}, {2, 1}, {1, 0});
+  auto enc = TensorMemoryEncodingAttr::get(&ctx, 64, 16, 1, cga,
+                                           /*twoCTAs=*/true);
+  auto expected = LinearLayout::identity1D(64, S("row"), S("dim0")) *
+                  LinearLayout::zeros1D(2, S("row"), S("dim1")) *
+                  LinearLayout::zeros1D(8, S("col"), S("dim1")) *
+                  LinearLayout::identity1D(2, S("block"), S("dim0"));
+  EXPECT_EQ(toLinearLayout({128, 1}, enc), expected);
+
+  auto oneColumnEnc = TensorMemoryEncodingAttr::get(&ctx, 64, 2, 1, cga,
+                                                    /*twoCTAs=*/true);
+  EXPECT_EQ(toLinearLayout({128, 1}, oneColumnEnc),
+            expected.resizeInDim(S("col"), 1));
 }
 
 TEST_F(LinearLayoutConversionsTest, TensorMemory_subview) {
@@ -3891,6 +4019,16 @@ TEST_F(LinearLayoutConversionsTest, TensorMemory_CTASplit) {
   EXPECT_EQ(toLinearLayout({128, 128}, enc),
             toLinearLayout({128, 64}, enc1) *
                 LinearLayout::identity1D(2, kBlock, d1));
+  EXPECT_EQ(toLinearLayout({128, 1}, enc),
+            toLinearLayout({128, 1}, enc1) *
+                LinearLayout::zeros1D(2, kBlock, d1));
+
+  auto scales = TensorMemoryScalesEncodingAttr::get(&ctx, cgaLayout);
+  auto scales1 = TensorMemoryScalesEncodingAttr::get(
+      &ctx, CGAEncodingAttr::get1CTALayout(&ctx, 2));
+  EXPECT_EQ(toLinearLayout({16, 1}, scales),
+            toLinearLayout({16, 1}, scales1) *
+                LinearLayout::zeros1D(2, kBlock, d1));
 }
 
 TEST_F(LinearLayoutConversionsTest, TensorMemoryScales_BlockRepOrder) {
@@ -3905,18 +4043,27 @@ TEST_F(LinearLayoutConversionsTest, TensorMemoryScales_BlockRepOrder) {
   auto encMnThenK = TensorMemoryScalesEncodingAttr::get(
       &ctx, cgaLayout, nvidia_gpu::TensorMemoryScalesBlockRepOrder::MN_THEN_K);
 
-  LinearLayout expectedKThenMn = LinearLayout::identity1D(32, kRow, d0) *
-                                 LinearLayout::zeros1D(4, kRow, d0) *
-                                 LinearLayout::identity1D(4, kCol, d1) *
-                                 LinearLayout::identity1D(2, kCol, d0) *
-                                 LinearLayout::identity1D(2, kCol, d0) *
+  LinearLayout tile = LinearLayout::identity1D(32, kRow, d0) *
+                      LinearLayout::zeros1D(4, kRow, d0) *
+                      LinearLayout::identity1D(4, kCol, d1) *
+                      LinearLayout::identity1D(2, kCol, d0) *
+                      LinearLayout::identity1D(1, kBlock, d0);
+  LinearLayout expectedKThenMn = tile * LinearLayout::identity1D(2, kCol, d0) *
                                  LinearLayout::identity1D(2, kCol, d1) *
-                                 LinearLayout::identity1D(2, kCol, d0) *
-                                 LinearLayout::identity1D(1, kBlock, d0);
+                                 LinearLayout::identity1D(2, kCol, d0);
   EXPECT_EQ(toLinearLayout({256, 8}, encKThenMn), expectedKThenMn);
 
-  EXPECT_NE(toLinearLayout({256, 8}, encKThenMn),
-            toLinearLayout({256, 8}, encMnThenK));
+  LinearLayout expectedMnThenK = tile * LinearLayout::identity1D(4, kCol, d0) *
+                                 LinearLayout::identity1D(2, kCol, d1);
+  EXPECT_EQ(toLinearLayout({256, 8}, encMnThenK), expectedMnThenK);
+
+  LinearLayout expectedNarrow(
+      {{kRow, {{1, 0}, {2, 0}, {4, 0}, {8, 0}, {0, 0}, {0, 0}, {0, 0}}},
+       {kCol, {{0, 1}, {0, 2}, {0, 0}, {0, 4}}},
+       {kBlock, {}}},
+      {d0, d1});
+  for (auto enc : {encKThenMn, encMnThenK})
+    EXPECT_EQ(toLinearLayout({16, 8}, enc), expectedNarrow);
 }
 
 // Tests for SM120 DotScaled Scale Layout
@@ -4140,7 +4287,7 @@ TEST_F(LinearLayoutConversionsTest,
       // For contiguous dim, use a size that requires multiple messages.
       // With swizzle, the contiguous dim block size = swizzleBytes / elemBytes.
       // Use 2x the max swizzle size to ensure multiple messages in dim1.
-      int64_t dim1 = (swizzleBytes == 0) ? 64 : (128 / elementBytes) * 2;
+      int64_t dim1 = (swizzleBytes == 0) ? 512 : (128 / elementBytes) * 2;
 
       auto encoding =
           nvmmaShared(swizzleBytes, /*transposed=*/false, elementBitWidth,

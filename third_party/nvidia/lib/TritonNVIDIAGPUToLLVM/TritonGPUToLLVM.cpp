@@ -6,11 +6,17 @@
 #include "mlir/Conversion/GPUToNVVM/GPUToNVVMPass.h"
 #include "mlir/Conversion/MathToLLVM/MathToLLVM.h"
 #include "mlir/Conversion/UBToLLVM/UBToLLVM.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Pass/Pass.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "triton/Analysis/AxisInfo.h"
 #include "triton/Conversion/TritonGPUToLLVM/Passes.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
@@ -20,6 +26,8 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonInstrument/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/IR/Value.h"
 
 namespace mlir::triton {
 #define GEN_PASS_DEF_CONVERTTRITONGPUTOLLVM
@@ -64,8 +72,39 @@ public:
                triton::gpu::WarpYieldOp,
                triton::gpu::WarpSpecializePartitionsOp,
                triton::gpu::WarpReturnOp>();
+    // Preserve scope ancestry until memory lowering has finished.
+    addLegalOp<triton::gpu::WarpScopeOp, triton::gpu::WarpScopeYieldOp>();
   }
 };
+
+// Memory lowering no longer needs scope ownership. Inline the CFG directly,
+// forwarding yields through continuation block arguments.
+void inlineWarpScopes(ModuleOp mod) {
+  llvm::SmallVector<triton::gpu::WarpScopeOp> scopes;
+  mod.walk<WalkOrder::PostOrder>(
+      [&](triton::gpu::WarpScopeOp scope) { scopes.push_back(scope); });
+
+  // Splitting blocks invalidates the walk's sibling iterators.
+  IRRewriter rewriter(mod.getContext());
+  for (auto scope : scopes) {
+    Block *before = scope->getBlock();
+    Block *after = rewriter.splitBlock(before, Block::iterator(scope));
+    for (Type type : scope.getResultTypes())
+      after->addArgument(type, scope.getLoc());
+
+    for (Block &block : scope.getBody()) {
+      if (auto yield =
+              dyn_cast<triton::gpu::WarpScopeYieldOp>(block.getTerminator())) {
+        rewriter.setInsertionPoint(yield);
+        rewriter.replaceOpWithNewOp<cf::BranchOp>(yield, after,
+                                                  yield.getValues());
+      }
+    }
+    rewriter.mergeBlocks(&scope.getBody().front(), before);
+    rewriter.inlineRegionBefore(scope.getBody(), after);
+    rewriter.replaceOp(scope, after->getArguments());
+  }
+}
 
 void createSharedMemoryGlobal(ModuleOp mod, LLVMTypeConverter &typeConverter) {
   OpBuilder builder(mod.getBodyRegion());
@@ -79,14 +118,37 @@ void createSharedMemoryGlobal(ModuleOp mod, LLVMTypeConverter &typeConverter) {
       /*alignment=*/16, static_cast<unsigned>(NVVM::NVVMMemorySpace::Shared));
 }
 
+void propagatePointerAlignment(ModuleOp mod) {
+  Builder builder(mod.getContext());
+  mod.walk([&](LLVM::LLVMFuncOp funcOp) {
+    for (unsigned i = 0; i < funcOp.getNumArguments(); ++i) {
+      // Only original Triton pointers carry this attribute, not descriptors.
+      if (!funcOp.getArgAttr(i, "tt.pointee_type"))
+        continue;
+      auto attr = funcOp.getArgAttrOfType<IntegerAttr>(i, "tt.divisibility");
+      if (!attr)
+        continue;
+      auto alignment = attr.getValue().getZExtValue();
+      // AxisInfo gives poison pointer arguments a maximal divisor.
+      if (alignment == 1 || alignment > llvm::Value::MaximumAlignment)
+        continue;
+      auto alignName = LLVM::LLVMDialect::getAlignAttrName();
+      auto existing = funcOp.getArgAttrOfType<IntegerAttr>(i, alignName);
+      if (!existing || existing.getValue().ult(alignment))
+        funcOp.setArgAttr(i, alignName, builder.getI64IntegerAttr(alignment));
+    }
+  });
+}
+
 struct ConvertTritonGPUToLLVM
     : public triton::impl::ConvertTritonGPUToLLVMBase<ConvertTritonGPUToLLVM> {
   using ConvertTritonGPUToLLVMBase::ConvertTritonGPUToLLVMBase;
 
   ConvertTritonGPUToLLVM(int32_t computeCapability)
       : ConvertTritonGPUToLLVMBase({computeCapability}) {}
-  ConvertTritonGPUToLLVM(int32_t computeCapability, int32_t ptxVersion)
-      : ConvertTritonGPUToLLVMBase({computeCapability, ptxVersion}) {}
+  ConvertTritonGPUToLLVM(int32_t computeCapability, int32_t ptxVersion,
+                         bool conSan)
+      : ConvertTritonGPUToLLVMBase({computeCapability, ptxVersion, conSan}) {}
   void runOnOperation() override;
 
 private:
@@ -131,6 +193,16 @@ void ConvertTritonGPUToLLVM::runOnOperation() {
   }
 
   finalizeModule(mod);
+
+  // Fold temporary aggregate packing before the pass-boundary verifier walks
+  // these large struct types. The normal verifier still checks the cleaned IR.
+  RewritePatternSet patterns(mod.getContext());
+  LLVM::InsertValueOp::getCanonicalizationPatterns(patterns, mod.getContext());
+  GreedyRewriteConfig config;
+  config.setUseTopDownTraversal(true);
+  if (conSan)
+    config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
+  (void)applyPatternsGreedily(mod, std::move(patterns), config);
 }
 
 LogicalResult ConvertTritonGPUToLLVM::lowerFunctions(
@@ -151,8 +223,9 @@ void ConvertTritonGPUToLLVM::populateConversionPatterns(
       typeConverter, targetInfo, patterns, benefit);
   mlir::triton::NVIDIA::populateTensorMemorySubviewOpToLLVMPattern(
       typeConverter, patterns, patternBenefitNvidiaTensorCoreSubviewPattern);
-  mlir::triton::NVIDIA::populateTMAToLLVMPatterns(typeConverter, targetInfo,
-                                                  patterns, benefit);
+  mlir::triton::NVIDIA::populateTMAToLLVMPatterns(
+      typeConverter, targetInfo, axisInfoAnalysis, patterns, benefit);
+  populateFPSanDotToLLVMPatterns(typeConverter, patterns, benefit);
   populateDotOpToLLVMPatterns(typeConverter, patterns, computeCapability,
                               benefit);
   populateElementwiseOpToLLVMPatterns(typeConverter, patterns, axisInfoAnalysis,
@@ -205,17 +278,35 @@ void ConvertTritonGPUToLLVM::populateConversionPatterns(
                                                       targetInfo, benefit);
   mlir::triton::populateInstrumentationToLLVMPatterns(typeConverter, patterns,
                                                       targetInfo);
-  mlir::triton::populateFpSanToLLVMPatterns(typeConverter, patterns);
-  mlir::triton::populateGSanToLLVMPatterns(typeConverter, patterns,
-                                           axisInfoAnalysis, targetInfo);
+  // Keep this bitwise. Floating-point abs/copy-sign can change NaN payloads.
+  auto copySign = [](ConversionPatternRewriter &rw, Location loc, Value bits,
+                     Value sign) -> Value {
+    // lop3(a, mask, b, 0xb8) selects b where mask is set and a elsewhere.
+    return LLVM::InlineAsmOp::create(
+               rw, loc, rw.getI32Type(), ValueRange{bits, sign},
+               "lop3.b32 $0, $1, 0x80000000, $2, 0xb8;", "=r,r,r", false, false,
+               LLVM::TailCallKind::None, false,
+               LLVM::AsmDialectAttr::get(rw.getContext(),
+                                         LLVM::AsmDialect::AD_ATT),
+               ArrayAttr())
+        .getResult(0);
+  };
+  mlir::triton::populateFpSanToLLVMPatterns(
+      typeConverter, patterns, {copySign, /*packNarrowPayloads=*/true});
 }
 
 LogicalResult ConvertTritonGPUToLLVM::lowerTritonGPUOps(
     ModuleOp mod, LLVMTypeConverter &typeConverter, TargetInfo &targetInfo) {
   ModuleAxisInfoAnalysis axisInfoAnalysis(mod);
+  // Infer all call sites before turning divisibility into an LLVM contract.
+  propagatePointerAlignment(mod);
   RewritePatternSet patterns(mod.getContext());
   populateConversionPatterns(typeConverter, patterns, axisInfoAnalysis,
                              targetInfo);
+  // The GSan patterns refer to the hooks until the conversion is applied.
+  auto gsanHooks = NVIDIA::createGSanTargetHooks(targetInfo);
+  mlir::triton::populateGSanToLLVMPatterns(
+      typeConverter, patterns, axisInfoAnalysis, targetInfo, *gsanHooks);
   TritonLLVMConversionTarget target(*mod.getContext());
   return applyPartialConversion(mod, target, std::move(patterns));
 }
@@ -223,6 +314,7 @@ LogicalResult ConvertTritonGPUToLLVM::lowerTritonGPUOps(
 LogicalResult
 ConvertTritonGPUToLLVM::lowerControlFlow(ModuleOp mod,
                                          LLVMTypeConverter &typeConverter) {
+  inlineWarpScopes(mod);
   MLIRContext *context = mod.getContext();
   NvidiaLLVMConversionTarget target(*context);
   target.addIllegalDialect<cf::ControlFlowDialect>();
@@ -259,10 +351,10 @@ createConvertTritonGPUToLLVMPass(int32_t computeCapability) {
   return std::make_unique<ConvertTritonGPUToLLVM>(computeCapability);
 }
 std::unique_ptr<OperationPass<ModuleOp>>
-createConvertTritonGPUToLLVMPass(int32_t computeCapability,
-                                 int32_t ptxVersion) {
-  return std::make_unique<ConvertTritonGPUToLLVM>(computeCapability,
-                                                  ptxVersion);
+createConvertTritonGPUToLLVMPass(int32_t computeCapability, int32_t ptxVersion,
+                                 bool conSan) {
+  return std::make_unique<ConvertTritonGPUToLLVM>(computeCapability, ptxVersion,
+                                                  conSan);
 }
 
 } // namespace mlir::triton

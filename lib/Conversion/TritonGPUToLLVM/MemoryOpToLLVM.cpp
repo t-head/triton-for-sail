@@ -29,8 +29,10 @@ SmallVector<Value> lowerLocalScGt(Location loc, MemDescType memDescTy,
                                   const TargetInfoBase &targetInfo) {
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   bool isScatter = !storeVals.empty();
+  bool mayBeRedundant = false;
   auto offsetAndBlock = computeBlockLocalOffsets(
-      loc, memDescTy, regLayout, idxValues, axis, rewriter, targetInfo);
+      loc, memDescTy, regLayout, idxValues, axis, rewriter, targetInfo,
+      isScatter ? &mayBeRedundant : nullptr);
   SmallVector<LocalSharedMemoryAddress> addrs = materializeLocalAddrs(
       loc, memDescTy, smemObj, llvmElemTy, offsetAndBlock, rewriter);
 
@@ -41,7 +43,7 @@ SmallVector<Value> lowerLocalScGt(Location loc, MemDescType memDescTy,
   for (auto [i, addr] : llvm::enumerate(addrs)) {
     if (isScatter) {
       targetInfo.storeDShared(rewriter, loc, addr.ptr, addr.ctaId, storeVals[i],
-                              b.true_val());
+                              b.true_val(), mayBeRedundant);
     } else {
       results[i] = targetInfo.loadDShared(rewriter, loc, addr.ptr, addr.ctaId,
                                           llvmElemTy, b.true_val());
@@ -54,22 +56,29 @@ SmallVector<Value> lowerLocalScGt(Location loc, MemDescType memDescTy,
 LogicalResult lowerLocalStore(Location loc, MLIRContext *ctx,
                               const LinearLayout &regLayout,
                               MemDescType memDescTy, SharedMemoryObject smemObj,
-                              ArrayRef<Value> inVals,
+                              SmallVector<Value> &inVals,
                               const LLVMTypeConverter *typeConverter,
                               ConversionPatternRewriter &rewriter,
                               const TargetInfoBase &targetInfo) {
-  assert(regLayout.getFreeVariableMasks().lookup(str_attr("register")) == 0 &&
+  auto kReg = str_attr("register");
+  assert(regLayout.getFreeVariableMasks().lookup(kReg) == 0 &&
          "expected register broadcasting to be removed by the caller");
   auto llvmElemTy = typeConverter->convertType(memDescTy.getElementType());
   auto b = TritonLLVMOpBuilder(loc, rewriter);
 
   auto sharedLayout = toLinearLayoutIgnoringPadding(memDescTy);
-  auto kBlock = str_attr("block");
-  auto cvt = invertAndComposeLocal(sharedLayout, regLayout, {kBlock});
+  auto cvt = invertAndComposeStore(sharedLayout, regLayout);
+  // Extra high register bits select CTA replicas, so repeat the source values.
+  // reg = {register=[], block=[[1]]}, shmem = {offset=[[1]], block=[[0]]}.
+  // CTA i repeats x[i] to store it at offset i in both CTAs.
+  int numStoreRegs = cvt.getInDimSize(kReg);
+  if (numStoreRegs != regLayout.getInDimSize(kReg))
+    inVals = broadcastAs(inVals, regLayout.resizeInDim(kReg, numStoreRegs));
 
   lowerLocalLdSt(loc, ctx, cvt, inVals, llvmElemTy, memDescTy, smemObj,
                  rewriter, targetInfo,
-                 makeSharedStoreEmitter(targetInfo, b.true_val()));
+                 makeSharedStoreEmitter(targetInfo, b.true_val(),
+                                        mayHaveRedundantWriters(cvt)));
 
   return success();
 }
@@ -180,32 +189,13 @@ public:
   LogicalResult
   matchAndRewrite(LocalLoadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto loc = op.getLoc();
-    auto *ctx = op.getContext();
-    auto memDescVal = op.getSrc();
-    auto regVal = op.getResult();
-    auto memDescTy = cast<MemDescType>(memDescVal.getType());
-    auto regTy = cast<RankedTensorType>(regVal.getType());
-    auto typeConverter = getTypeConverter();
-
-    auto llvmElemTy = typeConverter->convertType(memDescTy.getElementType());
-    auto smemObj = LLVM::getSharedMemoryObjectFromStruct(loc, adaptor.getSrc(),
-                                                         llvmElemTy, rewriter);
-
-    auto regLayout =
-        toLinearLayout(regTy).removeZeroBasesAlongDim(str_attr("register"));
-    auto sharedLayout = toLinearLayoutIgnoringPadding(memDescTy);
-    auto kBlock = str_attr("block");
-    auto cvt = invertAndComposeLocal(sharedLayout, regLayout, {kBlock});
-
-    auto outVals = lowerLocalLdSt(loc, ctx, cvt, {}, llvmElemTy, memDescTy,
-                                  smemObj, rewriter, targetInfo,
-                                  makeSharedLoadEmitter(targetInfo, op));
-
-    Value result =
-        packUniqueTensorElements(loc, typeConverter, outVals, rewriter, regTy);
-    rewriter.replaceOp(op, result);
-
+    auto srcTy = op.getSrc().getType();
+    auto elemTy = getTypeConverter()->convertType(srcTy.getElementType());
+    auto smemObj = LLVM::getSharedMemoryObjectFromStruct(
+        op.getLoc(), adaptor.getSrc(), elemTy, rewriter);
+    rewriter.replaceOp(op,
+                       lowerLocalLoad(op, srcTy, smemObj, getTypeConverter(),
+                                      rewriter, targetInfo));
     return success();
   }
 
@@ -253,20 +243,92 @@ private:
   const TargetInfoBase &targetInfo;
 };
 
+struct ThreadPredicateOpConversion
+    : public ConvertOpToLLVMPattern<ThreadPredicateOp> {
+  ThreadPredicateOpConversion(LLVMTypeConverter &converter,
+                              const TargetInfoBase &targetInfo,
+                              PatternBenefit benefit)
+      : ConvertOpToLLVMPattern(converter, benefit), targetInfo(targetInfo) {}
+
+  LogicalResult
+  matchAndRewrite(ThreadPredicateOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto *ctx = op.getContext();
+    llvm::MapVector<StringAttr, int32_t> masks;
+    masks[str_attr("warp")] = op.getDomain().getWarp();
+    masks[str_attr("block")] = op.getDomain().getBlock();
+    auto loc = op.getLoc();
+    // Let ptxas see that all lanes take the same branch into the warp scope.
+    Value pred = emitRedundantThreadPredicate(masks, rewriter, loc, targetInfo,
+                                              /*omitUniformHint=*/false);
+    rewriter.replaceOp(
+        op, pred ? pred : TritonLLVMOpBuilder(loc, rewriter).true_val());
+    return success();
+  }
+
+private:
+  const TargetInfoBase &targetInfo;
+};
+
+struct ThreadHandoffOpConversion
+    : public ConvertOpToLLVMPattern<ThreadHandoffOp> {
+  ThreadHandoffOpConversion(LLVMTypeConverter &converter,
+                            const TargetInfoBase &targetInfo,
+                            PatternBenefit benefit)
+      : ConvertOpToLLVMPattern(converter, benefit), targetInfo(targetInfo) {}
+
+  LogicalResult
+  matchAndRewrite(ThreadHandoffOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    // Work around https://github.com/llvm/llvm-project/issues/224146:
+    // peeling can split convergent handoffs into owner/non-owner loops.
+    // noduplicate also blocks valid unrolling. Revisit this workaround once
+    // LLVM preserves convergence through peeling.
+    auto boundary = appendOrGetExternFuncOp(
+        rewriter, op, "llvm.sideeffect",
+        LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(op.getContext()),
+                                    {}));
+    auto call = LLVM::CallOp::create(rewriter, loc, boundary, ValueRange{});
+    call.setNoduplicate(true);
+    call.setConvergent(true);
+    // Publish from lane zero of warp zero in each source CTA.
+    auto *ctx = op.getContext();
+    auto masks = getAllFreeVarMasks(ctx);
+    masks[str_attr("block")] = op.getSource().getBlock();
+    Value pred = emitRedundantThreadPredicate(masks, rewriter, loc, targetInfo);
+    rewriter.replaceOp(op, broadcastScalarResult(op, adaptor.getSrc(), rewriter,
+                                                 pred, targetInfo));
+    return success();
+  }
+
+private:
+  const TargetInfoBase &targetInfo;
+};
+
 class BarrierOpConversion
     : public ConvertOpToLLVMPattern<triton::gpu::BarrierOp> {
 public:
   BarrierOpConversion(const LLVMTypeConverter &converter,
-                      PatternBenefit benefit)
-      : ConvertOpToLLVMPattern<triton::gpu::BarrierOp>(converter, benefit) {}
+                      const TargetInfoBase &targetInfo, PatternBenefit benefit)
+      : ConvertOpToLLVMPattern<triton::gpu::BarrierOp>(converter, benefit),
+        targetInfo(targetInfo) {}
   using OpAdaptor = typename triton::gpu::BarrierOp::Adaptor;
 
   LogicalResult
   matchAndRewrite(triton::gpu::BarrierOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    if (op.isWarp()) {
+      targetInfo.warpSync(op.getLoc(), rewriter);
+      rewriter.eraseOp(op);
+      return success();
+    }
     rewriter.replaceOpWithNewOp<mlir::gpu::BarrierOp>(op);
     return success();
   }
+
+private:
+  const TargetInfoBase &targetInfo;
 };
 
 struct LocalGatherOpConversion : public ConvertOpToLLVMPattern<LocalGatherOp> {
@@ -404,6 +466,7 @@ struct AtomicPollOpConversion
         targetInfo.barrier(loc, rewriter, AddrSpace::Local);
       else
         targetInfo.clusterBarrier(loc, rewriter, op);
+      acquireAfterAtomicBarrier(op, op.getSem(), rewriter, targetInfo);
     };
 
     // All elements have completed before the block continues, even when the
@@ -413,27 +476,18 @@ struct AtomicPollOpConversion
       results.assign(ptrs.size(), b.true_val());
     } else if (op->hasAttr("allocation.offset")) {
       // Reuse the existing atomic result transport for physical replicas.
-      if (auto tensorTy = dyn_cast<RankedTensorType>(op.getType())) {
-        SmallVector<Value> bytes;
-        for (Value result : results)
-          bytes.push_back(b.zext(i8_ty, result));
-        bytes = broadcastTensorResult(op, tensorTy, rewriter, bytes, i8_ty, b,
-                                      threadPred, targetInfo);
-        for (auto [result, byte] : llvm::zip_equal(results, bytes))
-          result = b.trunc(i1_ty, byte, LLVM::IntegerOverflowFlags::nuw);
+      if (isa<RankedTensorType>(op.getType())) {
+        for (Value &result : results)
+          result = b.zext(i8_ty, result);
+        results = broadcastTensorResult(op, rewriter, results, threadPred,
+                                        targetInfo);
+        for (Value &result : results)
+          result = b.trunc(i1_ty, result, LLVM::IntegerOverflowFlags::nuw);
         if (numCTAs != 1 && !atomicResultHasCTABroadcast(op))
           rendezvous();
       } else {
-        Value scratch =
-            LLVM::getSharedMemoryBase(loc, rewriter, targetInfo, op);
-        targetInfo.storeShared(rewriter, loc, scratch, results.front(),
-                               threadPred);
-        rendezvous();
-        results.front() =
-            numCTAs == 1
-                ? b.load(i1_ty, scratch)
-                : targetInfo.loadDShared(rewriter, loc, scratch, b.i32_val(0),
-                                         i1_ty, b.true_val());
+        results.front() = broadcastScalarResult(op, results.front(), rewriter,
+                                                threadPred, targetInfo);
       }
     } else {
       rendezvous();
@@ -473,10 +527,15 @@ private:
     rewriter.setInsertionPointToEnd(pollLoopBlock);
     Value loaded = targetInfo.loadRelaxed(
         rewriter, loc, ptr, expected.getType(), threadPred, op.getScope());
-    // Inactive replicas leave the loop without accessing memory. Use select
-    // so their unspecified load result cannot affect the loop condition.
+    bool warpUniform =
+        targetInfo.isCuda() && !isa<RankedTensorType>(op.getType());
     Value pollMatched = b.icmp_eq(loaded, expected);
-    pollMatched = b.select(threadPred, pollMatched, b.true_val());
+    // Inactive replicas must exit. For a single warp polling a scalar,
+    // lane zero always owns the load and supplies the decision to every lane.
+    if (!warpUniform || lookupNumWarps(op) != 1 || lookupNumCTAs(op) != 1)
+      pollMatched = b.select(threadPred, pollMatched, b.true_val());
+    if (warpUniform)
+      pollMatched = targetInfo.shuffleIdx(rewriter, loc, pollMatched, 0);
     if (timeout) {
       LLVM::CondBrOp::create(rewriter, loc, pollMatched, pollSuccessBlock,
                              timeoutCheckBlock);
@@ -484,6 +543,9 @@ private:
       rewriter.setInsertionPointToEnd(timeoutCheckBlock);
       Value elapsed = b.sub(targetInfo.getGlobalTimer(rewriter, loc), start);
       Value timedOut = b.icmp_uge(elapsed, timeout);
+      // Lanes can observe different timer values.
+      if (warpUniform)
+        timedOut = targetInfo.shuffleIdx(rewriter, loc, timedOut, 0);
       LLVM::CondBrOp::create(rewriter, loc, timedOut, doneBlock,
                              ValueRange{b.false_val()}, pollLoopBlock,
                              ValueRange{});
@@ -517,10 +579,8 @@ struct AtomicLoadOpConversion
   matchAndRewrite(triton::AtomicLoadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
-    auto b = TritonLLVMOpBuilder(loc, rewriter);
     auto sem = op.getSem();
-    insertAtomicOrderingBarriers(op, sem, !atomicResultHasOrderingBarrier(op),
-                                 rewriter, targetInfo);
+    insertAtomicOrderingBarriers(op, sem, op.getScope(), rewriter, targetInfo);
 
     StringRef syncScope = targetInfo.getAtomicSyncScope(op.getScope());
     auto ptrElements =
@@ -533,8 +593,8 @@ struct AtomicLoadOpConversion
     Type valueElemTy =
         getTypeConverter()->convertType(getElementTypeOrSelf(resultTy));
     auto freeVarMasks = getFreeVariableMasks(op.getPtr().getType());
-    Value threadPred = ttg::emitRedundantThreadPredicate(freeVarMasks, rewriter,
-                                                         loc, targetInfo);
+    Value threadPred =
+        ttg::emitMemoryThreadPredicate(op, freeVarMasks, rewriter, targetInfo);
     SmallVector<Value> resultVals;
     resultVals.reserve(ptrElements.size());
 
@@ -555,8 +615,8 @@ struct AtomicLoadOpConversion
     if (sem == MemSemantic::ACQUIRE)
       LLVM::FenceOp::create(rewriter, loc, LLVM::AtomicOrdering::acquire,
                             syncScope);
-    finalizeAtomicResults(op, rewriter, resultVals, valueElemTy, b, threadPred,
-                          targetInfo, getTypeConverter());
+    finalizeAtomicResults(op, rewriter, resultVals, threadPred, targetInfo,
+                          getTypeConverter());
     return success();
   }
 
@@ -578,8 +638,7 @@ struct AtomicStoreOpConversion
   matchAndRewrite(triton::AtomicStoreOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
-    insertAtomicOrderingBarriers(op, op.getSem(),
-                                 /*emitBarrierAfter=*/true, rewriter,
+    insertAtomicOrderingBarriers(op, op.getSem(), op.getScope(), rewriter,
                                  targetInfo);
     StringRef syncScope = targetInfo.getAtomicSyncScope(op.getScope());
     auto ptrElements =
@@ -591,8 +650,8 @@ struct AtomicStoreOpConversion
       maskElements =
           unpackUniqueTensorElements(loc, adaptor.getMask(), rewriter);
     auto freeVarMasks = getFreeVariableMasks(op.getPtr().getType());
-    Value threadPred = ttg::emitRedundantThreadPredicate(freeVarMasks, rewriter,
-                                                         loc, targetInfo);
+    Value threadPred =
+        ttg::emitMemoryThreadPredicate(op, freeVarMasks, rewriter, targetInfo);
     if (op.getSem() == MemSemantic::RELEASE)
       LLVM::FenceOp::create(rewriter, loc, LLVM::AtomicOrdering::release,
                             syncScope);
@@ -634,7 +693,9 @@ void mlir::triton::populateMemoryOpToLLVMPatterns(
   patterns.add<LocalGatherOpConversion>(typeConverter, targetInfo, benefit);
   patterns.add<LocalScatterOpConversion>(typeConverter, targetInfo, benefit);
   patterns.add<LocalStoreOpConversion>(typeConverter, targetInfo, benefit);
-  patterns.add<BarrierOpConversion>(typeConverter, benefit);
+  patterns.add<BarrierOpConversion>(typeConverter, targetInfo, benefit);
+  patterns.add<ThreadPredicateOpConversion, ThreadHandoffOpConversion>(
+      typeConverter, targetInfo, benefit);
   patterns.add<AtomicLoadOpConversion>(typeConverter, targetInfo,
                                        axisInfoAnalysis, benefit);
   patterns.add<AtomicPollOpConversion>(typeConverter, targetInfo, benefit);

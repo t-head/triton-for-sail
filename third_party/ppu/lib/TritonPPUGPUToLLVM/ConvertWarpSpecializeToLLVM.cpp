@@ -189,6 +189,7 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
   // Attempt to elide captures of trivial computations by hoisting them into the
   // header or rematerializing them into each partition.
   elideTrivialCaptures(func, wsOps);
+  bool direct = canDirectDispatch(wsOps);
 
   MLIRContext *ctx = func.getContext();
   TritonLLVMIRRewriter b(func.getLoc(), ctx);
@@ -220,6 +221,14 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
     createRegRealloc(b, maxnreg.getInt(), defRegs);
 
   WarpSpecializeCallbacks callbacks;
+  if (auto regs = wsOps.front().getActualRegisters(); direct && regs) {
+    // AllocateWarpGroups assigns a single limit to each hardware warpgroup.
+    llvm::DenseMap<int, int> representatives;
+    representatives.try_emplace(lowRegs, -1);
+    for (auto [i, cap] : llvm::enumerate(regs->drop_front()))
+      callbacks.workerRegisterPartitions.push_back(
+          representatives.try_emplace(std::min(256, cap), i).first->second);
+  }
   callbacks.createAllBarrier = [](TritonLLVMIRRewriter &b, unsigned barIdx) {
     createAllBarrier(b, barIdx);
   };
@@ -254,7 +263,7 @@ static LogicalResult lowerWarpSpecialize(LLVM::LLVMFuncOp func,
   };
 
   return lowerWarpSpecializeCommon(
-      func, wsOps, entry, header, switchLoop, wid, ctx, defaultNumWarps,
+      func, wsOps, direct, switchLoop, wid, defaultNumWarps,
       totalNumWarpsAttr.getInt(), targetInfo, callbacks, kSwitchLoopBarrierIdx);
 }
 

@@ -11,6 +11,10 @@
 
 namespace mlir::triton::nvidia_gpu {
 
+// Whether an explicit release precedes an arrival or an explicit acquire
+// follows a wait, with no intervening change to tensor-memory visibility.
+bool hasExplicitTMemFence(Operation *op);
+
 // Get the maximum number of registers per thread based on the context. This is
 // by default 256, but it can be overridden by `ttg.maxnreg` set on the module
 // or a contextual register limit set by the compiler on partitions.
@@ -25,6 +29,13 @@ struct TMemLdStEncodingInfo {
   unsigned vec = 1;
   bool padding = false;
 };
+
+// Map registers, lanes, and all warps to physical TMEM rows and element
+// columns. Preserve warp-addressable replicas when the memory layout broadcasts
+// rows.
+FailureOr<LinearLayout>
+computeTMemLdStLayout(RankedTensorType regTy, gpu::MemDescType memTy,
+                      std::function<InFlightDiagnostic()> emitError = {});
 
 FailureOr<TMemLdStEncodingInfo>
 computeTMemLdStEncodingInfo(RankedTensorType regTy, gpu::MemDescType memTy,

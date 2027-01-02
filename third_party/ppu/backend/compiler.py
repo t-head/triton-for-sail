@@ -141,6 +141,106 @@ def ppu_arch_from_capability(capability: int):
     return arch
 
 
+_NVVM_FPRND_IMM = {"0": "rz", "1": "rn", "2": "rp", "3": "rm"}
+_NVVM_FADD_CALL_RE = re.compile(r"@llvm\.nvvm\.fadd((?:\.ftz)?(?:\.sat)?)\.(f32|f64)"
+                                r"\(([^,]+,\s*[^,]+),\s*(?:/\*\s*rnd=(r[nzpm])\s*\*/\s*)?i32\s+([0-3])\)")
+_NVVM_FADD_DECL_RE = re.compile(
+    r"^declare\s+(float|double)\s+@llvm\.nvvm\.fadd((?:\.ftz)?(?:\.sat)?)\.(f32|f64)"
+    r"\([^\n]*\)(.*)$", re.MULTILINE)
+_LLVM_IMMARG_COMMENT_RE = re.compile(r"/\*\s*[a-zA-Z0-9_]+=[a-zA-Z0-9_.]+\s*\*/\s*")
+_LLVM_CLMUL_DECL_RE = re.compile(r"^declare\s+[^\n]*@llvm\.clmul\.((?:v\d+)?i\d+)\([^\n]*\).*$", re.MULTILINE)
+_LLVM_CLMUL_CALL_RE = re.compile(r"@llvm\.clmul\.((?:v\d+)?i\d+)\(")
+
+
+def _emit_ppu_clmul_helper(sfx: str) -> str:
+    m = re.fullmatch(r"(?:v(\d+))?i(\d+)", sfx)
+    if not m:
+        raise RuntimeError(f"Unsupported llvm.clmul suffix: {sfx}")
+    vec_len_str, bits_str = m.groups()
+    bits = int(bits_str)
+    if vec_len_str is not None:
+        vec_len = int(vec_len_str)
+        ty = f"<{vec_len} x i{bits}>"
+        zero = "zeroinitializer"
+        one = "<" + ", ".join([f"i{bits} 1"] * vec_len) + ">"
+    else:
+        ty = f"i{bits}"
+        zero = "0"
+        one = "1"
+    if bits == 1:
+        return (f"define internal {ty} @__ppu_clmul_{sfx}({ty} %a, {ty} %b) alwaysinline {{\n"
+                f"entry:\n"
+                f"  %r = and {ty} %a, %b\n"
+                f"  ret {ty} %r\n"
+                f"}}")
+    return (f"define internal {ty} @__ppu_clmul_{sfx}({ty} %a, {ty} %b) alwaysinline {{\n"
+            f"entry:\n"
+            f"  br label %loop\n"
+            f"loop:\n"
+            f"  %i = phi i32 [ 0, %entry ], [ %i.next, %loop ]\n"
+            f"  %acc = phi {ty} [ {zero}, %entry ], [ %acc.next, %loop ]\n"
+            f"  %a.cur = phi {ty} [ %a, %entry ], [ %a.next, %loop ]\n"
+            f"  %b.cur = phi {ty} [ %b, %entry ], [ %b.next, %loop ]\n"
+            f"  %lsb = and {ty} %b.cur, {one}\n"
+            f"  %mask = sub {ty} {zero}, %lsb\n"
+            f"  %term = and {ty} %a.cur, %mask\n"
+            f"  %acc.next = xor {ty} %acc, %term\n"
+            f"  %a.next = shl {ty} %a.cur, {one}\n"
+            f"  %b.next = lshr {ty} %b.cur, {one}\n"
+            f"  %i.next = add nuw nsw i32 %i, 1\n"
+            f"  %cond = icmp ult i32 %i.next, {bits}\n"
+            f"  br i1 %cond, label %loop, label %exit\n"
+            f"exit:\n"
+            f"  ret {ty} %acc.next\n"
+            f"}}")
+
+
+def _lower_llvm_clmul_for_ppu(llir: str) -> str:
+    """Expand LLVM 21+ @llvm.clmul.* intrinsics for ppu-llc before hgbin codegen."""
+    if "@llvm.clmul." not in llir:
+        return llir
+    emitted = set()
+
+    def _replace_decl(m):
+        sfx = m.group(1)
+        if sfx in emitted:
+            return ""
+        emitted.add(sfx)
+        return _emit_ppu_clmul_helper(sfx)
+
+    llir = _LLVM_CLMUL_DECL_RE.sub(_replace_decl, llir)
+    llir = _LLVM_CLMUL_CALL_RE.sub(r"@__ppu_clmul_\1(", llir)
+    return llir
+
+
+def _downgrade_llvm_ir_for_ppu(llir: str) -> str:
+    """Rewrite LLVM 21+ NVVM intrinsics not understood by sail-irformatter / ppu-llc."""
+    if "@llvm.nvvm.fadd." in llir:
+        needed_decls: Dict[Tuple[str, str], set] = {}
+
+        def _replace_call(m):
+            mods, ty_tag, args, rnd_comment, rnd_imm = m.groups()
+            rnd = rnd_comment or _NVVM_FPRND_IMM[rnd_imm]
+            legacy_suffix = "f" if ty_tag == "f32" else "d"
+            needed_decls.setdefault((ty_tag, mods), set()).add(rnd)
+            return f"@llvm.nvvm.add.{rnd}{mods}.{legacy_suffix}({args})"
+
+        llir = _NVVM_FADD_CALL_RE.sub(_replace_call, llir)
+
+        def _replace_decl(m):
+            ret_ty, mods, ty_tag, attrs = m.groups()
+            legacy_suffix = "f" if ty_tag == "f32" else "d"
+            rnds = sorted(needed_decls.get((ty_tag, mods), ()))
+            return "\n".join(f"declare {ret_ty} @llvm.nvvm.add.{rnd}{mods}.{legacy_suffix}({ret_ty}, {ret_ty}){attrs}"
+                             for rnd in rnds)
+
+        llir = _NVVM_FADD_DECL_RE.sub(_replace_decl, llir)
+
+    if "/*" in llir:
+        llir = _LLVM_IMMARG_COMMENT_RE.sub("", llir)
+    return llir
+
+
 def llir_get_kernel_name(llir: str) -> str:
     '''
     Get kernel name from LLIR code.
@@ -480,7 +580,15 @@ class PPUBackend(BaseBackend):
             paths = [path for (name, path) in options.extern_libs]
             llvm.link_extern_libs(llvm_mod, paths)
 
-        llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, expand_masked_div_rem=True)
+        # Cap LLVM SLP vectorization to PPU's 32-bit register width so native
+        # packed 16-bit (<2 x half>/<2 x bfloat>) ops are preserved while
+        # avoiding wide <8 x half>/<8 x bfloat> vectors unsupported by ppu-llc.
+        llvm.optimize_module(
+            llvm_mod,
+            llvm.OPTIMIZE_O3,
+            flags=["slp-max-reg-size=32", "slp-min-reg-size=32"],
+            expand_masked_div_rem=True,
+        )
 
         # Get some metadata
         # warp-specialization mutates num_warps
@@ -495,13 +603,14 @@ class PPUBackend(BaseBackend):
         metadata["profile_scratch_align"] = src.get_int_attr("ttg.profile_scratch_memory_alignment") or 1
         if knobs.compilation.dump_ir:
             llvm.add_version_info(llvm_mod)
-        ret = str(llvm_mod)
+        ret = _downgrade_llvm_ir_for_ppu(str(llvm_mod))
         metadata["name"] = llir_get_kernel_name(ret)
         del llvm_mod
         del context
         return ret
 
     def make_hgbin(self, src, metadata, opt, capability):
+        src = _lower_llvm_clmul_for_ppu(src)
         with tempfile.NamedTemporaryFile(delete=False, mode="w", suffix=".tix") as fsrc:
             fsrc.write(src)
             fsrc.flush()

@@ -1,5 +1,6 @@
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Analysis/TopologicalSortUtils.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Dominance.h"
@@ -18,6 +19,7 @@
 #include "third_party/ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "triton/Analysis/Utility.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
+#include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonGPU/IR/TritonGPUInterfaces.h"
 #include "triton/Dialect/TritonGPU/Transforms/Passes.h"
@@ -157,7 +159,8 @@ public:
   void rewriteSlice(
       SetVector<Value> &slice, DenseMap<Value, Attribute> &layout,
       const DenseMap<std::pair<Value, Attribute>, Value> &existingRemats,
-      ConvertLayoutOp convertOp, IRMapping &mapping);
+      ConvertLayoutOp convertOp, IRMapping &mapping,
+      const DenseMap<OpOperand *, Attribute> &yieldConversions = {});
   void rewriteSlice(
       SetVector<Value> &slice, DenseMap<Value, Attribute> &layout,
       const DenseMap<std::pair<Value, Attribute>, Value> &existingRemats,
@@ -701,7 +704,8 @@ void LayoutRematerialization::updateRematMapping(
 void LayoutRematerialization::rewriteSlice(
     SetVector<Value> &slice, DenseMap<Value, Attribute> &layout,
     const DenseMap<std::pair<Value, Attribute>, Value> &existingRemats,
-    ConvertLayoutOp convertOp, IRMapping &mapping) {
+    ConvertLayoutOp convertOp, IRMapping &mapping,
+    const DenseMap<OpOperand *, Attribute> &yieldConversions) {
   for (const auto &[value, encoding] : layout) {
     if (Value remat = existingRemats.lookup({value, encoding}))
       mapping.map(value, remat);
@@ -815,21 +819,33 @@ void LayoutRematerialization::rewriteSlice(
       // results/arguments.
       std::sort(operandsToRewrite.begin(), operandsToRewrite.end());
       for (int operandIdx : operandsToRewrite) {
-        yieldOperands.push_back(mapping.lookup(yieldOp.getOperand(operandIdx)));
+        OpOperand &edge = op->getOpOperand(operandIdx);
+        Value value = mapping.lookupOrDefault(edge.get());
+        if (Attribute encoding = yieldConversions.lookup(&edge)) {
+          // If %x is rematerialized as %x_new before the if, %x_new
+          // dominates both yields and can feed the else conversion. If
+          // %x_new is defined inside then, convert the original %x in else.
+          if (!domInfo.dominates(value, op))
+            value = edge.get();
+          auto type = cast<RankedTensorType>(value.getType());
+          value = ConvertLayoutOp::create(
+              builder, op->getLoc(), type.cloneWithEncoding(encoding), value);
+        }
+        yieldOperands.push_back(value);
       }
       scf::YieldOp::create(builder, op->getLoc(), yieldOperands);
       op->erase();
       continue;
     }
-    if (isa<arith::ConstantOp>(op)) {
-      Operation *newOp = builder.clone(*op);
-      auto tensorType = cast<RankedTensorType>(op->getResult(0).getType());
-      auto newType = tensorType.cloneWithEncoding(layout[op->getResult(0)]);
-      auto cvt = ConvertLayoutOp::create(builder, op->getLoc(), newType,
-                                         newOp->getResult(0));
-      mapping.map(op->getResult(0), cvt.getResult());
-      addRematValue(op->getResult(0), layout[op->getResult(0)],
-                    cvt.getResult());
+    if (auto constant = dyn_cast<arith::ConstantOp>(op)) {
+      auto tensorType = cast<RankedTensorType>(constant.getType());
+      auto newType = tensorType.cloneWithEncoding(layout[constant.getResult()]);
+      auto value =
+          cast<DenseElementsAttr>(constant.getValue()).reshape(newType);
+      auto newOp = arith::ConstantOp::create(builder, op->getLoc(), value);
+      mapping.map(constant.getResult(), newOp.getResult());
+      addRematValue(constant.getResult(), layout[constant.getResult()],
+                    newOp.getResult());
       continue;
     }
     Operation *newOp = builder.clone(*op, mapping);
@@ -996,8 +1012,8 @@ static int64_t getByteCount(Value result, int64_t minElementCount = 0,
   if (auto tensorTy = dyn_cast<RankedTensorType>(result.getType())) {
     elementCount = tensorTy.getNumElements();
     auto elemType = tensorTy.getElementType();
-    if (elemType.isIntOrFloat()) {
-      dtypeBitWidth = elemType.getIntOrFloatBitWidth();
+    if (!isa<PointerType>(elemType)) {
+      dtypeBitWidth = getIntOrFloatOrPtrBitWidth(elemType);
     }
   }
   if (elementCount < minElementCount) {
@@ -1387,7 +1403,8 @@ bool LayoutRematerialization::hoistConvertOnTopOfExtOrBroadcast(
   if (result.failed())
     return false;
 
-  Operation *extOrBroadcastOp = nullptr;
+  SmallVector<std::pair<Operation *, Attribute>> extOrBroadcastOps;
+  int64_t newCvtCost = 0;
   unsigned sliceSize = slice.size();
   for (unsigned i = 0; i < sliceSize; i++) {
     Value v = slice[i];
@@ -1405,41 +1422,30 @@ bool LayoutRematerialization::hoistConvertOnTopOfExtOrBroadcast(
                                            slice, layout, existingRemats)))
       continue;
 
-    // Only apply it if there is a single ext op otherwise we would have to
-    // duplicate the convert.
-    if (extOrBroadcastOp != nullptr)
-      return false;
-    extOrBroadcastOp = op;
+    extOrBroadcastOps.emplace_back(op, srcEncoding);
+    newCvtCost += getConvertCost(op->getOperand(0), srcEncoding);
   }
 
-  if (extOrBroadcastOp == nullptr)
+  if (extOrBroadcastOps.empty())
     return false;
-  Attribute dstEncoding = layout[extOrBroadcastOp->getResult(0)];
-  Attribute srcEncoding = inferSrcEncoding(extOrBroadcastOp, dstEncoding);
-  if (!srcEncoding)
-    return false;
-  int64_t newCvtCost =
-      getConvertCost(extOrBroadcastOp->getOperand(0), srcEncoding);
   if (!isRematBeneficial(convertOp, slice, layout, newCvtCost,
                          /*disableRematSplitting=*/disableRematSplitting))
     return false;
-  // Move the convert before the ext op and rewrite the slice.
-  OpBuilder builder(extOrBroadcastOp);
-  auto tensorType =
-      cast<RankedTensorType>(extOrBroadcastOp->getOperand(0).getType());
-  auto newType = tensorType.cloneWithEncoding(srcEncoding);
-  auto newConvertOp = ConvertLayoutOp::create(
-      builder, convertOp.getLoc(), newType, extOrBroadcastOp->getOperand(0));
-  Operation *newExtOrBroadcast = builder.clone(*extOrBroadcastOp);
-  newExtOrBroadcast->setOperand(0, newConvertOp.getResult());
-  auto oldExtOrBroadcastType =
-      cast<RankedTensorType>(extOrBroadcastOp->getResult(0).getType());
-  Type newExtOrBroadcastType =
-      oldExtOrBroadcastType.cloneWithEncoding(dstEncoding);
-  newExtOrBroadcast->getResult(0).setType(newExtOrBroadcastType);
   IRMapping mapping;
-  mapping.map(extOrBroadcastOp->getResult(0), newExtOrBroadcast->getResult(0));
-  slice.remove(extOrBroadcastOp->getResult(0));
+  for (auto [op, srcEncoding] : extOrBroadcastOps) {
+    OpBuilder builder(op);
+    auto tensorType = cast<RankedTensorType>(op->getOperand(0).getType());
+    auto newType = tensorType.cloneWithEncoding(srcEncoding);
+    auto newConvertOp = ConvertLayoutOp::create(builder, convertOp.getLoc(),
+                                                newType, op->getOperand(0));
+    Operation *newOp = builder.clone(*op);
+    newOp->setOperand(0, newConvertOp.getResult());
+    auto oldType = cast<RankedTensorType>(op->getResult(0).getType());
+    newOp->getResult(0).setType(
+        oldType.cloneWithEncoding(layout[op->getResult(0)]));
+    mapping.map(op->getResult(0), newOp->getResult(0));
+    slice.remove(op->getResult(0));
+  }
   // 3. Rewrite the slice.
   rewriteSlice(slice, layout, existingRemats, convertOp, mapping);
   return true;
@@ -1458,10 +1464,8 @@ bool LayoutRematerialization::hoistConvertIntoConditionals(
                                       layout, existingRemats, isIfOp)))
     return false;
 
-  // These are the conditional edges above which conversions should be hoisted.
-  // The value represents the `scf.if` op result and the operand represents the
-  // edge into one of the branches.
-  SmallVector<std::pair<Value, OpOperand *>> hoistAbove;
+  // Only the new yield operand on a failed edge needs an explicit conversion.
+  DenseMap<OpOperand *, Attribute> yieldConversions;
 
   // The list of `scf.if` op results in the slice that are not rematerializable.
   // Hoisting is terminated at these values.
@@ -1526,38 +1530,27 @@ bool LayoutRematerialization::hoistConvertIntoConditionals(
     // The layout conversion can be rematerialized along one edge but not the
     // other. We can hoist the conversion into the other branch. Push this
     // into the subslice list for analysis.
-    if (succeeded(thenResult)) {
-      hoistAbove.emplace_back(v, &elseRes);
-    } else {
-      hoistAbove.emplace_back(v, &thenRes);
-    }
+    yieldConversions[succeeded(thenResult) ? &elseRes : &thenRes] = rootLayout;
   }
 
   // Exit early if there is nothing to do.
-  if (hoistAbove.empty())
+  if (yieldConversions.empty())
     return false;
 
   // Rematerialize failed hoists right before the condtional, and hoist those
   // that succeeded into the branch and then rewrite the slice.
   IRMapping mapping;
-  auto hoistRemat = [&](OpBuilder &b, Value v, Attribute encoding) {
-    auto tensorType = cast<RankedTensorType>(v.getType());
-    auto newType = tensorType.cloneWithEncoding(encoding);
-    Value newCvt = ConvertLayoutOp::create(b, convertOp.getLoc(), newType, v);
-
-    mapping.map(v, newCvt);
-    slice.remove(v);
-  };
   for (Value v : terminals) {
     OpBuilder b(v.getContext());
     b.setInsertionPointAfter(v.getDefiningOp());
-    hoistRemat(b, v, layout.at(v));
+    auto tensorType = cast<RankedTensorType>(v.getType());
+    auto newType = tensorType.cloneWithEncoding(layout.at(v));
+    Value newCvt = ConvertLayoutOp::create(b, convertOp.getLoc(), newType, v);
+    mapping.map(v, newCvt);
+    slice.remove(v);
   }
-  for (auto [result, edge] : hoistAbove) {
-    OpBuilder b(edge->getOwner());
-    hoistRemat(b, edge->get(), layout.at(result));
-  }
-  rewriteSlice(slice, layout, existingRemats, convertOp, mapping);
+  rewriteSlice(slice, layout, existingRemats, convertOp, mapping,
+               yieldConversions);
   return true;
 }
 
@@ -1628,6 +1621,7 @@ public:
     cleanupConvertOps();
 
     bool changed = false;
+    int numIterations = 0;
     do {
       changed = false;
       // 2. For remaining convert ops, try to rematerialize the slice of
@@ -1640,7 +1634,7 @@ public:
 
       // Cleanup dummy converts created during backward remat.
       cleanupConvertOps();
-    } while (changed);
+    } while (changed && ++numIterations < 20);
 
     // 3. For remaining converts, try to hoist them above cast generating
     // larger size types in order to reduce the cost of the convert op.

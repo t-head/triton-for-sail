@@ -190,7 +190,7 @@ public:
                                                /*disableSwizzle=*/false,
                                                /*emitErrors=*/false);
         int64_t physicalElems = product(getShapePerCTA(nvmma, rootShape));
-        if (nvmma.getFp4Padded())
+        if (nvmma.isPaddedFp4())
           physicalElems *= 2;
         // Check root shape and FP4 holes before the fatal converter.
         if (failed(physical) ||

@@ -716,12 +716,14 @@ convertMMAImpl(DotOpInterface op, Value llvmA, Value llvmB, Value llvmC,
     }
   }
 
-  // for-sail base 的 TypeConverter 采用 getTotalElemsPerThread 语义,转换出的
-  // result struct 本身即为 total-sized(保留 broadcast 寄存器),与上面 MMA tiling
-  // 按 total element count 生成的 results 数量天然一致。theirs base 用
-  // getUniqueElemsPerThread 得到 unique-sized struct,才需要
-  // actionRemoveBroadcastedRegs 去掉 broadcast 寄存器;此处保持 for-sail 的
-  // total 语义,不做缩减。
+  // The mma tiling worked on the total element count; the result struct is
+  // unique-sized, so drop the broadcast registers again. Identity for an
+  // injective mma layout.
+  auto removeBroadcast =
+      actionRemoveBroadcastedRegs(triton::gpu::toLinearLayout(dTensorTy));
+  if (!removeBroadcast.isIdentity())
+    results = removeBroadcast.apply(results);
+
   auto structTy = typeConverter->convertType(dTensorTy);
   assert(cast<LLVM::LLVMStructType>(structTy).getBody().size() ==
              results.size() &&

@@ -54,7 +54,10 @@ namespace PPU {
 class TargetInfo;
 
 Value shuffleXor(Location loc, RewriterBase &rewriter, Value val, int i);
-Value shuffleUp(Location loc, RewriterBase &rewriter, Value val, int i);
+std::pair<Value, Value> shuffleUp(Location loc, RewriterBase &rewriter,
+                                  Value val, int delta);
+std::pair<Value, Value> shuffleDown(Location loc, RewriterBase &rewriter,
+                                    Value val, int delta);
 Value shuffleIdx(Location loc, RewriterBase &rewriter, Value val, int i);
 Value shuffleIdx(Location loc, RewriterBase &rewriter, Value val, Value i);
 Value permute(Location loc, RewriterBase &rewriter, Value a, Value b,
@@ -82,9 +85,9 @@ LogicalResult lowerLdStMatrix(
 bool matchMmaV1AndDotOperandLayout(RankedTensorType srcTy,
                                    RankedTensorType dstTy);
 
-Value toUniformB32(Location loc, PatternRewriter &rewriter, Value val);
+Value toUniformB32(Location loc, RewriterBase &rewriter, Value val);
 
-Value toUniformB64(Location loc, PatternRewriter &rewriter, Value val);
+Value toUniformB64(Location loc, RewriterBase &rewriter, Value val);
 
 // Upstream dropped SharedMemoryObject::getBaseBeforeSlice, but the AIU
 // shared-to-dot conversions still need the base pointer with the swizzle

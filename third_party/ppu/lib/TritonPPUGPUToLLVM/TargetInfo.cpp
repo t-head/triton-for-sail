@@ -276,7 +276,8 @@ static bool isConstantTruePred(Value pred) {
 }
 
 void TargetInfo::storeDShared(RewriterBase &rewriter, Location loc, Value ptr,
-                              Value ctaId, Value val, Value pred) const {
+                              Value ctaId, Value val, Value pred,
+                              bool /*mayBeRedundant*/) const {
   auto b = TritonLLVMOpBuilder(loc, rewriter);
   MLIRContext *ctx = rewriter.getContext();
   auto ptrTy = cast<LLVM::LLVMPointerType>(ptr.getType());
@@ -533,9 +534,16 @@ Value TargetInfo::shuffleXor(RewriterBase &rewriter, Location loc, Value val,
   return LLVM::PPU::shuffleXor(loc, rewriter, val, i);
 }
 
-Value TargetInfo::shuffleUp(RewriterBase &rewriter, Location loc, Value val,
-                            int i) const {
-  return LLVM::PPU::shuffleUp(loc, rewriter, val, i);
+std::pair<Value, Value> TargetInfo::shuffleUp(RewriterBase &rewriter,
+                                              Location loc, Value val,
+                                              int delta) const {
+  return LLVM::PPU::shuffleUp(loc, rewriter, val, delta);
+}
+
+std::pair<Value, Value> TargetInfo::shuffleDown(RewriterBase &rewriter,
+                                                Location loc, Value val,
+                                                int delta) const {
+  return LLVM::PPU::shuffleDown(loc, rewriter, val, delta);
 }
 
 Value TargetInfo::shuffleIdx(RewriterBase &rewriter, Location loc, Value val,
@@ -593,7 +601,7 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
   return false;
 }
 
-Value TargetInfo::toUniform(PatternRewriter &rewriter, Location loc,
+Value TargetInfo::toUniform(RewriterBase &rewriter, Location loc,
                             Value val) const {
   Type type = val.getType();
   if (!type.isIntOrFloat())
@@ -697,6 +705,10 @@ void TargetInfo::assertFail(RewriterBase &rewriter, Location loc,
   SmallVector<Value> operands = {messageStringVal, fileStringVal, lineNumber,
                                  funcStringVal, charSize};
   b.call(funcOp, operands);
+}
+
+void TargetInfo::assertTrap(RewriterBase &rewriter, Location loc) const {
+  llvm_unreachable("__assertfail aborts the kernel; no separate trap needed");
 }
 
 int TargetInfo::getSharedAddressSpace() const { return 3; }

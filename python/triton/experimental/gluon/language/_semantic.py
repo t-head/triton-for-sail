@@ -1,12 +1,17 @@
-from typing import Sequence, List, TypeVar, Tuple, Callable
+from __future__ import annotations
+
+from typing import Sequence, List, TypeVar, Tuple, Callable, TYPE_CHECKING
 import math
 from triton.language.semantic import TritonSemantic
 from . import _core as ttgl
 from ._layouts import AutoLayout, DistributedLayout, DistributedLinearLayout, SliceLayout, SharedLayout, CoalescedLayout, SharedLinearLayout
-from triton._C.libtriton.gluon_ir import GluonOpBuilder, compute_tmem_reg_layout
+from triton._C.libtriton.gluon_ir import compute_tmem_reg_layout
 from triton._C.libtriton import ir
 from triton.compiler.code_generator import flatten_values_to_ir, unflatten_ir_values
 from triton.runtime.jit import BoundConstexprFunction, ConstexprFunction
+
+if TYPE_CHECKING:
+    from triton._C.libtriton.gluon_ir import GluonOpBuilder
 
 TensorTy = TypeVar("TensorTy")
 
@@ -270,9 +275,8 @@ class GluonSemantic(TritonSemantic[TensorTy]):
         ret_ty = ttgl.distributed_type(ttgl.int32, shape, layout)
         return super().arange(start, end, ret_ty=ret_ty)
 
-    def reshape(self, input: TensorTy, dst_shape: List[int], can_reorder: bool):
-        _check(not can_reorder, lambda: "can_reorder is not supported in gluon")
-        value = super().reshape(input, dst_shape, can_reorder)
+    def reshape(self, input: TensorTy, dst_shape: List[int]):
+        value = super().reshape(input, dst_shape)
         return self._wrap_tensor_infer_layout(value)
 
     def splat(self, value, shape, layout):
@@ -571,9 +575,10 @@ class GluonSemantic(TritonSemantic[TensorTy]):
             self._wrap_handle_infer_layout(scan_op.get_result(i), inputs[i].type.scalar, shape)
             for i in range(len(inputs)))
 
-    def reduction(self, inputs: Sequence[TensorTy], axis: int, region_builder_fn) -> Tuple[TensorTy, ...]:
+    def reduction(self, inputs: Sequence[TensorTy], axis: int, region_builder_fn,
+                  in_thread_reduction: str = "tree") -> Tuple[TensorTy, ...]:
         if axis is None:
-            inputs = tuple(self.reshape(t, [t.numel.value], can_reorder=False) for t in inputs)
+            inputs = tuple(self.reshape(t, [t.numel.value]) for t in inputs)
             axis = 0
         # get result shape
         shape = inputs[0].type.shape
@@ -583,7 +588,7 @@ class GluonSemantic(TritonSemantic[TensorTy]):
         ret_shape = [s for i, s in enumerate(shape) if i != axis]
         assert all(t.type.shape == shape for t in inputs), "all reduction inputs must have the same shape"
 
-        reduce_op = self.builder.create_reduce([t.handle for t in inputs], axis)
+        reduce_op = self.builder.create_reduce([t.handle for t in inputs], axis, in_thread_reduction)
         region_builder_fn(reduce_op)
         assert reduce_op.verify()
 
@@ -650,6 +655,9 @@ class GluonSemantic(TritonSemantic[TensorTy]):
             assert num_partitions == len(
                 worker_num_regs
             ), f"warp specialize got {num_partitions} partitions but {len(worker_num_regs)} register counts"
+
+        if not workers:
+            return generator.call_JitFunction(default_partition, default_args, kwargs={})
 
         builder = self.builder
         insert_pt = builder.get_insertion_point()

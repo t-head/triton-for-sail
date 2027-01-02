@@ -11,8 +11,6 @@
 #include <optional>
 #include <stdexcept>
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/Types.h"
@@ -35,6 +33,8 @@
 #include "triton/Tools/GenericSwizzling.h"
 #include "triton/Tools/LayoutUtils.h"
 #include "triton/Tools/LinearLayout.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
@@ -143,74 +143,50 @@ private:
   std::string arch;
 };
 
-struct GluonLayouts {
-  py::handle AutoLayout;
-  py::handle CoalescedLayout;
-  py::handle BlockedLayout;
-  py::handle SliceLayout;
-  py::handle DistributedLinearLayout;
-  py::handle DotOperandLayout;
-  py::handle NVMMADistributedLayout;
-  py::handle RubinTensorMemoryScalesLayout;
-  py::handle TensorMemoryScalesLayout;
-  py::handle TensorMemoryLayout;
-  py::handle NVMMASharedLayout;
-  py::handle SwizzledSharedLayout;
-  py::handle SharedLinearLayout;
-  py::handle AMDMFMALayout;
-  py::handle AMDWMMALayout;
-  py::handle PaddedSharedLayout;
-  py::handle PartitionedSharedLayout;
-  py::handle PPUMMADistributedLayout;
-  py::handle PPUAIUSharedLayout;
-
-  GluonLayouts() {
-    auto layouts =
-        py::module_::import_("triton.experimental.gluon.language._layouts");
-    auto amdLayouts =
-        py::module_::import_("triton.experimental.gluon.language.amd._layouts");
-    auto blackwellLayouts = py::module_::import_(
-        "triton.experimental.gluon.language.nvidia.blackwell");
-    auto rubinLayouts =
-        py::module_::import_("triton.experimental.gluon.language.nvidia.rubin");
-    AutoLayout = py::object(layouts.attr("AutoLayout")).release();
-    CoalescedLayout = py::object(layouts.attr("CoalescedLayout")).release();
-    BlockedLayout = py::object(layouts.attr("BlockedLayout")).release();
-    SliceLayout = py::object(layouts.attr("SliceLayout")).release();
-    DistributedLinearLayout =
-        py::object(layouts.attr("DistributedLinearLayout")).release();
-    DotOperandLayout = py::object(layouts.attr("DotOperandLayout")).release();
-    NVMMADistributedLayout =
-        py::object(layouts.attr("NVMMADistributedLayout")).release();
-    TensorMemoryScalesLayout =
-        py::object(blackwellLayouts.attr("TensorMemoryScalesLayout")).release();
-    RubinTensorMemoryScalesLayout =
-        py::object(rubinLayouts.attr("TensorMemoryScalesLayout")).release();
-    TensorMemoryLayout =
-        py::object(blackwellLayouts.attr("TensorMemoryLayout")).release();
-    NVMMASharedLayout = py::object(layouts.attr("NVMMASharedLayout")).release();
-    SwizzledSharedLayout =
-        py::object(layouts.attr("SwizzledSharedLayout")).release();
-    SharedLinearLayout =
-        py::object(layouts.attr("SharedLinearLayout")).release();
-    AMDMFMALayout = py::object(amdLayouts.attr("AMDMFMALayout")).release();
-    AMDWMMALayout = py::object(amdLayouts.attr("AMDWMMALayout")).release();
-    PaddedSharedLayout =
-        py::object(layouts.attr("PaddedSharedLayout")).release();
-    auto cdna5Layouts = py::module_::import_(
-        "triton.experimental.gluon.language.amd.cdna5._layouts");
-    PartitionedSharedLayout =
-        py::object(cdna5Layouts.attr("PartitionedSharedLayout")).release();
-    auto ppuLayouts =
-        py::module_::import_("triton.experimental.gluon.language.ppu._layouts");
-    PPUMMADistributedLayout =
-        py::object(ppuLayouts.attr("PPUMMADistributedLayout")).release();
-    PPUAIUSharedLayout =
-        py::object(ppuLayouts.attr("PPUAIUSharedLayout")).release();
-
-    auto core = py::module_::import_("triton.language.core");
-  }
-};
+py::object getLayoutClass(StringRef name) {
+  struct LayoutImport {
+    const char *module;
+    const char *className = nullptr;
+  };
+  static constexpr auto common = "triton.experimental.gluon.language._layouts";
+  static constexpr auto ppu = "triton.experimental.gluon.language.ppu._layouts";
+  static constexpr auto amd = "triton.experimental.gluon.language.amd._layouts";
+  static constexpr auto cdna5 =
+      "triton.experimental.gluon.language.amd.cdna5._layouts";
+  static constexpr auto blackwell =
+      "triton.experimental.gluon.language.nvidia.blackwell";
+  static constexpr auto rubin =
+      "triton.experimental.gluon.language.nvidia.rubin";
+  static const llvm::SmallDenseMap<llvm::StringRef, LayoutImport, 32> imports =
+      {
+          {"PPUMMADistributedLayout", {ppu}},
+          {"PPUAIUSharedLayout", {ppu}},
+          {"AutoLayout", {common}},
+          {"CoalescedLayout", {common}},
+          {"BlockedLayout", {common}},
+          {"SliceLayout", {common}},
+          {"DistributedLinearLayout", {common}},
+          {"DotOperandLayout", {common}},
+          {"NVMMADistributedLayout", {common}},
+          {"NVMMASharedLayout", {common}},
+          {"SwizzledSharedLayout", {common}},
+          {"SharedLinearLayout", {common}},
+          {"PaddedSharedLayout", {common}},
+          {"AMDMFMALayout", {amd}},
+          {"AMDWMMALayout", {amd}},
+          {"PartitionedSharedLayout", {cdna5}},
+          {"TensorMemoryLayout", {blackwell}},
+          {"TensorMemoryScalesLayout", {blackwell}},
+          {"RubinTensorMemoryScalesLayout",
+           {rubin, "TensorMemoryScalesLayout"}},
+      };
+  auto it = imports.find(name);
+  if (it == imports.end())
+    llvm_unreachable("Unhandled Gluon layout class");
+  const auto &entry = it->second;
+  return py::module_::import_(entry.module)
+      .attr(entry.className ? entry.className : it->first.data());
+}
 
 bool isConvertLayoutTrivial(RankedTensorType dstTy, Value value) {
   auto srcTy = cast<RankedTensorType>(value.getType());
@@ -234,16 +210,16 @@ std::vector<llvm::ValueTypeFromRangeType<R>> toStdVector(R &&range) {
 }
 
 py::object layoutToGluon(Attribute layout, bool isRubin = false) {
-  static GluonLayouts layouts;
   if (auto blocked = dyn_cast<ttg::BlockedEncodingAttr>(layout)) {
     auto cgaBases = getCgaLayoutBases(blocked.getCGALayout());
-    return layouts.BlockedLayout(toStdVector(blocked.getSizePerThread()),
-                                 toStdVector(blocked.getThreadsPerWarp()),
-                                 toStdVector(blocked.getWarpsPerCTA()),
-                                 toStdVector(blocked.getOrder()), cgaBases);
+    return getLayoutClass("BlockedLayout")(
+        toStdVector(blocked.getSizePerThread()),
+        toStdVector(blocked.getThreadsPerWarp()),
+        toStdVector(blocked.getWarpsPerCTA()), toStdVector(blocked.getOrder()),
+        cgaBases);
   } else if (auto sliced = dyn_cast<ttg::SliceEncodingAttr>(layout)) {
-    return layouts.SliceLayout(sliced.getDim(),
-                               layoutToGluon(sliced.getParent(), isRubin));
+    return getLayoutClass("SliceLayout")(
+        sliced.getDim(), layoutToGluon(sliced.getParent(), isRubin));
   } else if (auto linearEnc = dyn_cast<ttg::LinearEncodingTrait>(layout)) {
     const auto &ll = linearEnc.getLinearLayout();
     auto ctx = layout.getContext();
@@ -251,31 +227,34 @@ py::object layoutToGluon(Attribute layout, bool isRubin = false) {
     auto kLane = mlir::StringAttr::get(ctx, "lane");
     auto kWarp = mlir::StringAttr::get(ctx, "warp");
     auto kBlock = mlir::StringAttr::get(ctx, "block");
-    return layouts.DistributedLinearLayout(
+    return getLayoutClass("DistributedLinearLayout")(
         ll.getBases().lookup(kReg), ll.getBases().lookup(kLane),
         ll.getBases().lookup(kWarp), ll.getBases().lookup(kBlock),
         toStdVector(ll.getOutDimSizes()));
   } else if (auto dotOp = dyn_cast<ttg::DotOperandEncodingAttr>(layout)) {
-    return layouts.DotOperandLayout(dotOp.getOpIdx(),
-                                    layoutToGluon(dotOp.getParent(), isRubin),
-                                    dotOp.getKWidth(), dotOp.getIsChained());
+    return getLayoutClass("DotOperandLayout")(
+        dotOp.getOpIdx(), layoutToGluon(dotOp.getParent(), isRubin),
+        dotOp.getKWidth(), dotOp.getIsChained());
   } else if (auto mma = dyn_cast<ttg::NvidiaMmaEncodingAttr>(layout)) {
     auto cgaBases = getCgaLayoutBases(mma.getCGALayout());
-    return layouts.NVMMADistributedLayout(
+    return getLayoutClass("NVMMADistributedLayout")(
         std::vector<unsigned>{mma.getVersionMajor(), mma.getVersionMinor()},
         toStdVector(mma.getWarpsPerCTA()), toStdVector(mma.getInstrShape()),
         cgaBases);
   } else if (auto nvmma = dyn_cast<ttg::NVMMASharedEncodingAttr>(layout)) {
     auto cgaLayout = nvmma.getCGALayout();
     auto cgaBases = getCgaLayoutBases(cgaLayout);
-    return layouts.NVMMASharedLayout(nvmma.getSwizzlingByteWidth(),
-                                     nvmma.getElementBitWidth(),
-                                     cgaLayout.getRank(), nvmma.getTransposed(),
-                                     nvmma.getFp4Padded(), cgaBases);
+    return getLayoutClass("NVMMASharedLayout")(
+        nvmma.getSwizzlingByteWidth(), nvmma.getElementBitWidth(),
+        cgaLayout.getRank(), nvmma.getTransposed(), nvmma.isPaddedFp4(),
+        cgaBases,
+        nvmma.getPadding() == ttg::NVMmaPadding::None
+            ? py::none()
+            : py::cast(ttg::stringifyNVMmaPadding(nvmma.getPadding()).str()));
   } else if (auto swizzled =
                  dyn_cast<ttg::SwizzledSharedEncodingAttr>(layout)) {
     auto cgaBases = getCgaLayoutBases(swizzled.getCGALayout());
-    return layouts.SwizzledSharedLayout(
+    return getLayoutClass("SwizzledSharedLayout")(
         swizzled.getVec(), swizzled.getPerPhase(), swizzled.getMaxPhase(),
         toStdVector(swizzled.getOrder()), cgaBases);
   } else if (auto sharedLl = dyn_cast<ttg::SharedLinearEncodingAttr>(layout)) {
@@ -283,16 +262,16 @@ py::object layoutToGluon(Attribute layout, bool isRubin = false) {
     auto ctx = layout.getContext();
     auto kOffset = mlir::StringAttr::get(ctx, "offset");
     auto kBlock = mlir::StringAttr::get(ctx, "block");
-    return layouts.SharedLinearLayout(
+    return getLayoutClass("SharedLinearLayout")(
         toStdVector(ll.getBases().lookup(kOffset)),
         toStdVector(ll.getBases().lookup(kBlock)), sharedLl.getAlignment());
   } else if (auto autoEnc = dyn_cast<gluon::AutoEncodingAttr>(layout)) {
-    return layouts.AutoLayout();
+    return getLayoutClass("AutoLayout")();
   } else if (auto autoEnc = dyn_cast<gluon::CoalescedEncodingAttr>(layout)) {
-    return layouts.CoalescedLayout();
+    return getLayoutClass("CoalescedLayout")();
   } else if (auto amdMfma = dyn_cast<ttg::AMDMfmaEncodingAttr>(layout)) {
     auto cgaBases = getCgaLayoutBases(amdMfma.getCGALayout());
-    return layouts.AMDMFMALayout(
+    return getLayoutClass("AMDMFMALayout")(
         amdMfma.getVersion(), toStdVector(amdMfma.getInstrShape()),
         amdMfma.getIsTransposed(), toStdVector(amdMfma.getWarpsPerCTA()),
         amdMfma.getElementBitWidth(), toStdVector(amdMfma.getTilesPerWarp()),
@@ -303,20 +282,20 @@ py::object layoutToGluon(Attribute layout, bool isRubin = false) {
     auto ctx = layout.getContext();
     auto kReg = mlir::StringAttr::get(ctx, "register");
     auto kWarp = mlir::StringAttr::get(ctx, "warp");
-    return layouts.AMDWMMALayout(
+    return getLayoutClass("AMDWMMALayout")(
         amdWmma.getVersion(), amdWmma.getIsTransposed(),
         ctaLayout.getBases().lookup(kWarp), ctaLayout.getBases().lookup(kReg),
         toStdVector(amdWmma.getInstrShape()), cgaBases, amdWmma.getRank());
   } else if (auto ppuMma = dyn_cast<ttg::PPUMmaEncodingAttr>(layout)) {
     auto cgaBases = getCgaLayoutBases(ppuMma.getCGALayout());
-    return layouts.PPUMMADistributedLayout(
+    return getLayoutClass("PPUMMADistributedLayout")(
         std::vector<unsigned>{ppuMma.getVersionMajor(),
                               ppuMma.getVersionMinor()},
         toStdVector(ppuMma.getWarpsPerCTA()),
         toStdVector(ppuMma.getInstrShape()), cgaBases, ppuMma.getVecSize());
   } else if (auto ppuAiu = dyn_cast<ttg::PPUAIUSharedEncodingAttr>(layout)) {
     auto cgaBases = getCgaLayoutBases(ppuAiu.getCGALayout());
-    return layouts.PPUAIUSharedLayout(
+    return getLayoutClass("PPUAIUSharedLayout")(
         ppuAiu.getVersionMajor(), toStdVector(ppuAiu.getAIUStrategy()),
         toStdVector(ppuAiu.getOrder()), cgaBases, ppuAiu.getKOffset());
   } else if (auto paddedShared =
@@ -338,13 +317,13 @@ py::object layoutToGluon(Attribute layout, bool isRubin = false) {
     assert(blkLL.has_value());
     auto blkBases = blkLL->getBases().lookup(kBlock);
     auto shape = toStdVector(ll.getOutDimSizes());
-    return layouts.PaddedSharedLayout(intervalPaddingPairs, ofstBases, blkBases,
-                                      shape);
+    return getLayoutClass("PaddedSharedLayout")(intervalPaddingPairs, ofstBases,
+                                                blkBases, shape);
   } else if (auto partitioned =
                  dyn_cast<ttg::PartitionedSharedEncodingAttr>(layout)) {
     py::object partitionLayout =
         layoutToGluon(partitioned.getPartitionLayout(), isRubin);
-    return layouts.PartitionedSharedLayout(
+    return getLayoutClass("PartitionedSharedLayout")(
         partitioned.getNumPartitions(), partitioned.getNumGroups(),
         partitioned.getPartitionDim(), partitionLayout);
   } else if (auto tmemScales =
@@ -356,11 +335,12 @@ py::object layoutToGluon(Attribute layout, bool isRubin = false) {
                   ttng::TensorMemoryScalesBlockRepOrder::K_THEN_MN
               ? "kThenMn"
               : "mnThenK";
-      return layouts.RubinTensorMemoryScalesLayout(cgaLayout, blockRepOrder);
+      return getLayoutClass("RubinTensorMemoryScalesLayout")(cgaLayout,
+                                                             blockRepOrder);
     }
-    return layouts.TensorMemoryScalesLayout(cgaLayout);
+    return getLayoutClass("TensorMemoryScalesLayout")(cgaLayout);
   } else if (auto tmem = dyn_cast<ttng::TensorMemoryEncodingAttr>(layout)) {
-    return layouts.TensorMemoryLayout(
+    return getLayoutClass("TensorMemoryLayout")(
         std::vector<unsigned>{tmem.getBlockM(), tmem.getBlockN()},
         tmem.getColStride(), getCgaLayoutBases(tmem.getCGALayout()),
         tmem.getTwoCTAs(), tmem.getFp4Padded());
@@ -374,6 +354,33 @@ template <typename CondT> void check(CondT &&cond, const char *msg) {
     throw py::value_error(msg);
 }
 
+tt::MemSemanticAttr getSemAttr(MLIRContext *ctx,
+                               std::optional<tt::MemSemantic> sem) {
+  return sem ? tt::MemSemanticAttr::get(ctx, *sem) : tt::MemSemanticAttr();
+}
+
+ttng::MBarrierScopeAttr
+getMBarrierScopeAttr(MLIRContext *ctx,
+                     std::optional<ttng::MBarrierScope> scope) {
+  return scope ? ttng::MBarrierScopeAttr::get(ctx, *scope)
+               : ttng::MBarrierScopeAttr();
+}
+
+tt::MemSyncScopeAttr getScopeAttr(MLIRContext *ctx,
+                                  std::optional<tt::MemSyncScope> scope) {
+  return scope ? tt::MemSyncScopeAttr::get(ctx, *scope)
+               : tt::MemSyncScopeAttr();
+}
+
+ttag::CachePolicyGfx12Attr
+getGfx12CachePolicy(std::optional<Attribute> cachePolicy) {
+  if (!cachePolicy || !*cachePolicy)
+    return {};
+  auto policy = dyn_cast<ttag::CachePolicyGfx12Attr>(*cachePolicy);
+  check(policy, "expected a gfx12 cache policy");
+  return policy;
+}
+
 } // namespace
 
 void init_gluon_ir(py::module_ &m) {
@@ -383,6 +390,15 @@ void init_gluon_ir(py::module_ &m) {
       .value("MIN", ttng::TMEMLoadReduceModifier::MIN)
       .value("MAX", ttng::TMEMLoadReduceModifier::MAX)
       .export_values();
+
+  py::enum_<ttng::MBarrierPhaseType>(m, "MBARRIER_PHASE_TYPE")
+      .value("PRIMARY", ttng::MBarrierPhaseType::PRIMARY)
+      .value("CONDITIONAL", ttng::MBarrierPhaseType::CONDITIONAL)
+      .export_values();
+
+  py::enum_<ttng::MBarrierScope>(m, "MBARRIER_SCOPE")
+      .value("CTA", ttng::MBarrierScope::CTA)
+      .value("CLUSTER", ttng::MBarrierScope::CLUSTER);
 
   py::class_<GluonOpBuilder, TritonOpBuilder>(m, "GluonOpBuilder",
                                               py::dynamic_attr())
@@ -517,6 +533,10 @@ void init_gluon_ir(py::module_ &m) {
            [](GluonOpBuilder &self, Attribute layout,
               std::vector<int64_t> &shape) -> py::object {
              auto ctx = self.getContext();
+             if (ttg::isPaddedEncoding(layout))
+               throw py::value_error(
+                   "padded shared layouts have no linear layout "
+                   "representation");
              auto linearLayout = ttg::toLinearLayout(shape, layout);
 
              if (isa<ttg::DistributedEncodingTrait>(layout)) {
@@ -657,14 +677,18 @@ void init_gluon_ir(py::module_ &m) {
            })
       .def("get_nvmma_shared_layout",
            [](GluonOpBuilder &self, unsigned swizzleByteWidth,
-              unsigned elementBitwidth, bool transposed, bool fp4Padded,
+              unsigned elementBitwidth, bool transposed,
+              const std::string &padding,
               std::vector<std::vector<int32_t>> &cgaBases,
               unsigned rank) -> Attribute {
              auto ctx = self.getContext();
-             auto cgaLayout = buildCgaLayoutAttr(ctx, cgaBases, rank);
+             auto mode = ttg::symbolizeNVMmaPadding(padding);
+             if (!mode)
+               throw std::invalid_argument(
+                   "invalid NVIDIA shared memory padding");
              return self.getChecked<ttg::NVMMASharedEncodingAttr>(
-                 ctx, swizzleByteWidth, transposed, elementBitwidth, fp4Padded,
-                 cgaLayout);
+                 ctx, swizzleByteWidth, transposed, elementBitwidth, *mode,
+                 buildCgaLayoutAttr(ctx, cgaBases, rank));
            })
       .def("get_ppu_aiu_shared_layout",
            [](GluonOpBuilder &self, unsigned versionMajor,
@@ -815,6 +839,13 @@ void init_gluon_ir(py::module_ &m) {
           },
           py::arg("operand"), py::arg("numBins"), py::arg("mask").none(),
           py::arg("layout"))
+      .def(
+          "create_fpsan_probability_cast",
+          [](GluonOpBuilder &self, Value &src, Type &dstType) -> Value {
+            return self
+                .create<triton::instrument::ExperimentalFPSanProbabilityCastOp>(
+                    dstType, src);
+          })
       .def("create_experimental_fpsan_embed",
            [](GluonOpBuilder &self, Value &src, Type &dstType) -> Value {
              return self.create<triton::instrument::ExperimentalFPSanEmbedOp>(
@@ -860,12 +891,16 @@ void init_gluon_ir(py::module_ &m) {
           },
           py::arg("smem"), py::arg("pointer"), py::arg("mask"),
           py::arg("other"), py::arg("cachePolicy"), py::arg("isVolatile"))
-      .def("create_async_copy_local_to_global",
-           [](GluonOpBuilder &self, Value smem, Value pointer, Value mask,
-              Attribute cachePolicy) {
-             self.create<ttag::AsyncCopyLocalToGlobalOp>(
-                 smem, pointer, mask, cachePolicy, /*contiguity=*/1);
-           })
+      .def(
+          "create_async_copy_local_to_global",
+          [](GluonOpBuilder &self, Value smem, Value pointer, Value mask,
+             Attribute cachePolicy, std::optional<tt::MemSyncScope> scope) {
+            self.create<ttag::AsyncCopyLocalToGlobalOp>(
+                smem, pointer, mask, cachePolicy, /*contiguity=*/1,
+                getScopeAttr(self.getContext(), scope));
+          },
+          py::arg("smem"), py::arg("pointer"), py::arg("mask"),
+          py::arg("cachePolicy"), py::arg("scope").none() = py::none())
       .def("create_ppu_async_copy_mbarrier_arrive",
            [](GluonOpBuilder &self, Value mbarrier, bool incrementCount) {
              self.create<ttng::AsyncCopyMbarrierArriveOp>(mbarrier,
@@ -943,7 +978,8 @@ void init_gluon_ir(py::module_ &m) {
               Attribute sharedLayoutAttr, std::vector<int64_t> &shape,
               int bitwidth) -> int {
              auto regLayout = ttg::toLinearLayout(shape, regLayoutAttr);
-             auto smemLayout = ttg::toLinearLayout(shape, sharedLayoutAttr);
+             auto smemLayout =
+                 ttg::toLinearLayoutIgnoringPadding(shape, sharedLayoutAttr);
              auto mod = self.getBuilder()
                             .getInsertionBlock()
                             ->getParentOp()
@@ -952,18 +988,28 @@ void init_gluon_ir(py::module_ &m) {
              if (!arch.has_value())
                return ttg::bankConflictsMemDesc(regLayout, smemLayout,
                                                 bitwidth);
+
              tt::AMD::TargetInfo targetInfo(arch->str());
-             int numBanks = targetInfo.getSharedMemoryBanks();
-             auto vecBitwidth = std::max<int32_t>(
-                 32, smemLayout.getInDimSize(StringAttr::get(
-                         smemLayout.getInDimNames().begin()->getContext(),
-                         "vector")) *
-                         bitwidth);
+             auto padded =
+                 dyn_cast<ttg::PaddedSharedEncodingAttr>(sharedLayoutAttr);
+             auto maybeMaxVecElems =
+                 padded ? std::optional<int>(padded.getMinInterval())
+                        : std::nullopt;
+             auto cvt = regLayout.invertAndCompose(smemLayout);
+             auto [elemsPerVec, perm] = tt::largestVectorisation(
+                 mod.getContext(), cvt, bitwidth, maybeMaxVecElems);
+             constexpr int maxVecBitwidth = 128;
+             auto vecBitwidth =
+                 std::clamp(elemsPerVec * bitwidth, 32, maxVecBitwidth);
+             int numBanks = targetInfo.getSharedMemoryBanks(vecBitwidth);
              auto [dstTile, srcTile] =
                  targetInfo.getSharedLdStTiles(vecBitwidth);
-             (void)srcTile;
-             assert(srcTile.laneAddr.empty() &&
-                    "srcTile.laneAddr should be empty");
+             assert(srcTile.laneAddr.empty() && srcTile.laneMask.empty() &&
+                    "srcTile should be empty");
+
+             if (padded)
+               return bankConflictsMemDescPadded(regLayout, padded, bitwidth,
+                                                 numBanks, dstTile);
              return ttg::bankConflictsMemDesc(regLayout, smemLayout, bitwidth,
                                               numBanks, dstTile);
            })
@@ -1081,7 +1127,9 @@ void init_gluon_ir(py::module_ &m) {
       .def("create_ppu_mbarrier_wait",
            [](GluonOpBuilder &self, Value memDesc, Value phase, Value pred,
               std::vector<Value> &deps) {
-             self.create<ttng::WaitBarrierOp>(memDesc, phase, pred, deps);
+             self.create<ttng::WaitBarrierOp>(
+                 memDesc, phase, pred, ttng::MBarrierPhaseType::PRIMARY, deps,
+                 tt::MemSemanticAttr{}, ttng::MBarrierScopeAttr{});
            })
       .def("create_ppu_mbarrier_arrive",
            [](GluonOpBuilder &self, Value memDesc, uint32_t count, Value pred) {
@@ -1136,8 +1184,8 @@ void init_gluon_ir(py::module_ &m) {
           (py::arg("redOp").none() = py::none()), py::arg("useAbs") = false,
           py::arg("propagateNan") = tt::PropagateNan::NONE)
       .def("create_tmem_copy",
-           [](GluonOpBuilder &self, Value src, Value dst) {
-             self.create<ttng::TMEMCopyOp>(src, dst);
+           [](GluonOpBuilder &self, Value src, Value dst, Value pred) {
+             self.create<ttng::TMEMCopyOp>(src, dst, pred);
            })
       .def("create_tmem_subslice",
            [](GluonOpBuilder &self, Type resultTy, Value memDesc, int offset,
@@ -1165,24 +1213,47 @@ void init_gluon_ir(py::module_ &m) {
           },
           py::arg("memDesc"), py::arg("bytes"), py::arg("pred"),
           (py::arg("from_cta").none() = py::none()))
-      .def("create_mbarrier_wait",
-           [](GluonOpBuilder &self, Value memDesc, Value phase, Value pred,
-              std::vector<Value> &deps) {
-             self.create<ttng::WaitBarrierOp>(memDesc, phase, pred, deps);
+      .def(
+          "create_mbarrier_wait",
+          [](GluonOpBuilder &self, Value memDesc, Value phase, Value pred,
+             std::vector<Value> &deps, ttng::MBarrierPhaseType phaseType,
+             std::optional<tt::MemSemantic> sem,
+             std::optional<ttng::MBarrierScope> scope) {
+            self.create<ttng::WaitBarrierOp>(
+                memDesc, phase, pred, phaseType, deps,
+                getSemAttr(self.getContext(), sem),
+                getMBarrierScopeAttr(self.getContext(), scope));
+          },
+          py::arg("memDesc"), py::arg("phase"), py::arg("pred"),
+          py::arg("deps"),
+          py::arg("phase_type") = ttng::MBarrierPhaseType::PRIMARY,
+          py::arg("sem") = py::none(), py::arg("scope") = py::none())
+      .def("create_mbarrier_test_wait_report",
+           [](GluonOpBuilder &self, Value memDesc, Value phase,
+              Value pred) -> std::pair<Value, Value> {
+             auto op = self.create<ttng::BarrierTestWaitReportOp>(memDesc,
+                                                                  phase, pred);
+             return std::make_pair(op.getWaitComplete(),
+                                   op.getReportPredicate());
            })
       .def(
           "create_mbarrier_arrive",
           [](GluonOpBuilder &self, Value memDesc, uint32_t count, Value pred,
-             std::optional<int> fromCTA, uint32_t multicastCTA) {
+             std::optional<int> fromCTA, uint32_t multicastCTA,
+             std::optional<tt::MemSemantic> sem,
+             std::optional<ttng::MBarrierScope> scope) {
             IntegerAttr fromCTAAttr =
                 fromCTA ? self.getBuilder().getI32IntegerAttr(*fromCTA)
                         : IntegerAttr();
-            self.create<ttng::ArriveBarrierOp>(memDesc, count, pred,
-                                               fromCTAAttr, multicastCTA);
+            self.create<ttng::ArriveBarrierOp>(
+                memDesc, count, pred, fromCTAAttr, multicastCTA,
+                /*per_warp=*/false, getSemAttr(self.getContext(), sem),
+                getMBarrierScopeAttr(self.getContext(), scope));
           },
           py::arg("memDesc"), py::arg("count"), py::arg("pred"),
           (py::arg("from_cta").none() = py::none()),
-          py::arg("multicast_cta") = 0)
+          py::arg("multicast_cta") = 0, py::arg("sem") = py::none(),
+          py::arg("scope") = py::none())
       .def(
           "create_cluster_barrier",
           [](GluonOpBuilder &self,
@@ -1205,17 +1276,29 @@ void init_gluon_ir(py::module_ &m) {
            [](GluonOpBuilder &self, Value clcResult, int dim) -> Value {
              return self.create<ttng::CLCGetProgramIdOp>(clcResult, dim);
            })
-      .def("create_tcgen05_mma",
-           [](GluonOpBuilder &self, Value a, Value b, Value acc, Value useAcc,
-              Value pred, std::vector<Value> &mbarriers,
-              std::vector<Value> &mbarrier_preds, bool two_ctas,
-              bool multicast) {
-             Value accDep;
-             auto tokType = self.getBuilder().getType<ttg::AsyncTokenType>();
-             self.create<ttng::TCGen5MMAOp>(tokType, a, b, acc, accDep, useAcc,
-                                            pred, two_ctas, multicast,
-                                            mbarriers, mbarrier_preds);
-           })
+      .def(
+          "create_tcgen05_mma",
+          [](GluonOpBuilder &self, Value a, Value b, Value acc, Value useAcc,
+             Value pred, std::vector<Value> &mbarriers,
+             std::vector<Value> &mbarrier_preds, bool two_ctas, bool multicast,
+             std::optional<tt::ScaleDotElemType> aType,
+             std::optional<tt::ScaleDotElemType> bType) {
+            Value accDep;
+            auto tokType = self.getBuilder().getType<ttg::AsyncTokenType>();
+            auto mma = self.create<ttng::TCGen5MMAOp>(
+                tokType, a, b, acc, accDep, useAcc, pred, two_ctas, multicast,
+                mbarriers, mbarrier_preds,
+                /*isAsync=*/true, /*isUnsigned=*/false,
+                aType ? tt::ScaleDotElemTypeAttr::get(self.getContext(), *aType)
+                      : tt::ScaleDotElemTypeAttr{},
+                bType ? tt::ScaleDotElemTypeAttr::get(self.getContext(), *bType)
+                      : tt::ScaleDotElemTypeAttr{});
+            return mma->getResult(0);
+          },
+          py::arg("a"), py::arg("b"), py::arg("acc"), py::arg("useAcc"),
+          py::arg("pred"), py::arg("mbarriers"), py::arg("mbarrier_preds"),
+          py::arg("two_ctas"), py::arg("multicast"), py::arg("a_type").none(),
+          py::arg("b_type").none())
       .def("create_tcgen05_mma_scaled",
            [](GluonOpBuilder &self, Value a, Value b, Value acc, Value aScale,
               Value bScale, tt::ScaleDotElemType aType,
@@ -1224,33 +1307,59 @@ void init_gluon_ir(py::module_ &m) {
               bool two_ctas, bool multicast) {
              Value accDep;
              auto tokType = self.getBuilder().getType<ttg::AsyncTokenType>();
-             self.create<ttng::TCGen5MMAScaledOp>(
+             auto mma = self.create<ttng::TCGen5MMAScaledOp>(
                  tokType, a, b, acc, accDep, aScale, bScale, aType, bType,
                  useAcc, pred, mbarriers, mbarrier_preds, two_ctas,
-                 /*isAsync=*/false, multicast);
+                 /*isAsync=*/true, multicast);
+             return mma->getResult(0);
            })
       .def("create_tcgen05_commit",
            [](GluonOpBuilder &self, Value &barrier, Value &pred,
-              std::vector<Value> &descs) {
-             self.create<ttng::TCGen5CommitOp>(barrier, pred, descs);
+              std::vector<Value> &descs, bool earlyARelease) {
+             self.create<ttng::TCGen5CommitOp>(barrier, pred, descs,
+                                               earlyARelease);
+           })
+      .def("create_tcgen05_fence",
+           [](GluonOpBuilder &self, bool before) {
+             self.create<ttng::TCGen5FenceOp>(before);
            })
 
+      .def("create_prefetch_bulk",
+           [](GluonOpBuilder &self, Value ptr, Value numBytes, Value pred) {
+             self.create<ttng::PrefetchBulkOp>(ptr, numBytes, pred);
+           })
+      .def("create_async_bulk_copy_global_to_local",
+           [](GluonOpBuilder &self, Value dst, Value src, int32_t numBytes,
+              Value barrier, Value pred, bool multicast) {
+             multicast &=
+                 ttng::hasCGABroadcast(cast<ttg::MemDescType>(dst.getType()));
+             self.create<ttng::AsyncBulkCopyGlobalToLocalOp>(
+                 dst, src, numBytes, barrier, pred, multicast);
+           })
+      .def("create_async_bulk_copy_local_to_global",
+           [](GluonOpBuilder &self, Value dst, Value src, int32_t numBytes,
+              Value pred) {
+             self.create<ttng::AsyncBulkCopyLocalToGlobalOp>(dst, src, numBytes,
+                                                             pred);
+           })
       .def(
           "create_async_tma_copy_global_to_local",
           [](GluonOpBuilder &self, Value descPtr, std::vector<Value> &coord,
              Value barrier, Value result, Value pred, bool multicast,
-             std::optional<std::vector<Value>> offsets, Attribute cachePolicy) {
+             std::optional<std::vector<Value>> offsets, Attribute cachePolicy,
+             triton::ReportValidity reportValidity) {
             multicast &=
                 ttng::hasCGABroadcast(cast<ttg::MemDescType>(result.getType()));
             ValueRange offsetsRange =
                 offsets.has_value() ? ValueRange(*offsets) : ValueRange{};
             self.create<ttng::AsyncTMACopyGlobalToLocalOp>(
                 descPtr, coord, offsetsRange, barrier, result, pred, multicast,
-                cachePolicy, false);
+                cachePolicy, false, reportValidity);
           },
           py::arg("descPtr"), py::arg("coord"), py::arg("barrier"),
           py::arg("result"), py::arg("pred"), py::arg("multicast"),
-          py::arg("offsets").none(), py::arg("cachePolicy") = Attribute())
+          py::arg("offsets").none(), py::arg("cachePolicy") = Attribute(),
+          py::arg("report_validity") = triton::ReportValidity::NONE)
       .def(
           "create_async_tma_copy_local_to_global",
           [](GluonOpBuilder &self, Value descPtr, std::vector<Value> &coord,
@@ -1266,8 +1375,9 @@ void init_gluon_ir(py::module_ &m) {
              self.create<ttng::AsyncTMAReduceOp>(kind, descPtr, coord, src);
            })
       .def("create_async_tma_store_wait",
-           [](GluonOpBuilder &self, int pendings, bool readOnly) {
-             self.create<ttng::TMAStoreWaitOp>(pendings, readOnly);
+           [](GluonOpBuilder &self, int pendings, bool readOnly,
+              std::vector<Value> &deps) {
+             self.create<ttng::TMAStoreWaitOp>(pendings, readOnly, deps);
            })
       .def(
           "create_async_tma_gather",
@@ -1292,9 +1402,21 @@ void init_gluon_ir(py::module_ &m) {
           },
           py::arg("descPtr"), py::arg("xOffsets"), py::arg("yOffset"),
           py::arg("src"), py::arg("cachePolicy") = Attribute())
+      .def("create_fence_async_global",
+           [](GluonOpBuilder &self) -> OpState {
+             return self.create<ttng::FenceAsyncGlobalOp>();
+           })
       .def("create_fence_async_shared",
            [](GluonOpBuilder &self, bool bCluster) -> OpState {
              return self.create<ttng::FenceAsyncSharedOp>(bCluster);
+           })
+      .def("create_fence_sync_restrict",
+           [](GluonOpBuilder &self, const std::string &kind) {
+             auto parsed = ttng::symbolizeFenceSyncRestrictKind(kind);
+             if (!parsed)
+               throw std::invalid_argument(
+                   "invalid sync_restrict fence kind '" + kind + "'");
+             self.create<ttng::FenceSyncRestrictOp>(*parsed);
            })
 
       .def("create_broadcast",
@@ -1326,6 +1448,62 @@ void init_gluon_ir(py::module_ &m) {
              return self.create<ttg::WarpSpecializeOp>(resultTypes,
                                                        partitionNumWarps);
            })
+      .def(
+          "create_buffer_desc_load",
+          [](GluonOpBuilder &self, Type resultType, Value ptr, Value offsets,
+             Value mask, Value other, Attribute cachePolicy, Value soffset,
+             std::optional<tt::MemSyncScope> scope) -> Value {
+            auto scopeAttr =
+                scope ? tt::MemSyncScopeAttr::get(self.getContext(), *scope)
+                      : tt::MemSyncScopeAttr();
+            return self.create<ttag::BufferLoadOp>(
+                resultType, ptr, offsets, Value() /*stride*/, cachePolicy, mask,
+                other, /*contiguity=*/1, soffset, scopeAttr);
+          },
+          py::arg("resultType"), py::arg("ptr"), py::arg("offsets"),
+          py::arg("mask"), py::arg("other"), py::arg("cachePolicy"),
+          py::arg("soffset"), py::arg("scope").none())
+      .def(
+          "create_buffer_desc_store",
+          [](GluonOpBuilder &self, Value storedValue, Value ptr, Value offsets,
+             Value mask, Attribute cachePolicy, Value soffset,
+             std::optional<tt::MemSyncScope> scope) {
+            auto scopeAttr =
+                scope ? tt::MemSyncScopeAttr::get(self.getContext(), *scope)
+                      : tt::MemSyncScopeAttr();
+            self.create<ttag::BufferStoreOp>(
+                storedValue, ptr, offsets, Value() /*stride*/, cachePolicy,
+                mask, /*contiguity=*/1, soffset, scopeAttr);
+          },
+          py::arg("storedValue"), py::arg("ptr"), py::arg("offsets"),
+          py::arg("mask"), py::arg("cachePolicy"), py::arg("soffset"),
+          py::arg("scope").none())
+      .def("create_buffer_atomic_load",
+           [](GluonOpBuilder &self, Type resultType, Value ptr, Value offsets,
+              Value mask, Value soffset, tt::MemSemantic sem,
+              tt::MemSyncScope scope) -> Value {
+             return self.create<ttag::BufferAtomicLoadOp>(
+                 resultType, ptr, offsets, mask, soffset, sem, scope);
+           })
+      .def("create_buffer_atomic_store",
+           [](GluonOpBuilder &self, Value value, Value ptr, Value offsets,
+              Value mask, Value soffset, tt::MemSemantic sem,
+              tt::MemSyncScope scope) {
+             self.create<ttag::BufferAtomicStoreOp>(value, ptr, offsets, mask,
+                                                    soffset, sem, scope);
+           })
+      .def("create_make_buffer_desc",
+           [](GluonOpBuilder &self, Value base, Value numRecords) -> Value {
+             auto ptrType = cast<tt::PointerType>(base.getType());
+             auto descType = ttag::BufferDescType::get(
+                 self.getContext(), ptrType.getPointeeType());
+             return self.create<ttag::MakeBufferDescOp>(descType, base,
+                                                        numRecords);
+           })
+      .def("get_buffer_desc_type",
+           [](GluonOpBuilder &self, Type elementType) -> Type {
+             return ttag::BufferDescType::get(self.getContext(), elementType);
+           })
       .def("create_buffer_load",
            [](GluonOpBuilder &self, Type resultType, Value ptr, Value offsets,
               Value mask, Value other,
@@ -1333,22 +1511,17 @@ void init_gluon_ir(py::module_ &m) {
              return self.create<ttag::BufferLoadOp>(
                  resultType, ptr, offsets, Value() /*stride*/,
                  buildCachePolicy(self.getBuilder(), cacheModifier), mask,
-                 other);
+                 other, /*contiguity=*/1, /*soffset=*/Value(),
+                 /*scope=*/tt::MemSyncScopeAttr());
            })
       .def("create_buffer_store",
            [](GluonOpBuilder &self, Value storedValue, Value ptr, Value offsets,
               Value mask, tt::CacheModifier cacheModifier) {
              self.create<ttag::BufferStoreOp>(
                  storedValue, ptr, offsets, Value() /*stride*/,
-                 buildCachePolicy(self.getBuilder(), cacheModifier), mask);
-           })
-      .def("create_buffer_atomic_rmw",
-           [](GluonOpBuilder &self, tt::RMWOp op, Value ptr, Value offsets,
-              Value value, tt::MemSemantic sem, tt::MemSyncScope scope,
-              Value mask) -> Value {
-             return self.create<ttag::BufferAtomicRMWOp>(
-                 value.getType(), op, ptr, offsets, value, Value() /*stride*/,
-                 sem, scope, mask);
+                 buildCachePolicy(self.getBuilder(), cacheModifier), mask,
+                 /*contiguity=*/1, /*soffset=*/Value(),
+                 /*scope=*/tt::MemSyncScopeAttr());
            })
       .def("create_buffer_load_to_local",
            [](GluonOpBuilder &self, Value dest, Value ptr, Value offsets,
@@ -1356,7 +1529,52 @@ void init_gluon_ir(py::module_ &m) {
               tt::CacheModifier cacheModifier) {
              self.create<ttag::BufferLoadToLocalOp>(
                  dest, ptr, offsets, mask, other, stride,
-                 buildCachePolicy(self.getBuilder(), cacheModifier));
+                 buildCachePolicy(self.getBuilder(), cacheModifier),
+                 /*contiguity=*/1, /*soffset=*/Value(),
+                 /*scope=*/tt::MemSyncScopeAttr());
+           })
+      .def("create_buffer_atomic_rmw",
+           [](GluonOpBuilder &self, tt::RMWOp op, Value ptr, Value offsets,
+              Value value, tt::MemSemantic sem, tt::MemSyncScope scope,
+              Value mask, Value soffset) -> Value {
+             return self.create<ttag::BufferAtomicRMWOp>(
+                 value.getType(), op, ptr, offsets, value, Value() /*stride*/,
+                 sem, scope, mask, soffset);
+           })
+      .def("create_buffer_atomic_cas",
+           [](GluonOpBuilder &self, Value ptr, Value offsets, Value cmp,
+              Value val, tt::MemSemantic sem, tt::MemSyncScope scope,
+              Value soffset) -> Value {
+             return self.create<ttag::BufferAtomicCASOp>(
+                 val.getType(), ptr, offsets, cmp, val, Value() /*stride*/, sem,
+                 scope, soffset);
+           })
+      .def(
+          "create_buffer_desc_load_to_local",
+          [](GluonOpBuilder &self, Value dest, Value ptr, Value offsets,
+             Value mask, Value other, Value stride, Attribute cachePolicy,
+             Value soffset, std::optional<tt::MemSyncScope> scope) {
+            auto scopeAttr =
+                scope ? tt::MemSyncScopeAttr::get(self.getContext(), *scope)
+                      : tt::MemSyncScopeAttr();
+            self.create<ttag::BufferLoadToLocalOp>(
+                dest, ptr, offsets, mask, other, stride, cachePolicy,
+                /*contiguity=*/1, soffset, scopeAttr);
+          },
+          py::arg("dest"), py::arg("ptr"), py::arg("offsets"), py::arg("mask"),
+          py::arg("other"), py::arg("stride"), py::arg("cachePolicy"),
+          py::arg("soffset"), py::arg("scope").none())
+      .def("get_amd_cache_policy_gfx9",
+           [](GluonOpBuilder &self, bool nontemporal) -> Attribute {
+             return ttag::CachePolicyGfx9Attr::get(self.getContext(),
+                                                   nontemporal);
+           })
+      .def("get_amd_cache_policy_gfx12",
+           [](GluonOpBuilder &self, const std::string &temporal) -> Attribute {
+             auto hint = ttag::symbolizeTemporalHintGfx12(temporal);
+             if (!hint)
+               throw std::invalid_argument("unknown temporal hint " + temporal);
+             return ttag::CachePolicyGfx12Attr::get(self.getContext(), *hint);
            })
       .def("create_local_load_packed_transposed",
            [](GluonOpBuilder &self, Type resultType, Value memDesc) -> Value {
@@ -1393,47 +1611,61 @@ void init_gluon_ir(py::module_ &m) {
              return self.create<ttag::ExtractSliceOp>(resultType, source,
                                                       offsetsAttr);
            })
-      .def("create_make_tensor_descriptor",
-           [](TritonOpBuilder &self, Type resultTy, Value &base,
-              std::vector<Value> &shape, std::vector<Value> &strides,
-              tt::PaddingOption paddingOption) -> Value {
-             return self.create<tt::MakeTensorDescOp>(resultTy, base, shape,
-                                                      strides, paddingOption);
-           })
       .def(
           "create_async_tdm_copy_global_to_local",
           [](GluonOpBuilder &self, Value descPtr, Value result, Value barrier,
              tt::CacheModifier cacheModifier,
-             std::optional<uint32_t> warpUsedHint) {
+             std::optional<uint32_t> warpUsedHint,
+             std::optional<Attribute> cachePolicy,
+             std::optional<tt::MemSyncScope> scope) {
             IntegerAttr hintAttr;
             if (warpUsedHint.has_value())
               hintAttr = self.getBuilder().getI32IntegerAttr(
                   static_cast<int32_t>(*warpUsedHint));
             self.create<ttag::AsyncTDMCopyGlobalToLocalOp>(
-                descPtr, result, barrier, cacheModifier, hintAttr);
+                descPtr, result, barrier, cacheModifier, hintAttr,
+                getGfx12CachePolicy(cachePolicy),
+                getScopeAttr(self.getContext(), scope));
           },
           py::arg("descPtr"), py::arg("result"), py::arg("barrier"),
           py::arg("cacheModifier"),
-          (py::arg("warpUsedHint").none() = py::none()))
+          (py::arg("warpUsedHint").none() = py::none()),
+          (py::arg("cachePolicy").none() = py::none()),
+          (py::arg("scope").none() = py::none()))
       .def(
           "create_async_tdm_fused_copy_global_to_local",
           [](GluonOpBuilder &self, std::vector<Value> &descs,
              std::vector<Value> &dests, std::vector<int32_t> &warpUsedHints,
-             tt::CacheModifier cacheModifier) {
+             tt::CacheModifier cacheModifier,
+             std::optional<Attribute> cachePolicy,
+             std::optional<tt::MemSyncScope> scope) {
             auto tokType = self.getBuilder().getType<ttg::AsyncTokenType>();
             auto hintAttr =
                 self.getBuilder().getDenseI32ArrayAttr(warpUsedHints);
             self.create<ttag::AsyncTDMFusedCopyGlobalToLocalOp>(
-                tokType, descs, dests, hintAttr, cacheModifier);
+                tokType, descs, dests, hintAttr, cacheModifier,
+                getGfx12CachePolicy(cachePolicy),
+                getScopeAttr(self.getContext(), scope));
           },
           py::arg("descs"), py::arg("dests"), py::arg("warpUsedHints"),
-          py::arg("cacheModifier") = tt::CacheModifier::NONE)
-      .def("create_async_tdm_copy_local_to_global",
-           [](GluonOpBuilder &self, Value descPtr, Value src, Value barrier,
-              tt::CacheModifier cacheModifier) {
-             self.create<ttag::AsyncTDMCopyLocalToGlobalOp>(
-                 descPtr, src, barrier, cacheModifier);
-           })
+          py::arg("cacheModifier") = tt::CacheModifier::NONE,
+          (py::arg("cachePolicy").none() = py::none()),
+          (py::arg("scope").none() = py::none()))
+      .def(
+          "create_async_tdm_copy_local_to_global",
+          [](GluonOpBuilder &self, Value descPtr, Value src, Value barrier,
+             tt::CacheModifier cacheModifier,
+             std::optional<Attribute> cachePolicy,
+             std::optional<tt::MemSyncScope> scope) {
+            self.create<ttag::AsyncTDMCopyLocalToGlobalOp>(
+                descPtr, src, barrier, cacheModifier,
+                getGfx12CachePolicy(cachePolicy),
+                getScopeAttr(self.getContext(), scope));
+          },
+          py::arg("descPtr"), py::arg("src"), py::arg("barrier"),
+          py::arg("cacheModifier"),
+          (py::arg("cachePolicy").none() = py::none()),
+          (py::arg("scope").none() = py::none()))
       .def("create_update_tensor_descriptor",
            [](GluonOpBuilder &self, Value descPtr,
               std::vector<Value> &addOffsets, std::vector<Value> &setBounds,
@@ -1446,18 +1678,32 @@ void init_gluon_ir(py::module_ &m) {
                                             self.getBuilder().getUnitAttr());
              return res;
            })
-      .def("create_async_tdm_scatter",
-           [](GluonOpBuilder &self, Value descPtr, Value dstRowIndices,
-              Value src, Value barrier) {
-             self.create<ttag::AsyncTDMScatterOp>(descPtr, dstRowIndices, src,
-                                                  barrier);
-           })
-      .def("create_async_tdm_gather",
-           [](GluonOpBuilder &self, Value descPtr, Value srcRowIndices,
-              Value dst, Value barrier) {
-             self.create<ttag::AsyncTDMGatherOp>(descPtr, srcRowIndices, dst,
-                                                 barrier);
-           })
+      .def(
+          "create_async_tdm_scatter",
+          [](GluonOpBuilder &self, Value descPtr, Value dstRowIndices,
+             Value src, Value barrier, std::optional<Attribute> cachePolicy,
+             std::optional<tt::MemSyncScope> scope) {
+            self.create<ttag::AsyncTDMScatterOp>(
+                descPtr, dstRowIndices, src, barrier,
+                getGfx12CachePolicy(cachePolicy),
+                getScopeAttr(self.getContext(), scope));
+          },
+          py::arg("descPtr"), py::arg("dstRowIndices"), py::arg("src"),
+          py::arg("barrier"), (py::arg("cachePolicy").none() = py::none()),
+          (py::arg("scope").none() = py::none()))
+      .def(
+          "create_async_tdm_gather",
+          [](GluonOpBuilder &self, Value descPtr, Value srcRowIndices,
+             Value dst, Value barrier, std::optional<Attribute> cachePolicy,
+             std::optional<tt::MemSyncScope> scope) {
+            self.create<ttag::AsyncTDMGatherOp>(
+                descPtr, srcRowIndices, dst, barrier,
+                getGfx12CachePolicy(cachePolicy),
+                getScopeAttr(self.getContext(), scope));
+          },
+          py::arg("descPtr"), py::arg("srcRowIndices"), py::arg("dst"),
+          py::arg("barrier"), (py::arg("cachePolicy").none() = py::none()),
+          (py::arg("scope").none() = py::none()))
       .def("create_tdm_prefetch",
            [](GluonOpBuilder &self, Value descPtr, std::vector<Value> &indices,
               Value pred, bool speculative, bool returnOffsets) -> Value {
@@ -1497,24 +1743,17 @@ void init_gluon_ir(py::module_ &m) {
            })
       .def("create_amd_sched_barrier",
            [](GluonOpBuilder &self, uint32_t mask) {
-             auto schedMask = ROCDL::symbolizeSchedGroupMask(mask);
-             if (!schedMask)
+             if (failed(ttag::createSchedBarrier(self.getBuilder(),
+                                                 self.getLastLoc(), mask)))
                throw std::invalid_argument("invalid scheduling barrier mask " +
                                            std::to_string(mask));
-             self.create<ROCDL::SchedBarrier>(*schedMask);
            })
       .def("create_warp_pipeline_border",
-           [](GluonOpBuilder &self, const std::string &marker, int priority) {
-             auto border =
-                 self.create<ROCDL::SchedBarrier>(ROCDL::SchedGroupMask::none);
-             auto ctx = self.getContext();
-             border->setAttr("triton.warp_pipeline.border",
-                             StringAttr::get(ctx, marker));
-             if (priority > -1) {
-               auto i32Ty = IntegerType::get(ctx, 32);
-               border->setAttr("triton.warp_pipeline.priority",
-                               IntegerAttr::get(i32Ty, priority));
-             }
+           [](GluonOpBuilder &self, const std::string &marker, int priority,
+              const std::string &scheduleHint, int delay) {
+             ttag::createWarpPipelineBorder(self.getBuilder(),
+                                            self.getLastLoc(), marker, priority,
+                                            scheduleHint, delay);
            });
 
   m.def("compute_tmem_reg_layout",
@@ -1711,7 +1950,7 @@ void init_gluon_ir(py::module_ &m) {
             throw py::value_error("AutoLayout cannot be visualized");
           if (isa<gluon::CoalescedEncodingAttr>(attr))
             throw py::value_error("CoalescedLayout cannot be visualized");
-          if (isa<ttg::PaddedSharedEncodingAttr>(attr))
+          if (ttg::isPaddedEncoding(attr))
             throw py::value_error("PaddedSharedLayout cannot be visualized: "
                                   "toLinearLayout not implemented");
 

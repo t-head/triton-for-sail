@@ -1,4 +1,6 @@
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Support/LLVM.h"
+#include "triton/Conversion/MLIRTypes.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Attributes.h"
@@ -482,38 +484,17 @@ struct MemDescSubsliceOpConversion
                                       : b.add(oldOffVal, b.i32_val(opOff)));
     }
 
-    // For PartitionedSharedEncoding we need to pick the right base at load
-    // time. Let
-    //   o     = this op's static subslice offsets (one per dim),
-    //   c     = a logical base indices to the current subslice op,
-    //   L     = the shared LL (inputs: offset, partition, block;
-    //                          outputs: dim0, dim1, ...).
-    //
-    //   (1) c_src = c + o
-    //   (2) verifier makes o's bits disjoint from c's bits per dim, so:
-    //         c + o = c ^ o                                   (bit-disjoint)
-    //   (3) L^-1 is linear, so projecting (2) onto the partition component:
-    //         partition(L^-1(c_src)) = partition(L^-1(c)) ^ S
-    //       where  S = partition(L^-1(o))
-    //   (4) the existing lowering already computes i = partition(L^-1(c))
-    //       and indexes bases[i]; from (3) the correct base is:
-    //         bases[i ^ S]
-    //   (5) precompute that rotation once here
-    //         newBases[i] = oldBases[i ^ S]
-    //
-    // The offset component of (3) is already XORed in by getShmemOffset at
-    // load time; only the partition component needs this fix.
-    if (newBases.size() > 1) {
-      LinearLayout ll = triton::gpu::toLinearLayoutIgnoringPadding(srcTy);
-      auto kPartition = StringAttr::get(ctx, "partition");
-      assert(ll.hasInDim(kPartition) &&
-             "multiple bases require a partition input dim");
-      auto dimNames = standardOutDimNames(ctx, layoutOffsets.size());
-      SmallVector<std::pair<StringAttr, int32_t>> namedOffsets;
-      for (auto [dim, off] : llvm::zip(dimNames, layoutOffsets))
-        namedOffsets.push_back({dim, off});
-      auto partitionLayout = ll.invert().sublayout(dimNames, {kPartition});
-      int32_t partitionShift = partitionLayout.apply(namedOffsets)[0].second;
+    // Partition pieces repeat independently within each CTA, with partitions
+    // varying faster than groups. The logical piece selected by the static
+    // offset therefore determines the physical base rotation directly.
+    if (auto part = dyn_cast<PartitionedSharedEncodingAttr>(encoding)) {
+      auto allocShape = dropPipeliningDim(srcTy.getAllocShape(), encoding);
+      auto shapePerCTA = getShapePerCTA(part, allocShape);
+      unsigned dim = part.getPartitionDim();
+      int64_t pieceSize = shapePerCTA[dim] / part.getNumLogicalPieces();
+      unsigned partitionShift =
+          (layoutOffsets[dim] / pieceSize) % part.getNumPartitions();
+
       SmallVector<Value> rotated(newBases.size());
       for (size_t i = 0; i < newBases.size(); ++i)
         rotated[i] = newBases[i ^ partitionShift];
@@ -539,17 +520,20 @@ struct MemDescReinterpretOpConversion
     Type srcElemTy = getTypeConverter()->convertType(srcTy.getElementType());
     Type dstElemTy = getTypeConverter()->convertType(dstTy.getElementType());
 
-    // PartitionedSharedEncoding is not yet supported for memdesc_reinterpret
-    if (isa<PartitionedSharedEncodingAttr>(srcTy.getEncoding())) {
-      return b.notifyMatchFailure(
-          op,
-          "PartitionedSharedEncoding not yet supported in memdesc_reinterpret");
-    }
-
     auto smemObj =
         getSharedMemoryObjectFromStruct(loc, adaptor.getSrc(), srcElemTy, b);
-    Value newBase = smemObj.getShmemAffineBase(loc, b, srcTy);
-    SharedMemoryObject newObj(newBase, dstElemTy, dstTy.getRank(), loc, b);
+    Attribute srcEnc = srcTy.getEncoding();
+    SmallVector<Value> newBases;
+    if (isa<PartitionedSharedEncodingAttr>(srcEnc)) {
+      assert(dropPipeliningDim(srcTy.getShape(), srcEnc) ==
+                 dropPipeliningDim(srcTy.getAllocShape(), srcEnc) &&
+             "partitioned memdesc_reinterpret does not support layout "
+             "subviews");
+      newBases = llvm::to_vector(smemObj.getBases());
+    } else {
+      newBases = {smemObj.getShmemAffineBase(loc, b, srcTy)};
+    }
+    SharedMemoryObject newObj(newBases, dstElemTy, dstTy.getRank(), loc, b);
     b.replaceOp(op, getStructFromSharedMemoryObject(loc, newObj, b));
     return success();
   }

@@ -200,8 +200,8 @@ public:
     WalkResult result = op->walk([&](Operation *nested) {
       // Immutable allocations hide their effects until allocation analysis.
       if (isa<LoopLikeOpInterface, triton::gpu::LocalAllocOp,
-              triton::gpu::LocalDeallocOp, triton::gpu::BarrierOp>(nested) ||
-          nested->hasTrait<OpTrait::MemWaitOpTrait>() ||
+              triton::gpu::LocalDeallocOp, triton::gpu::BarrierOp,
+              triton::gpu::MemWaitOpInterface>(nested) ||
           nested->hasTrait<OpTrait::AsyncRegions>())
         return WalkResult::interrupt();
       auto effects = getEffectsRecursively(nested);

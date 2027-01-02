@@ -26,6 +26,8 @@
 #include "TritonPPUGPUToLLVM/TIXAsmFormat.h"
 #include "Utility.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/NVVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Support/LLVM.h"
 #include "triton/Conversion/TritonGPUToLLVM/ElementwiseOpToLLVMBase.h"
 #include "triton/Conversion/TritonGPUToLLVM/PatternTritonGPUOpToLLVM.h"
@@ -539,6 +541,41 @@ private:
   int computeCapability;
 };
 
+struct FmaOpConversion
+    : ElementwiseOpConversionBase<math::FmaOp, FmaOpConversion> {
+  using Base = ElementwiseOpConversionBase<math::FmaOp, FmaOpConversion>;
+  using Base::Base;
+  using Adaptor = typename Base::OpAdaptor;
+
+  SmallVector<Value> createDestOps(math::FmaOp op, OpAdaptor adaptor,
+                                   ConversionPatternRewriter &rewriter,
+                                   Type elemTy, MultipleOperandsRange operands,
+                                   Location loc) const {
+    std::optional<arith::RoundingMode> rounding = op.getRoundingmode();
+    if (!rounding.has_value() ||
+        rounding.value() == arith::RoundingMode::to_nearest_even) {
+      return {LLVM::FMAOp::create(rewriter, loc, elemTy, operands[0][0],
+                                  operands[0][1], operands[0][2])};
+    }
+    NVVM::FPRoundingMode nvvmRounding;
+    switch (rounding.value()) {
+    case arith::RoundingMode::toward_zero:
+      nvvmRounding = NVVM::FPRoundingMode::RZ;
+      break;
+    case arith::RoundingMode::downward:
+      nvvmRounding = NVVM::FPRoundingMode::RM;
+      break;
+    case arith::RoundingMode::upward:
+      nvvmRounding = NVVM::FPRoundingMode::RP;
+      break;
+    default:
+      return {};
+    }
+    return {NVVM::FmaOp::create(rewriter, loc, elemTy, operands[0][0],
+                                operands[0][1], operands[0][2], nvvmRounding)};
+  }
+};
+
 struct FDivOpConversion
     : ElementwiseOpConversionBase<arith::DivFOp, FDivOpConversion> {
   using Base = ElementwiseOpConversionBase<arith::DivFOp, FDivOpConversion>;
@@ -725,8 +762,12 @@ struct ClampFOpConversion
       : ElementwiseOpConversionBase(typeConverter, axisAnalysisPass, benefit),
         computeCapability(computeCapability) {}
 
-  bool isClipPattern(ClampFOp op) const {
-    bool xorsignAbsAvailable = (computeCapability >= 90);
+  bool isClipPattern(ClampFOp op, Type elemTy) const {
+    if (computeCapability < 90 ||
+        !(elemTy.isF32() || elemTy.isF16() || elemTy.isBF16())) {
+      return false;
+    }
+    bool xorsignAbsAvailable = true;
     // Pattern matching the sequence of clamp(x, -limit, limit) to generate
     // more efficient TIX code. NOTE: This pattern matching is not general
     // enough, but it is sufficient. We detect only two cases here:
@@ -804,7 +845,7 @@ struct ClampFOpConversion
                                    ConversionPatternRewriter &rewriter,
                                    Type elemTy, MultipleOperandsRange operands,
                                    Location loc) const {
-    if (isClipPattern(op)) {
+    if (isClipPattern(op, elemTy)) {
       return emitOptimization(op, rewriter, elemTy, operands, loc);
     }
     return {};
@@ -845,6 +886,61 @@ struct OpToExternCallConversion
 private:
   StringRef funcName;
 };
+
+struct PPUExternElementwiseOpConversion
+    : public ElementwiseOpConversionBase<ExternElementwiseOp,
+                                         PPUExternElementwiseOpConversion> {
+  using Base = ElementwiseOpConversionBase<ExternElementwiseOp,
+                                           PPUExternElementwiseOpConversion>;
+  using Base::Base;
+  using Adaptor = typename Base::OpAdaptor;
+
+  SmallVector<Value> createDestOps(ExternElementwiseOp op, OpAdaptor adaptor,
+                                   ConversionPatternRewriter &rewriter,
+                                   Type elemTy, MultipleOperandsRange operands,
+                                   Location loc) const {
+    StringRef funcName = op.getSymbol();
+    if (!elemTy.isF32())
+      return {};
+
+    if (operands[0].size() == 1 && operands[0][0].getType().isF32() &&
+        (funcName == "llvm.nvvm.f2tf32.rn" ||
+         funcName == "llvm.nvvm.f2tf32.rna")) {
+      TIXBuilder builder;
+      auto &cvtOp = *builder.create(funcName == "llvm.nvvm.f2tf32.rn"
+                                        ? "cvt.rn.tf32.f32"
+                                        : "cvt.rna.tf32.f32");
+      auto res = builder.newOperand("=r");
+      auto src = builder.newOperand(operands[0][0], "r");
+      cvtOp(res, src);
+      return {builder.launch(rewriter, loc, elemTy, false)};
+    }
+
+    if (operands[0].size() == 2 && operands[0][0].getType().isF32() &&
+        operands[0][1].getType().isF32()) {
+      StringRef instr;
+      if (funcName == "llvm.nvvm.fmin.nan.xorsign.abs.f")
+        instr = "min.NaN.xorsign.abs.f32";
+      else if (funcName == "llvm.nvvm.fmin.xorsign.abs.f")
+        instr = "min.xorsign.abs.f32";
+      else if (funcName == "llvm.nvvm.fmax.nan.xorsign.abs.f")
+        instr = "max.NaN.xorsign.abs.f32";
+      else if (funcName == "llvm.nvvm.fmax.xorsign.abs.f")
+        instr = "max.xorsign.abs.f32";
+      if (!instr.empty()) {
+        TIXBuilder builder;
+        auto &mmOp = *builder.create(instr.str());
+        auto res = builder.newOperand("=r");
+        auto lhs = builder.newOperand(operands[0][0], "r");
+        auto rhs = builder.newOperand(operands[0][1], "r");
+        mmOp(res, lhs, rhs);
+        return {builder.launch(rewriter, loc, elemTy, false)};
+      }
+    }
+
+    return {};
+  }
+};
 } // namespace
 } // namespace gpu
 
@@ -858,6 +954,9 @@ void mlir::triton::ppu::populateElementwiseOpToLLVMPatterns(
 
   mlir::triton::populateElementwiseOpToLLVMPatterns(typeConverter, patterns,
                                                     axisInfoAnalysis, benefit);
+  patterns.add<PPUExternElementwiseOpConversion>(
+      typeConverter, axisInfoAnalysis,
+      PatternBenefit(benefit.getBenefit() + 1));
 
 #define POPULATE_OP(SRC_OP, DST_OP)                                            \
   patterns.add<ElementwiseOpConversion<SRC_OP, DST_OP>>(                       \
@@ -869,6 +968,9 @@ void mlir::triton::ppu::populateElementwiseOpToLLVMPatterns(
 
   POPULATE_OP(arith::ExtFOp, LLVM::FPExtOp);
   POPULATE_OP(arith::TruncFOp, LLVM::FPTruncOp);
+  POPULATE_OP(arith::UIToFPOp, LLVM::UIToFPOp);
+  POPULATE_OP(math::SqrtOp, math::SqrtOp);
+  POPULATE_OP(math::RsqrtOp, math::RsqrtOp);
 
 #undef POPULATE_OP
 
@@ -879,6 +981,8 @@ void mlir::triton::ppu::populateElementwiseOpToLLVMPatterns(
   patterns.add<ApproxDivFOpConversion>(typeConverter, axisInfoAnalysis,
                                        benefit);
   patterns.add<FDivOpConversion>(typeConverter, axisInfoAnalysis, benefit);
+  patterns.add<FmaOpConversion>(typeConverter, axisInfoAnalysis,
+                                benefit.getBenefit() + 1);
   patterns.add<FPToSIOpConversion>(typeConverter, axisInfoAnalysis, benefit);
   patterns.add<SIToFPOpConversion>(typeConverter, axisInfoAnalysis,
                                    computeCapability, benefit);

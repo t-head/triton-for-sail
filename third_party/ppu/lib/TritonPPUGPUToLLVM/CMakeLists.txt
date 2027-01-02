@@ -24,6 +24,7 @@ add_triton_library(TritonPPUGPUToLLVM
     Fp4ToFpOpToLLVM.cpp
     TargetInfo.cpp
     Allocation.cpp
+    PPUMembar.cpp
     ConvertLibdeviceFuncToPPU.cpp
 
     DEPENDS

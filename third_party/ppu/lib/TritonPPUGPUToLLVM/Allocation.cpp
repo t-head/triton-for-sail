@@ -82,7 +82,8 @@ static unsigned getNumScratchElemsSwizzledCvt(RankedTensorType srcTy,
   auto [smem, _] = triton::gpu::optimalSwizzling(srcLayout, dstLayout, srcTiles,
                                                  dstTiles, bitwidth);
   auto reps = smem.getInDimSize(StringAttr::get(ctx, "reps"));
-  auto nBlocks = product(triton::gpu::getCTASplitNum(srcTy.getEncoding()));
+  auto nBlocks = product(
+      triton::gpu::getCTASplitNum(srcTy.getEncoding(), srcTy.getShape()));
   return smem.getTotalOutDimSize() / (reps * nBlocks);
 }
 
