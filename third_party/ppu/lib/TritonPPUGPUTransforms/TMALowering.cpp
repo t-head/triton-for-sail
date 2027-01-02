@@ -29,6 +29,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "ppu/include/Dialect/TritonPPUGPU/IR/Dialect.h"
 #include "ppu/include/Dialect/TritonPPUGPU/Transforms/TMAUtilities.h"
+#include "triton/Analysis/AxisInfo.h"
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "triton/Dialect/Triton/IR/Utility.h"
 #include "triton/Dialect/TritonGPU/IR/Attributes.h"
@@ -254,6 +255,17 @@ static void directLoadDotScaledScales(ModuleOp m) {
         regBases[1] != std::vector<int32_t>{0, 2})
       return;
     candidates.push_back(cvt);
+  });
+
+  if (candidates.empty())
+    return;
+  // Adjacent registers need not address adjacent bytes (e.g. strided
+  // scales). Check the original pointers before rewriting any loads.
+  ModuleAxisInfoAnalysis axisInfo(m);
+  llvm::erase_if(candidates, [&](gpu::ConvertLayoutOp cvt) {
+    auto load = cvt.getSrc().getDefiningOp<triton::LoadOp>();
+    auto *info = axisInfo.getAxisInfo(load.getPtr());
+    return !info || info->getRank() != 2 || info->getContiguity(1) < 4;
   });
 
   for (gpu::ConvertLayoutOp cvt : candidates) {

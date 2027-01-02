@@ -17,6 +17,22 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   tt.func @direct_load_contiguous_scale(
       %a: !ttg.memdesc<128x128xf8E4M3FN, #shared, #smem>,
       %b: !ttg.memdesc<128x128xf8E4M3FN, #shared, #smem>,
+      %sa_ptr: tensor<128x4x!tt.ptr<i8>, #blocked> {tt.contiguity = dense<[1, 4]> : tensor<2xi32>},
+      %sb: tensor<128x4xi8, #linear_contig>,
+      %acc: tensor<128x128xf32, #mma>) -> tensor<128x128xf32, #mma> {
+    %sa_blk = tt.load %sa_ptr : tensor<128x4x!tt.ptr<i8>, #blocked>
+    %sa_lin = ttg.convert_layout %sa_blk : tensor<128x4xi8, #blocked> -> tensor<128x4xi8, #linear_contig>
+    %d = ttpg.warp_group_dot_scaled %a scale %sa_lin, %b scale %sb, %acc, lhs = e4m3 rhs = e4m3 : !ttg.memdesc<128x128xf8E4M3FN, #shared, #smem> * !ttg.memdesc<128x128xf8E4M3FN, #shared, #smem> -> tensor<128x128xf32, #mma>, tensor<128x4xi8, #linear_contig>, tensor<128x4xi8, #linear_contig>
+    tt.return %d : tensor<128x128xf32, #mma>
+  }
+
+  // A contiguous register layout alone cannot prove pointer contiguity.
+  // CHECK-LABEL: tt.func @skip_unproven_pointer_contiguity
+  // CHECK: %[[RAW:.*]] = tt.load %arg2 : tensor<128x4x!tt.ptr<i8>, #blocked>
+  // CHECK: ttg.convert_layout %[[RAW]] : tensor<128x4xi8, #blocked> -> tensor<128x4xi8, #linear>
+  tt.func @skip_unproven_pointer_contiguity(
+      %a: !ttg.memdesc<128x128xf8E4M3FN, #shared, #smem>,
+      %b: !ttg.memdesc<128x128xf8E4M3FN, #shared, #smem>,
       %sa_ptr: tensor<128x4x!tt.ptr<i8>, #blocked>,
       %sb: tensor<128x4xi8, #linear_contig>,
       %acc: tensor<128x128xf32, #mma>) -> tensor<128x128xf32, #mma> {
@@ -33,7 +49,7 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 4 : i32, ttg.targ
   tt.func @skip_noncontiguous_scale_load(
       %a: !ttg.memdesc<128x128xf8E4M3FN, #shared, #smem>,
       %b: !ttg.memdesc<128x128xf8E4M3FN, #shared, #smem>,
-      %sa_ptr: tensor<128x4x!tt.ptr<i8>, #blocked>,
+      %sa_ptr: tensor<128x4x!tt.ptr<i8>, #blocked> {tt.contiguity = dense<[1, 4]> : tensor<2xi32>},
       %sb: tensor<128x4xi8, #linear_noncontig>,
       %acc: tensor<128x128xf32, #mma>) -> tensor<128x128xf32, #mma> {
     %sa_blk = tt.load %sa_ptr : tensor<128x4x!tt.ptr<i8>, #blocked>
