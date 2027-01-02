@@ -632,27 +632,85 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
       //    byteid = 3 threadid = 0 for 2nd wgmma
       // The above repeats once per 128-byte unit of K.
       if (isWgmma133) {
+        // For MXFP4 WGMMA-133 (e2m1 x e2m1, scaleVecMode == 2), all 8 E8M0
+        // scale bytes per 128B K-unit fit in 2 packed 32-bit words (w0, w1)
+        // shared across all 3 chunks:
+        //   chunk 0 (k96, byteId=0) reads bytes 0..2 from {w0, w1}
+        //   chunk 1 (k96, byteId=6) reads bytes 3..5 from {w0, w1}
+        //   chunk 2 (k64, byteId=2) reads bytes 6..7 from {w1}
+        // Pre-packing once per 128B unit lets LLVM fold 4-byte packs into
+        // 32-bit loads and cuts MXFP4 scale VGPRs by 2.5x.
+        const bool isFp4A = eltTypeA == triton::ppugpu::WGMMAEltType::e2m1;
+        const bool isFp4B = eltTypeB == triton::ppugpu::WGMMAEltType::e2m1;
+        constexpr unsigned wordsPerUnit = 2;
+        const unsigned totalWordsPerRow = chunks133.numUnits * wordsPerUnit;
+        const bool isMxfp4SharedWords =
+            isFp4A && isFp4B && scaleVecMode == 2 &&
+            chunks133.scaleK.size() == chunks133.numUnits * 3 &&
+            totalWordsPerRow * 4 <= scaleSizeK;
+        SmallVector<Value> packedMxfp4A;
+        SmallVector<SmallVector<Value>> packedMxfp4B;
+        const int bRows = numBScaleRegs / 2;
+        if (isMxfp4SharedWords) {
+          auto pack4Bytes = [&](ArrayRef<Value> src,
+                                unsigned baseIdx) -> Value {
+            Value w = tb.zext(rewriter.getI32Type(), src[baseIdx]);
+            for (unsigned b = 1; b < 4; ++b) {
+              Value byteVal =
+                  tb.shl(tb.zext(rewriter.getI32Type(), src[baseIdx + b]),
+                         tb.i32_val(b * 8));
+              w = tb.or_(w, byteVal);
+            }
+            return w;
+          };
+          packedMxfp4A.resize(totalWordsPerRow);
+          for (unsigned w = 0; w < totalWordsPerRow; ++w)
+            packedMxfp4A[w] =
+                pack4Bytes(unpackedAScale, m * scaleSizeK + w * 4);
+          packedMxfp4B.assign(bRows, SmallVector<Value>(totalWordsPerRow));
+          for (int r = 0; r < bRows; ++r) {
+            unsigned rowBase = n * bRows * scaleSizeK + r * scaleSizeK;
+            for (unsigned w = 0; w < totalWordsPerRow; ++w)
+              packedMxfp4B[r][w] = pack4Bytes(unpackedBScale, rowBase + w * 4);
+          }
+        }
+        auto extractMxfp4ChunkRegs = [&](ArrayRef<Value> words, unsigned k,
+                                         SmallVectorImpl<Value> &primary,
+                                         SmallVectorImpl<Value> &extra) {
+          unsigned baseW = (k / 3) * wordsPerUnit;
+          if (!isUnitLastChunk(k)) {
+            primary.push_back(words[baseW]);
+            extra.push_back(words[baseW + 1]);
+          } else {
+            primary.push_back(words[baseW + 1]);
+          }
+        };
+
         unsigned runningOffset = 0;
         for (auto [k, kChunk] : llvm::enumerate(chunks133.scaleK)) {
           // --- Build scale A registers for this K-chunk ---
           SmallVector<Value> aScaleRegs;
-          Value aScaleData = tb.i32_val(0);
-          for (unsigned i = 0; i < kChunk; ++i) {
-            Value byteVal = tb.shl(
-                tb.zext(
-                    rewriter.getI32Type(),
-                    unpackedAScale[m * scaleSizeK + chunks133.scaleOff[k] + i]),
-                tb.i32_val(packShift(k, i)));
-            aScaleData = tb.or_(aScaleData, byteVal);
-            // Flush once the 4-byte register is full or the chunk runs out.
-            if (i % 4 == 3 || i + 1 == kChunk) {
-              aScaleRegs.push_back(aScaleData);
-              aScaleData = tb.i32_val(0);
+          if (isMxfp4SharedWords) {
+            extractMxfp4ChunkRegs(packedMxfp4A, k, aScaleRegs, aScaleRegs);
+          } else {
+            Value aScaleData = tb.i32_val(0);
+            for (unsigned i = 0; i < kChunk; ++i) {
+              Value byteVal = tb.shl(
+                  tb.zext(rewriter.getI32Type(),
+                          unpackedAScale[m * scaleSizeK +
+                                         chunks133.scaleOff[k] + i]),
+                  tb.i32_val(packShift(k, i)));
+              aScaleData = tb.or_(aScaleData, byteVal);
+              // Flush once the 4-byte register is full or the chunk runs out.
+              if (i % 4 == 3 || i + 1 == kChunk) {
+                aScaleRegs.push_back(aScaleData);
+                aScaleData = tb.i32_val(0);
+              }
             }
+            // pad the registers to match the aScaleRegs count
+            if (aScaleRegs.size() < numAScaleRegs && !isUnitLastChunk(k))
+              aScaleRegs.push_back(tb.i32_val(0));
           }
-          // pad the registers to match the aScaleRegs count
-          if (aScaleRegs.size() < numAScaleRegs && !isUnitLastChunk(k))
-            aScaleRegs.push_back(tb.i32_val(0));
 
           // --- Build scale B registers for all (n,k) scales ---
           // The operand order is column-major over (r, register index): every
@@ -661,39 +719,50 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
           // trailing partial ones, which are appended after the `r` loop.
           SmallVector<Value> bScaleRegs;
           SmallVector<Value> bScaleRegsExtraFor133;
-          for (int r = 0; r < numBScaleRegs / 2; ++r) {
-            Value packed = tb.i32_val(0);
-            for (unsigned i = 0; i < kChunk; ++i) {
-              Value byteVal = tb.shl(
-                  tb.zext(rewriter.getI32Type(),
-                          unpackedBScale[n * numBScaleRegs / 2 * scaleSizeK +
-                                         r * scaleSizeK +
-                                         chunks133.scaleOff[k] + i]),
-                  tb.i32_val(packShift(k, i)));
-              packed = tb.or_(packed, byteVal);
-              // Emit when the 4-byte register fills up, or when the chunk runs
-              // out.  A unit's last chunk never overflows a register, so its
-              // tail belongs to the first register of that `r`.
-              bool regFull = i % 4 == 3;
-              bool chunkEnd = i + 1 == kChunk;
-              if (regFull || (chunkEnd && isUnitLastChunk(k))) {
-                bScaleRegs.push_back(packed);
-                packed = tb.i32_val(0);
-              } else if (chunkEnd) {
-                bScaleRegsExtraFor133.push_back(packed);
-                packed = tb.i32_val(0);
+          if (isMxfp4SharedWords) {
+            for (int r = 0; r < bRows; ++r) {
+              extractMxfp4ChunkRegs(packedMxfp4B[r], k, bScaleRegs,
+                                    bScaleRegsExtraFor133);
+            }
+            bScaleRegs.insert(
+                bScaleRegs.end(),
+                std::make_move_iterator(bScaleRegsExtraFor133.begin()),
+                std::make_move_iterator(bScaleRegsExtraFor133.end()));
+          } else {
+            for (int r = 0; r < numBScaleRegs / 2; ++r) {
+              Value packed = tb.i32_val(0);
+              for (unsigned i = 0; i < kChunk; ++i) {
+                Value byteVal = tb.shl(
+                    tb.zext(rewriter.getI32Type(),
+                            unpackedBScale[n * numBScaleRegs / 2 * scaleSizeK +
+                                           r * scaleSizeK +
+                                           chunks133.scaleOff[k] + i]),
+                    tb.i32_val(packShift(k, i)));
+                packed = tb.or_(packed, byteVal);
+                // Emit when the 4-byte register fills up, or when the chunk
+                // runs out.  A unit's last chunk never overflows a register, so
+                // its tail belongs to the first register of that `r`.
+                bool regFull = i % 4 == 3;
+                bool chunkEnd = i + 1 == kChunk;
+                if (regFull || (chunkEnd && isUnitLastChunk(k))) {
+                  bScaleRegs.push_back(packed);
+                  packed = tb.i32_val(0);
+                } else if (chunkEnd) {
+                  bScaleRegsExtraFor133.push_back(packed);
+                  packed = tb.i32_val(0);
+                }
               }
             }
-          }
-          bScaleRegs.insert(
-              bScaleRegs.end(),
-              std::make_move_iterator(bScaleRegsExtraFor133.begin()),
-              std::make_move_iterator(bScaleRegsExtraFor133.end()));
-          // pad the registers to match the bScaleRegs count
-          if (bScaleRegs.size() < numBScaleRegs && !isUnitLastChunk(k)) {
-            int remainRegs = numBScaleRegs - bScaleRegs.size();
-            for (int i = 0; i < remainRegs; ++i)
-              bScaleRegs.push_back(tb.i32_val(0));
+            bScaleRegs.insert(
+                bScaleRegs.end(),
+                std::make_move_iterator(bScaleRegsExtraFor133.begin()),
+                std::make_move_iterator(bScaleRegsExtraFor133.end()));
+            // pad the registers to match the bScaleRegs count
+            if (bScaleRegs.size() < numBScaleRegs && !isUnitLastChunk(k)) {
+              int remainRegs = numBScaleRegs - bScaleRegs.size();
+              for (int i = 0; i < remainRegs; ++i)
+                bScaleRegs.push_back(tb.i32_val(0));
+            }
           }
 
           // --- Load operand A for this K-chunk from shared memory or registers
@@ -722,10 +791,14 @@ convertWGMMAScaled(triton::ppu_gpu::WarpGroupDotScaledOp op,
           }
 
           // Build scale control operands: byte-id and thread-id for A and B.
-          // FP8 WGMMA-MX uses byte-id 3 for the half-way (second) chunk.
-          Value aByteIdVal = tb.i32_val(chunks133.byteId[k]);
+          // MXFP4 shared-word mode selects bytes 0..2 / 3..5 / 6..7 via
+          // byteId {0, 6, 2} without altering fallback chunks133.byteId.
+          static constexpr unsigned kMxfp4SharedByteIds[3] = {0, 6, 2};
+          unsigned effByteId = isMxfp4SharedWords ? kMxfp4SharedByteIds[k % 3]
+                                                  : chunks133.byteId[k];
+          Value aByteIdVal = tb.i32_val(effByteId);
           Value aThreadIdVal = tb.i32_val(0);
-          Value bByteIdVal = tb.i32_val(chunks133.byteId[k]);
+          Value bByteIdVal = tb.i32_val(effByteId);
           Value bThreadIdVal = tb.i32_val(0);
 
           // Issue WGMMAScaledOp, accumulating D across K-chunks
