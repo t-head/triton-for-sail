@@ -173,17 +173,16 @@ PPUMmaVersionToInstrShape(int version, const ArrayRef<int64_t> &shape,
     SmallVector<unsigned> validN;
 
     // MMAv3 with larger instruction shape is preferred.
+    // On PPU0017 (version == 4), integer DotOp is rejected by supportPPUMMA(),
+    // so i8 exclusively represents 2-packed FP4 (e2m1) DotScaledOp, which
+    // natively supports N up to 256 (avoiding Hopper's legacy int8 <= 224 cap).
     if (llvm::isa<Float8E5M2Type, Float8E4M3FNType, Float8E4M3FNUZType>(
             eltType) ||
-        eltType.isF16() || eltType.isBF16() || eltType.isF32()) {
+        eltType.isInteger(8) || eltType.isF16() || eltType.isBF16() ||
+        eltType.isF32()) {
       validN.assign({256, 248, 240, 232, 224, 216, 208, 200, 192, 184, 176,
                      168, 160, 152, 144, 136, 128, 120, 112, 104, 96,  88,
                      80,  72,  64,  56,  48,  40,  32,  24,  16,  8});
-    }
-
-    if (eltType.isInteger(8)) {
-      validN.assign({224, 208, 192, 176, 160, 144, 128, 112, 96, 80, 64, 48, 32,
-                     24, 16, 8});
     }
 
     unsigned m = 16;
