@@ -1,4 +1,5 @@
 // RUN: triton-opt %s -split-input-file -triton-ppu-gpu-tma-lowering | FileCheck %s
+// RUN: triton-opt %s -split-input-file -triton-ppu-gpu-tma-lowering -triton-ppu-gpu-tma-lowering | FileCheck %s
 
 #blocked = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [32, 1], warpsPerCTA = [4, 1], order = [1, 0]}>
 #linear_contig = #ttg.linear<{register = [[0, 1], [0, 2]], lane = [[1, 0], [2, 0], [4, 0], [8, 0], [16, 0]], warp = [[32, 0], [64, 0]], block = []}>

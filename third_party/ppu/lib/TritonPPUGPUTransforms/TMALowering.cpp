@@ -218,6 +218,7 @@ static void directLoadDotScaledScales(ModuleOp m) {
   m.walk([&](gpu::ConvertLayoutOp cvt) {
     auto dstTy = dyn_cast<RankedTensorType>(cvt.getType());
     if (!dstTy || dstTy.getRank() != 2 ||
+        !dstTy.getElementType().isIntOrFloat() ||
         dstTy.getElementType().getIntOrFloatBitWidth() != 8)
       return;
     auto linEnc = dyn_cast<gpu::LinearEncodingAttr>(dstTy.getEncoding());
